@@ -1,6 +1,8 @@
 ## 2026-12-04 清单 P2-1 / B8：角色恢复记录账号作用域与写前存储拆分（v10.1.269，已推送 GitHub，未部署）
 
 - **问题与改造**：角色管理页在首次挂载时读取角色创建/更新/删除的恢复记录，但账号切换后仍保留旧的 React 状态；原保存副作用会因账号 ID 变化重新运行，可能将旧记录写入新账号键。新增角色恢复存储模块，将角色/权限类型独立归档，并集中读写三类记录；保持原有键名、字段格式、数据校验、写前精确读回和清理语义。新增账号作用域 hook，切换账号时重读对应记录，以账号代次隔离 A→B→A 迟到回调。角色与权限列表请求按账号、令牌和请求代次隔离；切换时清空旧列表/编辑状态，旧列表响应不能覆盖新账号。
+- **生产依赖安全修复**：PR 首轮 `fast-gate` 的生产依赖审计发现高危公告。React Router、DOMPurify、Socket.IO/Engine.IO 与 `ws` 已更新至兼容补丁版本；`npm audit --omit=dev --audit-level=high` 为 0 项漏洞。`npm ci`、更新后全量 CI（360 个文件/907 项）、类型检查、全仓 lint（0 errors / 179 warnings）、版本与更新说明治理、Android runtime 合同、入口分类（test 344 / smoke 30）和生产构建均通过。全依赖审计仍有 1 项高危 tar 与 3 项中危 glob/minimatch 开发依赖告警；需跨 Capacitor CLI 主版本或覆盖传递依赖才能消除，本轮不做不兼容升级。
+- **远端 CI 修复**：旧 PR 检查还暴露 Windows Creator Agent 合同测试的解压兼容问题：GitHub Windows runner 上 `Expand-Archive` 调用 3 参数 `ExtractToDirectory` 失败，随后误报运行时未打包。测试脚本改用 .NET 两参数解压入口；需由更新后的 GitHub Actions 再验证。
 - **回归**：角色恢复存储与账号作用域 8 项专项 + 角色管理安全合同 1 项通过；覆盖创建/更新/删除记录隔离、不同账号读取隔离、损坏记录拒绝、按账号清理，以及 A→B→A 后旧 setter 不改变当前恢复记录。
 - **Chrome DevTools MCP 隔离验收**：账号 A 存在待核实创建记录时，创建/编辑/删除均锁定并播报恢复提示；换用账号 B 的隔离令牌并重载后，A 的记录仍只保留在 A 键，B 键为空、B 页面不显示恢复告警且操作正常；切回 A 后原恢复告警和写入锁恢复。业务网络请求只有身份、角色/权限列表等读取；未发生角色 POST/PUT/DELETE。页面无 Console error/warning。此手工验收通过隔离 fixture，不代表仓库 Playwright 自动套件通过。
 - **创作反馈 B8 清点**：浏览器规格已覆盖双击单次提交、失败读回、显式重试、成功写入但响应丢失、证据变化与冲突结局。Chrome DevTools MCP 隔离夹具验证“暂不采用”正常提交一次、计数更新且只出现一条反馈 POST；仓库 `npm run test:creator-topic-suggestions-browser` 在测试体启动前因 macOS Chromium `bootstrap_check_in ... Permission denied (1100)` 失败，自动浏览器断言未执行。

@@ -1,4 +1,5 @@
 import { useAuthStore } from '../store';
+import { getApiErrorMessage, unwrapApiResponse } from './response';
 
 export type HomeAttentionTopic = {
   id: number;
@@ -165,6 +166,21 @@ function isHomeAttentionSummary(value: unknown): value is HomeAttentionSummary {
     && isRecord(value.my_drafts) && isRecordArray(value.my_drafts.tasks);
 }
 
+async function readHomeSummary<T>(
+  response: Response,
+  fallback: string,
+  invalidMessage: string,
+  isSummary: (value: unknown) => value is T,
+): Promise<T> {
+  const payload: unknown = await response.json().catch(() => null);
+  if (!response.ok || (isRecord(payload) && payload.success === false)) {
+    throw new Error(getApiErrorMessage(payload, fallback));
+  }
+  const summary = unwrapApiResponse<unknown>(payload, fallback);
+  if (!isSummary(summary)) throw new Error(invalidMessage);
+  return summary;
+}
+
 export type HomeTodayPublishingTask = {
   id: number;
   topic_id: number;
@@ -221,14 +237,7 @@ export async function getHomeAttention(signal?: AbortSignal): Promise<HomeAttent
     signal,
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    const message = payload && typeof payload.message === 'string' ? payload.message : '工作台摘要暂时无法读取，请重试。';
-    throw new Error(message);
-  }
-  const payload: unknown = await response.json().catch(() => null);
-  if (!isHomeAttentionSummary(payload)) throw new Error(INVALID_HOME_ATTENTION_MESSAGE);
-  return payload;
+  return readHomeSummary(response, '工作台摘要暂时无法读取，请重试。', INVALID_HOME_ATTENTION_MESSAGE, isHomeAttentionSummary);
 }
 
 export async function getHomeActivity(signal?: AbortSignal): Promise<HomeActivitySummary> {
@@ -237,12 +246,5 @@ export async function getHomeActivity(signal?: AbortSignal): Promise<HomeActivit
     signal,
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });
-  if (!response.ok) {
-    const payload = await response.json().catch(() => null);
-    const message = payload && typeof payload.message === 'string' ? payload.message : '获取最近变化失败';
-    throw new Error(message);
-  }
-  const payload: unknown = await response.json().catch(() => null);
-  if (!isHomeActivitySummary(payload)) throw new Error(INVALID_HOME_ACTIVITY_MESSAGE);
-  return payload;
+  return readHomeSummary(response, '获取最近变化失败', INVALID_HOME_ACTIVITY_MESSAGE, isHomeActivitySummary);
 }

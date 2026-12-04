@@ -3,8 +3,10 @@ import type { SocialAccount } from '@shared/types/social-review';
 import { decryptCredentialStorageState, getActiveCredentialByRef, markCredentialExpired } from '../credentials.js';
 import { sanitizeErrorMessage } from '../credentialCrypto.js';
 import type { SocialCollectDiagnostic, SocialCollectResult, SocialReviewAdapter } from './base.js';
+import { readSocialReviewRuntimeConfig } from '../../../config/social-review-runtime.js';
+import { formatBjtDatabase } from '../../../../shared/time/index.js';
 
-const CREATOR_CENTER_URL = process.env.DOUYIN_CREATOR_CENTER_URL || 'https://creator.douyin.com/';
+const CREATOR_CENTER_URL = readSocialReviewRuntimeConfig().creatorCenterUrl;
 const LOGIN_EXPIRED_MESSAGE = '登录凭据已失效，请重新扫码登录。';
 const MAX_VIDEO_ITEMS = 20;
 const MAX_SCROLL_TIMES = 5;
@@ -24,7 +26,7 @@ type ExtractedVideoCandidate = {
 };
 
 function nowText() {
-  return new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  return formatBjtDatabase();
 }
 
 function createDiagnostics() {
@@ -297,7 +299,7 @@ export class DouyinPlaywrightAdapterV2 implements SocialReviewAdapter {
 
     try {
       const { chromium } = await import('playwright');
-      browser = await chromium.launch({ headless: process.env.SOCIAL_COLLECT_HEADLESS !== 'false' });
+      browser = await chromium.launch({ headless: readSocialReviewRuntimeConfig().collectHeadless });
       context = await browser.newContext({ storageState });
       const page = await context.newPage();
       await gotoCreatorPage(page);

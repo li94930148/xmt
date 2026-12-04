@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { createRateLimiters, getRateLimitConfig, type RateLimitConfig } from '../api/middleware/rateLimit.js';
 import { parseTrustProxy } from '../api/utils/trustProxy.js';
+import { test } from 'vitest';
 
+test('rate limit contracts use isolated loopback servers', async () => {
 const config: RateLimitConfig = {
   api: { enabled: true, windowMs: 60_000, max: 2 },
   loginIp: { enabled: true, windowMs: 60_000, max: 3 },
@@ -95,3 +97,4 @@ try {
   await new Promise<void>((resolve, reject) => sharedAuthServer.close((error) => error ? reject(error) : resolve()));
 }
 console.log('Rate-limit contract tests passed');
+}, 60_000);

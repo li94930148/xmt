@@ -5,7 +5,7 @@ import { verifyAccessTokenV1 } from '../modules/auth/token.service';
 import { SessionService } from '../modules/auth/session/session.service';
 import { SqliteSessionRepository } from '../modules/auth/session/session.sqlite-repository';
 import { User } from '../types';
-import { sendV1Error } from '../utils/response';
+import { sendCompatibleApiError, sendV1Error } from '../utils/response';
 
 const sessionService = new SessionService({ repository: new SqliteSessionRepository() });
 
@@ -34,7 +34,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
     if (req.originalUrl.startsWith('/api/v1/')) {
       return sendV1Error(req, res, { code: 'AUTH_REQUIRED', message: '未登录' }, 401);
     }
-    return res.status(401).json({ message: '未登录' });
+    return sendCompatibleApiError(res, '未登录', 401, 'AUTH_REQUIRED');
   }
   
   try {
@@ -67,7 +67,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       if (req.originalUrl.startsWith('/api/v1/')) {
         return sendV1Error(req, res, { code: 'AUTH_REQUIRED', message: '登录已过期，请重新登录' }, 401);
       }
-      return res.status(401).json({ message: '登录已过期，请重新登录' });
+      return sendCompatibleApiError(res, '登录已过期，请重新登录', 401, 'AUTH_SESSION_EXPIRED');
     }
     
     const result = await queryOne(`SELECT * FROM users WHERE id = ?`, [userId]);
@@ -76,12 +76,12 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       if (req.originalUrl.startsWith('/api/v1/')) {
         return sendV1Error(req, res, { code: 'AUTH_REQUIRED', message: '用户不存在' }, 401);
       }
-      return res.status(401).json({ message: '用户不存在' });
+      return sendCompatibleApiError(res, '用户不存在', 401, 'AUTH_REQUIRED');
     }
     
     const resultRecord = result as Record<string, unknown>;
     if (isLegacyToken && legacyAuthVersion !== Number(resultRecord.auth_version ?? 1)) {
-      return res.status(401).json({ message: '登录已失效，请重新登录' });
+      return sendCompatibleApiError(res, '登录已失效，请重新登录', 401, 'AUTH_SESSION_EXPIRED');
     }
     const user: User = {
       id: Number(resultRecord.id),
@@ -99,7 +99,7 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       if (req.originalUrl.startsWith('/api/v1/')) {
         return sendV1Error(req, res, { code: 'AUTH_REQUIRED', message: '账号已被禁用' }, 401);
       }
-      return res.status(401).json({ message: '账号已被禁用' });
+      return sendCompatibleApiError(res, '账号已被禁用', 401, 'AUTH_REQUIRED');
     }
     
     req.user = user;
@@ -111,25 +111,28 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       if (req.originalUrl.startsWith('/api/v1/')) {
         return sendV1Error(req, res, { code: 'PASSWORD_CHANGE_REQUIRED', message: '请先修改密码' }, 403);
       }
-      return res.status(403).json({ code: 'PASSWORD_CHANGE_REQUIRED', message: '请先修改密码' });
+      return sendCompatibleApiError(res, '请先修改密码', 403, 'PASSWORD_CHANGE_REQUIRED');
     }
     next();
-  } catch {
-    if (req.originalUrl.startsWith('/api/v1/')) {
-      return sendV1Error(req, res, { code: 'AUTH_REQUIRED', message: '登录已过期，请重新登录' }, 401);
-    }
-    return res.status(401).json({ message: '登录已过期，请重新登录' });
+  } catch (error) {
+    return next(error);
   }
 }
 
 export function requireRole(roles: string[]) {
   return (req: Request, res: Response, next: NextFunction) => {
     if (!req.user) {
-      return res.status(401).json({ message: '未登录' });
+      if (req.originalUrl.startsWith('/api/v1/')) {
+        return sendV1Error(req, res, { code: 'AUTH_REQUIRED', message: '未登录' }, 401);
+      }
+      return sendCompatibleApiError(res, '未登录', 401, 'AUTH_REQUIRED');
     }
     
     if (!roles.includes(req.user.role)) {
-      return res.status(403).json({ message: '权限不足' });
+      if (req.originalUrl.startsWith('/api/v1/')) {
+        return sendV1Error(req, res, { code: 'PERMISSION_DENIED', message: '权限不足' }, 403);
+      }
+      return sendCompatibleApiError(res, '权限不足', 403, 'PERMISSION_DENIED');
     }
     
     next();

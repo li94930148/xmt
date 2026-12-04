@@ -1,0 +1,318 @@
+{
+  "schemaVersion": 1,
+  "groups": [
+    {
+      "id": "shared-vitest-core",
+      "select": {
+        "namePrefix": "test:",
+        "commandPrefix": "vitest run --config vitest.config.ts"
+      },
+      "expectedCount": 264,
+      "category": "vitest-core",
+      "execution": {
+        "mode": "workflow",
+        "job": "core-security-contract",
+        "via": "test:coverage"
+      },
+      "expectedNameSetSha256": "4c604e5a3c371eabb6c63f5a20518340ec09dbae0ee42b6240f42c3d63d501fe"
+    },
+    {
+      "id": "browser-specs",
+      "select": {
+        "commandPrefix": "tsx tests/browser/"
+      },
+      "expectedCount": 59,
+      "category": "browser",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Browser-specific fixture suites are intentionally outside the core security job; run only with the test fixture and browser context described by each spec.",
+        "requires": [
+          "Playwright-compatible browser runtime",
+          "Per-spec local fixture or service; use non-production data"
+        ]
+      },
+      "expectedNameSetSha256": "d5a1c825381b3d4be00cbdee06b2b18b13688122e31ef1d097c90f689d4276bf"
+    },
+    {
+      "id": "operator-smoke-suite",
+      "select": {
+        "namePrefix": "smoke:"
+      },
+      "expectedCount": 30,
+      "category": "smoke",
+      "execution": {
+        "mode": "manual",
+        "owner": "operator",
+        "reason": "Smoke commands may access the configured XMT or social-review service and may create or update test records; they are not part of core CI.",
+        "requires": [
+          "Target service and credentials required by the selected script",
+          "Isolated non-production account and disposable test data when writes are possible"
+        ]
+      },
+      "expectedNameSetSha256": "ad3a21b6f8f2f13fb5fd3d5d650e4d40e223e83011d2c0aca17175e30f0dc6ea"
+    }
+  ],
+  "entries": [
+    {
+      "name": "test:inspiration-theme-contrast-browser",
+      "category": "browser",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Uses a standalone browser fixture with Node.js type stripping; keep it outside the core Vitest security job.",
+        "requires": [
+          "Node.js 22 with experimental TypeScript stripping",
+          "Playwright-compatible browser runtime and isolated fixture data"
+        ]
+      }
+    },
+    {
+      "name": "test:coverage",
+      "category": "vitest-runner",
+      "execution": {
+        "mode": "workflow",
+        "job": "core-security-contract",
+        "via": "test:coverage"
+      }
+    },
+    {
+      "name": "test:entrypoints",
+      "category": "governance",
+      "execution": {
+        "mode": "workflow",
+        "job": "fast-gate",
+        "via": "test:entrypoints"
+      }
+    },
+    {
+      "name": "test:android-build-endpoints",
+      "category": "artifact",
+      "execution": {
+        "mode": "workflow",
+        "job": "android-debug-apk",
+        "via": "test:android-build-endpoints"
+      }
+    },
+    {
+      "name": "test:apk-endpoint-artifact",
+      "category": "artifact",
+      "execution": {
+        "mode": "workflow",
+        "job": "android-debug-apk",
+        "via": "test:apk-endpoint-artifact"
+      }
+    },
+    {
+      "name": "test:vitest-pilot",
+      "category": "aggregate",
+      "execution": {
+        "mode": "local",
+        "owner": "developer",
+        "reason": "Compatibility alias for the shared Vitest suite; CI uses the coverage-enabled runner.",
+        "requires": [
+          "Node.js 22 and installed project dependencies"
+        ]
+      }
+    },
+    {
+      "name": "test:integrity",
+      "category": "aggregate",
+      "execution": {
+        "mode": "local",
+        "owner": "developer",
+        "reason": "Local integrity umbrella; its leaves are already present in the shared Vitest include.",
+        "requires": [
+          "Node.js 22 and installed project dependencies"
+        ]
+      }
+    },
+    {
+      "name": "test:creator-agent-export-quality",
+      "category": "agent-package",
+      "execution": {
+        "mode": "manual",
+        "owner": "creator-agent maintainer",
+        "reason": "This root alias is not invoked by a matching GitHub Actions job; the workflow currently runs different package-runtime contracts.",
+        "requires": [
+          "Install the agent workspace dependencies",
+          "Use a supported desktop build environment where required"
+        ]
+      }
+    },
+    {
+      "name": "test:creator-agent:cross-platform",
+      "category": "agent-package",
+      "execution": {
+        "mode": "manual",
+        "owner": "creator-agent maintainer",
+        "reason": "This root alias is not invoked by a matching GitHub Actions job; the workflow currently runs different package-runtime contracts.",
+        "requires": [
+          "Install the agent workspace dependencies",
+          "Use a supported desktop build environment where required"
+        ]
+      }
+    },
+    {
+      "name": "test:creator-agent:binding-client",
+      "category": "agent-package",
+      "execution": {
+        "mode": "manual",
+        "owner": "creator-agent maintainer",
+        "reason": "This root alias is not invoked by a matching GitHub Actions job; the workflow currently runs different package-runtime contracts.",
+        "requires": [
+          "Install the agent workspace dependencies",
+          "Use a supported desktop build environment where required"
+        ]
+      }
+    },
+    {
+      "name": "test:creator-agent:binding-recovery-store",
+      "category": "agent-package",
+      "execution": {
+        "mode": "manual",
+        "owner": "creator-agent maintainer",
+        "reason": "This root alias is not invoked by a matching GitHub Actions job; the workflow currently runs different package-runtime contracts.",
+        "requires": [
+          "Install the agent workspace dependencies",
+          "Use a supported desktop build environment where required"
+        ]
+      }
+    },
+    {
+      "name": "test:auth-browser",
+      "category": "browser",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Starts a local Vite/Express auth fixture and Chromium with a temporary SQLite database; browser startup is not part of core CI.",
+        "requires": [
+          "Playwright Chromium",
+          "Local disposable auth fixture and temporary database"
+        ]
+      }
+    },
+    {
+      "name": "test:auth-login-navigation",
+      "category": "browser",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Starts a local UI/API fixture and Chromium; it is a browser regression suite rather than a core Vitest contract.",
+        "requires": [
+          "Playwright Chromium",
+          "Local Vite/Express fixture"
+        ]
+      }
+    },
+    {
+      "name": "test:auth-production-build-runtime",
+      "category": "browser",
+      "execution": {
+        "mode": "manual",
+        "owner": "release operator",
+        "reason": "Reads the configured production web bundle while intercepting API and socket traffic; it is a read-only external-site check.",
+        "requires": [
+          "XMT_PRODUCTION_TEST_URL",
+          "Playwright Chromium",
+          "Approved production or staging target"
+        ]
+      }
+    },
+    {
+      "name": "test:auth-gray-browser-observer",
+      "category": "browser",
+      "execution": {
+        "mode": "manual",
+        "owner": "auth rollout operator",
+        "reason": "Observes the configured auth rollout endpoint in a browser; live mode requires temporary credentials and is deliberately outside core CI.",
+        "requires": [
+          "XMT_AUTH_GRAY_OBSERVER_URL",
+          "Playwright Chromium",
+          "Mock mode or temporary observer username/password"
+        ]
+      }
+    },
+    {
+      "name": "test:douyin:sync",
+      "category": "integration",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Offline normalization check consumes a captured Creator Agent network file; the capture can contain account data and must not be treated as a generic CI fixture.",
+        "requires": [
+          "Sanitized Creator Agent network.json capture",
+          "No live account or service is required"
+        ]
+      }
+    },
+    {
+      "name": "test:official-export-real-http",
+      "category": "integration",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Standalone contract uses a temporary SQLite database and a 127.0.0.1 HTTP server; it is not an external production HTTP test and has not been migrated to Vitest.",
+        "requires": [
+          "Node TSX runtime",
+          "Loopback binding and writable temporary directory"
+        ]
+      }
+    },
+    {
+      "name": "test:daily-reports",
+      "category": "integration",
+      "execution": {
+        "mode": "manual",
+        "owner": "operator",
+        "reason": "Calls the configured reports API with bearer credentials and can create future-dated report records; do not aim it at production data.",
+        "requires": [
+          "API_BASE_URL",
+          "TOKEN",
+          "Disposable non-production report account and data"
+        ]
+      }
+    },
+    {
+      "name": "test:retrospectives",
+      "category": "integration",
+      "execution": {
+        "mode": "manual",
+        "owner": "operator",
+        "reason": "Calls the configured retrospectives API and can create or transition records; do not aim it at production data.",
+        "requires": [
+          "API_BASE_URL",
+          "TOKEN",
+          "Disposable non-production retrospective account and data"
+        ]
+      }
+    },
+    {
+      "name": "test:e2e",
+      "category": "browser",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Runs login and route flows in Playwright against a configured local UI; it may exercise writable application flows.",
+        "requires": [
+          "Playwright Chromium",
+          "E2E_BASE_URL",
+          "E2E_USERNAME and E2E_PASSWORD for a disposable non-production account"
+        ]
+      }
+    },
+    {
+      "name": "test:douyin:webhook",
+      "category": "integration",
+      "execution": {
+        "mode": "manual",
+        "owner": "operator",
+        "reason": "Posts webhook challenge and unsigned events to the configured endpoint; signed duplicate-event mode may create an event and must stay isolated.",
+        "requires": [
+          "Local or staging DOUYIN_WEBHOOK_TEST_URL",
+          "Valid test signature only when signed duplicate-event mode is intended"
+        ]
+      }
+    }
+  ]
+}

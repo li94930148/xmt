@@ -7,6 +7,7 @@ import type { TopicController } from './topics.controller';
 
 export function createLegacyTopicsRouter(controller: TopicController) {
   const router = createAsyncRouter();
+  router.use(noStoreResponse);
   router.get('/', authenticate, controller.legacyList);
   router.get('/create-requests/:requestId', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -24,6 +25,7 @@ export function createLegacyTopicsRouter(controller: TopicController) {
 }
 export function createV1TopicsRouter(controller: TopicController) {
   const router = createAsyncRouter();
+  router.use(noStoreResponse);
   router.get('/', authenticate, controller.v1List);
   router.get('/create-requests/:requestId', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');

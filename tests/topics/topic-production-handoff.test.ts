@@ -3,6 +3,7 @@ import { test } from 'vitest';
 import {
   readTopicProductionCreateRecovery,
   startOrResumeTopicProduction,
+  TopicProductionScopeChangedError,
   type TopicProductionHandoffDependencies,
   type TopicProductionRecoveryStorage,
 } from '../../src/utils/topicProductionHandoff';
@@ -28,6 +29,59 @@ function dependencies(overrides: Partial<TopicProductionHandoffDependencies> = {
     ...overrides,
   };
 }
+
+test('a changed scope stops a pending status read before any handoff writes', async () => {
+  let current = true;
+  let release!: (status: string) => void;
+  let writes = 0;
+  let lists = 0;
+  const deps = dependencies({
+    isCurrentScope: () => current,
+    getTopicStatus: () => new Promise((resolve) => { release = resolve; }),
+    advanceTopic: async () => { writes += 1; },
+    listProductions: async () => { lists += 1; return []; },
+    createDraft: async () => { writes += 1; return { productionId: 99 }; },
+  });
+  const pending = startOrResumeTopicProduction({ id: 7, status: 'approved' }, deps);
+  current = false;
+  release('approved');
+  await assert.rejects(pending, TopicProductionScopeChangedError);
+  assert.equal(writes, 0);
+  assert.equal(lists, 0);
+});
+
+test('a changed scope retains the create receipt and does not query under a new account', async () => {
+  let current = true;
+  let rejectCreate!: (error: Error) => void;
+  let created!: () => void;
+  const started = new Promise<void>((resolve) => { created = resolve; });
+  let statusReads = 0;
+  const storage = new MemoryStorage();
+  const deps = dependencies({
+    recoveryStorage: storage,
+    isCurrentScope: () => current,
+    createDraft: () => new Promise((_resolve, reject) => { rejectCreate = reject; created(); }),
+    getCreateStatus: async () => { statusReads += 1; return { status: 'missing' }; },
+  });
+  const pending = startOrResumeTopicProduction({ id: 7, status: 'production' }, deps);
+  await started;
+  current = false;
+  rejectCreate(new TypeError('response lost'));
+  await assert.rejects(pending, TopicProductionScopeChangedError);
+  assert.equal(statusReads, 0);
+  assert.equal(readTopicProductionCreateRecovery(7, 7, storage)?.phase, 'unknown');
+  assert.equal(readTopicProductionCreateRecovery(8, 7, storage), null);
+});
+
+test('a draft belonging to another topic is neither opened nor replaced', async () => {
+  let creates = 0;
+  const deps = dependencies({
+    listProductions: async () => [{ id: 42, topic_id: 8 }],
+    createDraft: async () => { creates += 1; return { productionId: 99 }; },
+  });
+  await assert.rejects(startOrResumeTopicProduction({ id: 7, status: 'production' }, deps), /创作稿与当前选题不一致/);
+  assert.equal(creates, 0);
+});
 
 test('approved topic advances before reusing its existing production draft', async () => {
   const calls: string[] = [];

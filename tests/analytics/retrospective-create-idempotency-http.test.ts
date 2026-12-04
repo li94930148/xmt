@@ -3,19 +3,28 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
-const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-retro-create-idempotency-'));
+test('retrospective creation retries remain idempotent and recoverable', async () => withSanitizedTestEnvironment(async () => {
+let tempDirectory = '';
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let server: Server | undefined;
+
+try {
+tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-retro-create-idempotency-'));
 process.env.XMT_DB_PATH = path.join(tempDirectory, 'retro-create-idempotency.test.db');
 process.env.JWT_SECRET = 'retro-create-idempotency-test-secret';
-
-const [{ initDatabase, closeDatabase }, database, { signToken }, { default: retrospectivesRouter }] = await Promise.all([
-  import('../../api/database/db.js'),
+const databaseModule = await import('../../api/database/db.js');
+closeDatabase = databaseModule.closeDatabase;
+const [database, { signToken }, { default: retrospectivesRouter }] = await Promise.all([
   import('../../api/database/utils.js'),
   import('../../api/utils/jwt.js'),
   import('../../api/routes/retrospectives.js'),
 ]);
 
-await initDatabase();
+await databaseModule.initDatabase();
 const actorId = await database.executeInsert(
   "INSERT INTO users(username,password,role,name,enabled) VALUES('retro_idempotency_admin','unused','admin','复盘幂等管理员',1)",
 );
@@ -29,9 +38,13 @@ const readOnlyActorId = await database.executeInsert(
 const app = express();
 app.use(express.json());
 app.use('/api/retrospectives', retrospectivesRouter);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address === 'object');
 const baseUrl = `http://127.0.0.1:${address.port}/api/retrospectives`;
 const actorHeaders = { Authorization: `Bearer ${signToken({ userId: actorId })}`, 'Content-Type': 'application/json' };
@@ -45,7 +58,6 @@ const createPayload = {
   scopeType: 'team',
 };
 
-try {
   const firstResponse = await fetch(baseUrl, {
     method: 'POST',
     headers: { ...actorHeaders, 'X-Idempotency-Key': requestId },
@@ -200,7 +212,18 @@ try {
   assert.equal((await database.queryOne<{ quick_check: string }>('PRAGMA quick_check'))?.quick_check, 'ok');
   console.log('Retrospective create idempotency HTTP tests passed.');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
-  fs.rmSync(tempDirectory, { recursive: true, force: true });
+  try {
+    const active = server;
+    if (active?.listening) {
+      active.closeAllConnections();
+      await new Promise<void>((resolve, reject) => active.close((error) => error ? reject(error) : resolve()));
+    }
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      if (tempDirectory) fs.rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  }
 }
+}), 60_000);

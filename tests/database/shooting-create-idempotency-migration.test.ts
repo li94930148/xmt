@@ -4,7 +4,9 @@ import os from 'node:os';
 import fs from 'node:fs';
 import { createClient } from '@libsql/client';
 import { shootingCreateIdempotencyMigration } from '../../api/database/migrations/036_shooting_create_idempotency.js';
+import { test } from 'vitest';
 
+test('retains shooting-create request tombstones after delete and rejects payload conflicts', async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-shooting-create-migration-'));
 const client = createClient({ url: `file:${path.join(directory, 'legacy.db')}` });
 
@@ -33,8 +35,8 @@ try {
     [requestId],
   )).rows[0], { shooting_id: 1, creator_id: 7, request_fingerprint: 'same-payload' },
   'replay tombstones survive record deletion and never authorize an accidental replacement create');
-  console.log('Shooting create idempotency migration test passed.');
 } finally {
   client.close();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+});

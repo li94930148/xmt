@@ -5,8 +5,10 @@ import { sanitizeErrorMessage } from '../credentialCrypto.js';
 import { downloadDouyinOfficialExport, removeDouyinExportFile } from '../douyinExportDownloader.js';
 import { parseDouyinOfficialExport } from '../douyinExportParser.js';
 import type { SocialCollectDiagnostic, SocialCollectOptions, SocialCollectResult, SocialReviewAdapter } from './base.js';
+import { readSocialReviewRuntimeConfig } from '../../../config/social-review-runtime.js';
+import { formatBjtDatabase } from '../../../../shared/time/index.js';
 
-const CREATOR_CENTER_URL = process.env.DOUYIN_CREATOR_CENTER_URL || 'https://creator.douyin.com/';
+const CREATOR_CENTER_URL = readSocialReviewRuntimeConfig().creatorCenterUrl;
 const LOGIN_EXPIRED_MESSAGE = '登录凭据已失效，请重新扫码登录。';
 const MAX_VIDEO_ITEMS = 20;
 const MAX_SCROLL_TIMES = 5;
@@ -84,7 +86,7 @@ type StructureProbe = {
 };
 
 function nowText() {
-  return new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  return formatBjtDatabase();
 }
 
 function safePathname(value: string) {
@@ -258,7 +260,7 @@ function normalizePublishTime(value: string | number | null | undefined) {
   if (value == null || value === '') return null;
   if (typeof value === 'number' && Number.isFinite(value)) {
     const timestamp = value > 100000000000 ? value : value * 1000;
-    return new Date(timestamp).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' });
+    return formatBjtDatabase(timestamp);
   }
   const text = String(value).trim();
   const dateText = text.match(/20\d{2}[-/.年]\d{1,2}[-/.月]\d{1,2}/)?.[0];
@@ -1554,7 +1556,7 @@ export class DouyinPlaywrightAdapterV3 implements SocialReviewAdapter {
 
     try {
       const { chromium } = await import('playwright');
-      browser = await chromium.launch({ headless: process.env.SOCIAL_COLLECT_HEADLESS !== 'false' });
+      browser = await chromium.launch({ headless: readSocialReviewRuntimeConfig().collectHeadless });
       context = await browser.newContext({ storageState });
       const page = await context.newPage();
       const apiCollector = createSafeApiCollector(add);

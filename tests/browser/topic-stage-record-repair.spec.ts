@@ -260,6 +260,9 @@ let commitNextTopicResourceAddThenFail = false;
 let commitNextTopicResourceRemoveThenFail = false;
 let failNextTopicRefreshForTopicId: number | null = null;
 let topicSaveWrites = 0;
+let holdNextTopicSave = false;
+let topicSaveStartedCallback: (() => void) | null = null;
+let releaseTopicSave: (() => void) | null = null;
 let failNextManualTopicSave = false;
 let failNextManualTopicVersionsRead = false;
 let manualTopicVersionReads = 0;
@@ -794,7 +797,23 @@ app.put('/api/topics/:id', (req, res) => {
       return;
     }
   }
-  if (topicId === saveTopic.id) topicSaveWrites += 1;
+  if (topicId === saveTopic.id) {
+    topicSaveWrites += 1;
+    if (holdNextTopicSave) {
+      holdNextTopicSave = false;
+      topicSaveStartedCallback?.();
+      topicSaveStartedCallback = null;
+      void new Promise<void>((resolve) => { releaseTopicSave = resolve; }).then(() => {
+        releaseTopicSave = null;
+        const patch = { ...req.body };
+        delete patch.version_action;
+        delete patch.expected_content;
+        Object.assign(topic, patch);
+        res.json({ message: '选题已更新' });
+      });
+      return;
+    }
+  }
   if (topicId === manualSaveTopic.id) {
     manualTopicSaveWrites += 1;
     if (failNextManualTopicSave) {
@@ -2832,6 +2851,104 @@ try {
   assert.equal(directoryConsoleErrors.length, 1, 'only the injected user-directory 503 reaches the console');
   await topicDirectoryRetry.close();
 
+  const waitForHandoffRequest = async (started: Promise<void>, label: string) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([started, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`Timed out waiting for ${label}`)), 10_000); })]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+  for (const width of [1440, 390]) {
+    const handoffScope = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
+    let releaseStatus = () => {};
+    try {
+      await handoffScope.goto(`${base}/__qa/${approvedPipelineTopic.id}`);
+      const button = handoffScope.getByRole('button', { name: '开始创作', exact: true });
+      await button.waitFor();
+      let signalStatus = () => {};
+      const statusStarted = new Promise<void>((resolve) => { signalStatus = resolve; });
+      const statusGate = new Promise<void>((resolve) => { releaseStatus = resolve; });
+      let followupWrites = 0;
+      let productionReads = 0;
+      await handoffScope.route('**/api/**', async (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (request.method() === 'GET' && path === `/api/topics/${approvedPipelineTopic.id}`) {
+          const response = await route.fetch();
+          signalStatus();
+          await statusGate;
+          await route.fulfill({ response });
+          return;
+        }
+        if (request.method() === 'POST' && (path === `/api/topics/${approvedPipelineTopic.id}/status` || path === '/api/workflow/production')) followupWrites += 1;
+        if (request.method() === 'GET' && path === '/api/workflow/production') productionReads += 1;
+        await route.continue();
+      });
+      await button.click();
+      await waitForHandoffRequest(statusStarted, `${width}px handoff status`);
+      await handoffScope.evaluate(async (nextUser) => {
+        const { useAuthStore } = await import('/src/store/index.ts');
+        useAuthStore.getState().login(nextUser, 'scope-viewer-fixture', { persist: 'memory' });
+      }, viewer);
+      const statusResponse = handoffScope.waitForResponse((response) => new URL(response.url()).pathname === `/api/topics/${approvedPipelineTopic.id}`);
+      releaseStatus();
+      await statusResponse;
+      await handoffScope.waitForTimeout(100);
+      assert.equal(followupWrites, 0, `${width}px account switch must stop handoff writes`);
+      assert.equal(productionReads, 0, `${width}px account switch must stop subsequent production reads`);
+    } finally {
+      releaseStatus();
+      await handoffScope.close();
+    }
+
+    const handoffReceipt = await browser.newPage({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
+    let releaseCreate = () => {};
+    try {
+      await handoffReceipt.goto(`${base}/__qa/${productionTopic.id}`);
+      const button = handoffReceipt.getByRole('button', { name: '进入创作', exact: true });
+      await button.waitFor();
+      let signalCreate = () => {};
+      const createStarted = new Promise<void>((resolve) => { signalCreate = resolve; });
+      const createGate = new Promise<void>((resolve) => { releaseCreate = resolve; });
+      let creates = 0;
+      let statusReads = 0;
+      await handoffReceipt.route('**/api/**', async (route) => {
+        const request = route.request();
+        const path = new URL(request.url()).pathname;
+        if (request.method() === 'POST' && path === '/api/workflow/production') {
+          creates += 1;
+          signalCreate();
+          await createGate;
+          await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: '隔离验收：响应丢失' }) });
+          return;
+        }
+        if (request.method() === 'GET' && path.startsWith('/api/workflow/production/create-request/')) statusReads += 1;
+        await route.continue();
+      });
+      await button.click();
+      await waitForHandoffRequest(createStarted, `${width}px handoff create`);
+      await handoffReceipt.evaluate(async ({ first, second }) => {
+        const { useAuthStore } = await import('/src/store/index.ts');
+        useAuthStore.getState().login(second, 'scope-viewer-fixture', { persist: 'memory' });
+        useAuthStore.getState().login(first, 'scope-editor-fixture', { persist: 'memory' });
+      }, { first: editor, second: viewer });
+      releaseCreate();
+      await handoffReceipt.getByTestId('topic-production-handoff-recovery').waitFor();
+      assert.equal(await button.isDisabled(), true, `${width}px must show the unresolved receipt after an immediate account round trip`);
+      const recovery = await handoffReceipt.evaluate(({ userId, topicId }) => {
+        const raw = sessionStorage.getItem(`xmt:topic-production-handoff:v1:user:${userId}:topic:${topicId}`);
+        return raw ? JSON.parse(raw) as { phase?: string } : null;
+      }, { userId: editor.id, topicId: productionTopic.id });
+      assert.equal(recovery?.phase, 'unknown');
+      assert.equal(creates, 1);
+      assert.equal(statusReads, 0, 'an invalidated handoff does not issue a recovery read under a changed account');
+    } finally {
+      releaseCreate();
+      await handoffReceipt.close();
+    }
+  }
+
   const desktop = await browser.newPage({ viewport: { width: 1440, height: 960 }, reducedMotion: 'reduce' });
   desktop.on('pageerror', (error) => errors.push(error.message));
   desktop.on('console', (message) => {
@@ -3554,6 +3671,11 @@ try {
     leavePage.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
     await leavePage.goto(`${base}/__qa/${leaveGuardTopic.id}?theme=${theme}`);
     await leavePage.getByRole('heading', { name: leaveGuardTopic.title }).waitFor();
+    assert.equal(await leavePage.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }), false, `${theme}主题下干净选题不阻拦刷新或关闭`);
     const nextStageAction = leavePage.getByRole('button', { name: '推进到下一阶段', exact: true });
     assert.ok((await nextStageAction.getAttribute('class'))?.includes('xmt-btn-primary'), `${theme}主题阶段推进使用统一主按钮令牌`);
     const nextStageStyle = await nextStageAction.evaluate((element) => ({ color: getComputedStyle(element).color, backgroundImage: getComputedStyle(element).backgroundImage }));
@@ -3561,6 +3683,11 @@ try {
     assert.match(nextStageStyle.backgroundImage, /linear-gradient/, `${theme}主题阶段推进主操作使用主题令牌渐变`);
     await leavePage.getByRole('button', { name: '编辑选题', exact: true }).click();
     await leavePage.locator('input[type="text"]').first().fill(`${leaveGuardTopic.title}（本机测试）`);
+    assert.equal(await leavePage.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    }), true, `${theme}主题下未保存的选题修改阻拦刷新或关闭`);
     await leavePage.getByRole('button', { name: '返回列表' }).click();
     await leavePage.getByRole('heading', { name: '存在未保存的修改' }).waitFor();
     const discardButton = leavePage.getByRole('button', { name: '放弃离开', exact: true });
@@ -3630,25 +3757,64 @@ try {
   });
   await savePage.goto(`${base}/__qa/${saveTopic.id}`);
   await savePage.getByRole('heading', { name: saveTopic.title }).waitFor();
+  assert.equal(await savePage.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }), false, 'a clean topic does not warn before a reload');
   await savePage.getByRole('button', { name: '编辑选题', exact: true }).click();
+  const inFlightTitle = `${saveTopic.title}（保存中）`;
+  await savePage.locator('input[type="text"]').first().fill(inFlightTitle);
+  let resolveTopicSaveStarted!: () => void;
+  const topicSaveStarted = new Promise<void>((resolve) => { resolveTopicSaveStarted = resolve; });
+  topicSaveStartedCallback = resolveTopicSaveStarted;
+  holdNextTopicSave = true;
+  await savePage.getByRole('button', { name: '保存', exact: true }).click();
+  await topicSaveStarted;
+  assert.equal(await savePage.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }), true, 'an in-flight aggregate save warns before a reload');
+  releaseTopicSave?.();
+  releaseTopicSave = null;
+  await savePage.getByRole('heading', { name: inFlightTitle, exact: true }).waitFor();
+  assert.equal(await savePage.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }), false, 'a confirmed aggregate save clears the reload warning');
+  await savePage.reload();
+  await savePage.getByRole('heading', { name: inFlightTitle, exact: true }).waitFor();
+  assert.equal(topicSaveWrites, 1, 'reloading after a confirmed in-flight save does not repeat its mutation');
   const savedTitle = `${saveTopic.title}（已保存）`;
   await savePage.locator('input[type="text"]').first().fill(savedTitle);
+  assert.equal(await savePage.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }), true, 'a new unsaved edit restores the reload warning');
   failNextTopicRefreshForTopicId = saveTopic.id;
   await savePage.getByRole('button', { name: '保存', exact: true }).click();
   await savePage.getByText('服务端已确认保存，但页面刷新失败；当前内容已保留，请稍后重新加载确认，不要重复保存。', { exact: true }).waitFor();
   assert.equal(saveTopic.title, savedTitle, 'the isolated API confirms the topic update succeeded before refresh failed');
   assert.equal(await savePage.locator('[data-topic-dirty="false"]').count(), 1, 'the confirmed local snapshot is no longer incorrectly marked unsaved');
-  assert.equal(topicSaveWrites, 1, 'a successful server write is not retried after refresh failure');
+  assert.equal(await savePage.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  }), false, 'a confirmed save clears the reload warning even when the follow-up refresh fails');
+  assert.equal(topicSaveWrites, 2, 'a successful server write is not retried after refresh failure');
   await savePage.reload();
   await savePage.getByRole('heading', { name: savedTitle }).waitFor();
-  assert.equal(topicSaveWrites, 1, 'reloading confirms the persisted edit without repeating the mutation');
+  assert.equal(topicSaveWrites, 2, 'reloading confirms the persisted edit without repeating the mutation');
   await savePage.getByRole('heading', { name: savedTitle, exact: true }).click();
   const titleOnlyTitle = `${savedTitle}（仅改标题）`;
   await savePage.locator('input[type="text"]').first().fill(titleOnlyTitle);
   assert.equal(await savePage.getByRole('button', { name: '保存', exact: true }).isEnabled(), true, 'saving title-only edits does not wait for an outline editor runtime that is not mounted');
   await savePage.getByRole('button', { name: '保存', exact: true }).click();
   await savePage.getByRole('heading', { name: titleOnlyTitle, exact: true }).waitFor();
-  assert.equal(topicSaveWrites, 2, 'title-only editing persists exactly once through the page aggregate');
+  assert.equal(topicSaveWrites, 3, 'title-only editing persists exactly once through the page aggregate');
   assert.equal(expectedSaveHttpErrors.length, 1, 'only the intentionally injected post-save refresh 503 is expected');
   assert.equal(expectedSaveConsoleErrors.length, 1, 'the only expected save-page console error is the injected refresh 503');
   await savePage.close();

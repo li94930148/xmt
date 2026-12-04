@@ -4,17 +4,17 @@ import path from 'node:path';
 import { describe, it } from 'vitest';
 
 const root = path.resolve(import.meta.dirname, '../..');
-const productionPage = fs.readFileSync(path.join(root, 'src/pages/Production.tsx'), 'utf8');
+const productionMutations = fs.readFileSync(path.join(root, 'src/pages/production/useProductionListMutations.ts'), 'utf8');
 
 function extractFunction(name: string, nextName: string) {
-  const start = productionPage.indexOf(`const ${name}`);
-  const end = productionPage.indexOf(`const ${nextName}`, start + 1);
+  const start = productionMutations.indexOf(`const ${name}`);
+  const end = productionMutations.indexOf(`const ${nextName}`, start + 1);
   assert.ok(start >= 0 && end > start, `无法定位 ${name}`);
-  return productionPage.slice(start, end);
+  return productionMutations.slice(start, end);
 }
 
 function testEditUsesUpdateEndpoint() {
-  const updateBlock = extractFunction('handleUpdate', 'topicStatusColors');
+  const updateBlock = extractFunction('handleUpdate', 'resolveChangedProductionUpdate');
   assert.match(updateBlock, /updateProduction\(productionToUpdate\.id/);
   assert.ok(!updateBlock.includes('createProduction('), '编辑保存禁止再次创建创作记录');
   assert.ok(updateBlock.includes("version_action: 'none'"), '普通编辑不得创建新版本');

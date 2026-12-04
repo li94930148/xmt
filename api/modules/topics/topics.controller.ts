@@ -3,6 +3,7 @@ import { ZodError, type ZodType } from 'zod';
 import {
   auditTopicInputSchema,
   createTopicInputSchema,
+  repairStageRecordInputSchema,
   topicQuerySchema,
   transitionTopicInputSchema,
   updateTopicInputSchema,
@@ -174,7 +175,8 @@ export class TopicController {
     res.setHeader('Cache-Control', 'no-store');
     try {
       const requestId = normalizeTopicCreateRequestId(req.params.requestId);
-      return res.json(await this.service.getTopicCreateRequestStatus(actor(req), requestId));
+      const status = await this.service.getTopicCreateRequestStatus(actor(req), requestId);
+      return sendSuccess(res, status, undefined, 200, { ...status });
     } catch (error) {
       return legacyError(res, error, 'get');
     }
@@ -241,7 +243,8 @@ export class TopicController {
 
   legacyRepairCurrentStageRecord = async (req: Request, res: Response) => {
     try {
-      const result = await this.service.repairCurrentStageRecord(actor(req), parse(idSchema, req.params.id));
+      const input = parse(repairStageRecordInputSchema, req.body ?? {});
+      const result = await this.service.repairCurrentStageRecord(actor(req), parse(idSchema, req.params.id), input.expected_status);
       return sendSuccess(res, result, result.created ? '阶段记录已补齐' : '阶段记录已存在');
     } catch (error) {
       return legacyError(res, error, 'repair');
@@ -342,7 +345,8 @@ export class TopicController {
 
   v1RepairCurrentStageRecord = async (req: Request, res: Response) => {
     try {
-      const result = await this.service.repairCurrentStageRecord(actor(req), parse(idSchema, req.params.id));
+      const input = parse(repairStageRecordInputSchema, req.body ?? {});
+      const result = await this.service.repairCurrentStageRecord(actor(req), parse(idSchema, req.params.id), input.expected_status);
       return sendV1Success(req, res, result);
     } catch (error) { return v1Error(req, res, error); }
   };

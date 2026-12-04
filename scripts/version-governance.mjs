@@ -8,7 +8,10 @@ export function assessVersionGovernance({ version, lock, read }) {
     if (!expected.test(read(file)) || firstVersion(file) !== version) errors.push(`最新版本不一致：${file}`);
   }
   if (read('src/data/latest-changelog-entry.ts').match(/version:\s*'([^']+)'/)?.[1] !== version) errors.push('最新版本不一致：src/data/latest-changelog-entry.ts');
-  if (!read('src/data/changelog.ts').includes('latestChangelogEntry')) errors.push('历史更新列表未包含最新版本摘要');
+  if (!read('src/data/changelog.ts').includes('recentChangelogEntries')
+    || !read('src/data/changelog-recent.ts').includes('latestChangelogEntry')) {
+    errors.push('历史更新列表未包含最新版本摘要');
+  }
   const healthSource = read('api/app.ts'); const systemSettingsSource = read('api/routes/system-settings.ts'); const versionSource = read('api/config/index.ts'); const viteSource = read('vite.config.ts');
   if (!versionSource.includes("path.resolve(configDirectory, '..', '..', 'package.json')")
     || !healthSource.includes("from './config/index.js'") || !/version:\s*appVersion/.test(healthSource)

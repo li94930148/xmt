@@ -4,6 +4,7 @@ import {
   type AuthMetricsExporter,
   type AuthMetricsExporterStatus,
 } from '../auth-metrics.types.js';
+import { readSystemRuntimeConfig } from '../../../../config/system-runtime.js';
 
 export type OpenTelemetryMetricInstrument = {
   add?: (value: number, attributes?: AuthMetricLabels) => void;
@@ -26,7 +27,7 @@ export class OpenTelemetryAuthExporter implements AuthMetricsExporter {
 
   constructor(
     private readonly meter: OpenTelemetryMeterAdapter,
-    private readonly instance = process.env.XMT_INSTANCE_ID?.trim() || process.env.HOSTNAME?.trim() || 'unknown',
+    private readonly instance = readSystemRuntimeConfig().instanceId,
   ) {}
 
   increment(name: string, value = 1, labels: AuthMetricLabels = {}, at = new Date()): void {

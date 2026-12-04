@@ -1,4 +1,5 @@
 import { useAuthStore } from '@/store';
+import { readApiResponse } from './response';
 
 export type LibraryType = 'project' | 'content_archive' | 'knowledge' | 'media';
 export type ResourceSearchSort = 'relevance' | 'updated_desc' | 'title_asc';
@@ -252,8 +253,9 @@ export function searchResourceCenter(params: { keyword: string; library_type?: L
 
 export function getContentTopicAssets(params: { keyword?: string; page?: number; page_size?: number; dimension_type?: ContentAssetDimensionType; dimension_value?: string } = {}) {
   return request<{
+    success: true;
     data: ContentTopicAsset[];
-    pagination: { page: number; page_size: number; total: number; total_pages: number };
+    pagination: { page: number; limit: number; page_size: number; total: number; total_pages: number };
     analytics_visible: boolean;
     available_dimensions: Array<{ dimension_type: ContentAssetDimensionType; value: string }>;
     dimension_summaries: Array<{ dimension_type: ContentAssetDimensionType; value: string; topic_count: number; production_count: number; resource_count: number; shooting_count: number; publishing_count: number }>;
@@ -296,16 +298,24 @@ export async function reconcileContentTopicDimensionMutation(topicId: number, in
 async function requestTopicDimension<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/topics${path}`, init);
   if (!response.ok) {
-    const data = await response.json().catch(() => null) as { message?: string; error?: string } | null;
-    throw new TopicDimensionRequestError(response.status, data?.message || data?.error || '请求失败');
+    try {
+      await readApiResponse<unknown>(response, '请求失败');
+    } catch (error) {
+      throw new TopicDimensionRequestError(response.status, error instanceof Error ? error.message : '请求失败');
+    }
+    throw new TopicDimensionRequestError(response.status, '请求失败');
   }
-  return response.json() as Promise<T>;
+  return readApiResponse<T>(response, '请求失败');
 }
 
-export function getContentTopicDimensions(topicId: number) {
-  return requestTopicDimension<{ data: ContentTopicDimension[] }>(`/${topicId}/asset-dimensions`, {
+export async function getContentTopicDimensions(topicId: number) {
+  const result = await requestTopicDimension<ContentTopicDimension[] | { data?: ContentTopicDimension[] }>(`/${topicId}/asset-dimensions`, {
     headers: authHeaders(),
+    cache: 'no-store',
   });
+  const data = Array.isArray(result) ? result : result?.data;
+  if (!Array.isArray(data)) throw new Error('选题维度响应格式异常');
+  return { data };
 }
 
 export function addContentTopicDimension(topicId: number, type: ContentAssetDimensionType, value: string) {

@@ -2,13 +2,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('publishing metric source precedence and aggregation contract', async () => {
+  await withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-publishing-metric-sources-'));
+let server: Server | undefined;
+let closeDatabase: (() => void) | undefined;
+
+try {
 process.env.XMT_DB_PATH = path.join(directory, 'publishing-metric-sources.db');
 process.env.JWT_SECRET = 'publishing-metric-sources-test-secret';
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+const { initDatabase, closeDatabase: closeDatabaseConnection } = await import('../../api/database/db.js');
+closeDatabase = closeDatabaseConnection;
 const { beijingToday, execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 const { default: analyticsRoutes } = await import('../../api/routes/analytics.js');
@@ -71,26 +81,50 @@ app.use(express.json());
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/export', exportRoutes);
 app.use('/api/resources', resourcesRoutes);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('error', reject);
+  activeServer.once('listening', resolve);
+});
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/analytics`;
 const headers = { Authorization: `Bearer ${signToken({ userId: adminId })}`, 'Content-Type': 'application/json' };
 
-try {
   const monthlyResponse = await fetch(`${base}/monthly?year=2026&month=9`, { headers });
   assert.equal(monthlyResponse.status, 200);
-  const monthly = await monthlyResponse.json();
+  const monthlyEnvelope = await monthlyResponse.json() as { success?: boolean; data?: Record<string, unknown> };
+  assert.equal(monthlyEnvelope.success, true);
+  const monthly = monthlyEnvelope.data!;
   assert.deepEqual(
     [monthly.total_views, monthly.total_likes, monthly.total_shares, monthly.total_comments, monthly.topic_count, monthly.publication_count],
     [500, 12, 0, 6, 1, 1],
   );
 
+  const userStatsResponse = await fetch(`${base}/user?year=2026&month=9`, { headers });
+  const userStatsEnvelope = await userStatsResponse.json() as { success?: boolean; data?: Array<{ user_id: number; total_views: number }> };
+  assert.equal(userStatsResponse.status, 200);
+  assert.equal(userStatsEnvelope.success, true);
+  assert.equal(userStatsEnvelope.data?.find((row) => row.user_id === adminId)?.total_views, 500);
+  const teamStatsResponse = await fetch(`${base}/team?year=2026&month=9`, { headers });
+  const teamStatsEnvelope = await teamStatsResponse.json() as { success?: boolean; data?: { month: number; year: number } };
+  assert.equal(teamStatsResponse.status, 200);
+  assert.equal(teamStatsEnvelope.success, true);
+  assert.deepEqual([teamStatsEnvelope.data?.year, teamStatsEnvelope.data?.month], [2026, 9]);
+  const topicStatsResponse = await fetch(`${base}/topic/${topicId}`, { headers });
+  const topicStatsEnvelope = await topicStatsResponse.json() as { success?: boolean; data?: Array<{ id: number; views: number }> };
+  assert.equal(topicStatsResponse.status, 200);
+  assert.equal(topicStatsEnvelope.success, true);
+  assert.equal(topicStatsEnvelope.data?.find((row) => row.id === publishingId)?.views, 500);
+
   const supplementResponse = await fetch(base, {
     method: 'POST', headers, body: JSON.stringify({ publishing_id: publishingId, likes: 20 }),
   });
   assert.equal(supplementResponse.status, 200);
+  const supplementEnvelope = await supplementResponse.json() as { success?: boolean; data?: { message?: string } };
+  assert.equal(supplementEnvelope.success, true);
+  assert.equal(supplementEnvelope.data?.message, '手工补充数据已保存到发布记录');
   const refreshed = await getPublishingMetricFacts({ topicId });
   assert.deepEqual([refreshed[0].views, refreshed[0].likes, refreshed[0].likes_source], [500, 20, 'manual']);
   assert.deepEqual(sumPublishingMetricFacts(refreshed).sourceCounts, {
@@ -150,11 +184,14 @@ try {
   );
   const weeklyResponse = await fetch('http://127.0.0.1:' + address.port + '/api/export/weekly-report', { headers });
   assert.equal(weeklyResponse.status, 200);
-  const weekly = await weeklyResponse.json() as {
+  assert.equal(weeklyResponse.headers.get('cache-control'), 'no-store');
+  const weeklyEnvelope = await weeklyResponse.json() as { success?: boolean; data?: {
     period: { start: string; end: string };
     summary: { publishedVideos: number; totalViews: number; metricSourceCounts: Record<string, number> };
     details: { publishedVideos: Array<{ id: number; platform: string; publish_time: string }> };
-  };
+  } };
+  assert.equal(weeklyEnvelope.success, true);
+  const weekly = weeklyEnvelope.data!;
   assert.deepEqual(weekly.period, { start: reportStart, end: reportEnd });
   assert.deepEqual([weekly.summary.publishedVideos, weekly.summary.totalViews, weekly.summary.metricSourceCounts.manual], [2, 165, 1],
     'weekly details and metric totals include each effective published publication, including a linked Douyin work');
@@ -200,8 +237,12 @@ try {
   assert(archiveId);
   const archiveDetailResponse = await fetch(`http://127.0.0.1:${address.port}/api/resources/archives/${archiveId.id}`, { headers });
   assert.equal(archiveDetailResponse.status, 200);
-  const archiveDetail = await archiveDetailResponse.json() as { archive?: { published_records?: Array<{ publishing_id: number }> } };
-  assert.equal(archiveDetail.archive?.published_records?.length, 4, 'archive detail exposes the complete per-publication snapshot');
+  const archiveDetailEnvelope = await archiveDetailResponse.json() as {
+    success?: boolean;
+    data?: { archive?: { published_records?: Array<{ publishing_id: number }> } };
+  };
+  assert.equal(archiveDetailEnvelope.success, true);
+  assert.equal(archiveDetailEnvelope.data?.archive?.published_records?.length, 4, 'archive detail exposes the complete per-publication snapshot');
 
   const memberId = await executeInsert(
     `INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,1,0)`,
@@ -212,6 +253,44 @@ try {
     ['成员自己的旧归档', 'archive', 'archive/member-owned', '已完成', JSON.stringify({ publishing: { platform: 'douyin', status: 'published' } }), memberId],
   );
   const memberHeaders = { Authorization: `Bearer ${signToken({ userId: memberId })}` };
+  const unauthenticatedExportResponse = await fetch(`http://127.0.0.1:${address.port}/api/export/topics`);
+  assert.equal(unauthenticatedExportResponse.status, 401);
+  assert.equal(unauthenticatedExportResponse.headers.get('cache-control'), 'no-store', 'export responses are not cached before authentication');
+  assert.deepEqual(await unauthenticatedExportResponse.json(), {
+    success: false,
+    error: '未登录',
+    message: '未登录',
+    code: 'AUTH_REQUIRED',
+  });
+  const topicExportResponse = await fetch(`http://127.0.0.1:${address.port}/api/export/topics`, { headers });
+  assert.equal(topicExportResponse.status, 200);
+  assert.equal(topicExportResponse.headers.get('cache-control'), 'no-store');
+  const topicExportEnvelope = await topicExportResponse.json() as {
+    success?: boolean;
+    data?: { data?: Array<{ id: number }>; stats?: { total: number } };
+  };
+  assert.equal(topicExportEnvelope.success, true);
+  assert.equal(topicExportEnvelope.data?.data?.some((topic) => topic.id === topicId), true);
+  assert.equal(topicExportEnvelope.data?.stats?.total, 1);
+  const analyticsExportResponse = await fetch(`http://127.0.0.1:${address.port}/api/export/analytics`, { headers });
+  assert.equal(analyticsExportResponse.status, 200);
+  assert.equal(analyticsExportResponse.headers.get('cache-control'), 'no-store');
+  const analyticsExportEnvelope = await analyticsExportResponse.json() as {
+    success?: boolean;
+    data?: { topicStats?: Array<{ status: string; count: number }> };
+  };
+  assert.equal(analyticsExportEnvelope.success, true);
+  assert.equal(analyticsExportEnvelope.data?.topicStats?.some((stat) => stat.status === 'publishing'), true);
+  const forbiddenExportResponse = await fetch(`http://127.0.0.1:${address.port}/api/export/analytics`, { headers: memberHeaders });
+  assert.equal(forbiddenExportResponse.status, 403, 'export endpoints remain restricted to export:data');
+  assert.equal(forbiddenExportResponse.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await forbiddenExportResponse.json(), {
+    success: false,
+    error: '权限不足',
+    message: '权限不足',
+    code: 'PERMISSION_DENIED',
+    required: ['export:data'],
+  });
   const memberArchiveListResponse = await fetch(`http://127.0.0.1:${address.port}/api/resources/archives`, { headers: memberHeaders });
   assert.equal(memberArchiveListResponse.status, 200);
   const memberArchiveList = await memberArchiveListResponse.json() as { data: Array<{ id: number }> };
@@ -225,9 +304,76 @@ try {
     method: 'POST', headers, body: JSON.stringify({ topic_id: topicId, data_date: '2026-09-10', views: 99 }),
   });
   assert.equal(invalidLegacyWrite.status, 400, 'topic/day entry no longer accepts writes');
+  const validationError = await invalidLegacyWrite.json() as { success?: boolean; code?: string };
+  assert.equal(validationError.success, false);
+  assert.equal(validationError.code, 'VALIDATION_ERROR');
+
+  const originalFetch = globalThis.fetch;
+  try {
+    const analyticsApi = await import('../../src/api/analytics.js');
+    const clientResponses: unknown[] = [
+      { success: true, data: monthly },
+      { month: 9, year: 2026, completed_count: 0, total_count: 0, overdue_count: 0, completion_rate: '0', overdue_rate: '0', avg_days: '0' },
+      { success: true, data: [{ user_id: adminId, user_name: 'Metric Source Admin', topic_count: 0, total_views: 500, total_likes: 20 }] },
+      { success: true, data: [{ id: publishingId, topic_id: topicId, data_date: '2026-09-10', views: 500 }] },
+      { success: true, data: { message: '手工补充数据已保存到发布记录' } },
+      { success: false, error: '统计读取失败', code: 'INTERNAL_ERROR' },
+    ];
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => clientResponses.shift(),
+    } as Response)) as typeof fetch;
+    assert.deepEqual(await analyticsApi.getMonthlyStats({ month: 9, year: 2026 }), monthly);
+    assert.deepEqual((await analyticsApi.getTeamStats({ month: 9, year: 2026 })).year, 2026, 'legacy raw response remains accepted');
+    assert.equal((await analyticsApi.getUserStats({ month: 9, year: 2026 }))[0].total_views, 500);
+    assert.equal((await analyticsApi.getTopicAnalytics(topicId))[0].views, 500);
+    assert.equal((await analyticsApi.createAnalytics({ publishing_id: publishingId, likes: 20 })).message, '手工补充数据已保存到发布记录');
+    globalThis.fetch = (async () => ({
+      ok: false,
+      status: 500,
+      json: async () => clientResponses.shift(),
+    } as Response)) as typeof fetch;
+    await assert.rejects(analyticsApi.getMonthlyStats({ month: 9, year: 2026 }), /统计读取失败/);
+
+    const exportApi = await import('../../src/api/export.js');
+    const exportClientResponses: Record<string, unknown>[] = [
+      { success: true, data: { data: [], stats: { total: 0, byStatus: {}, byPlatform: {} }, exportTime: '2026-11-23T12:00:00+08:00' } },
+      { topicStats: [], userActivity: [], dailyTrend: [], platformDistribution: [], exportTime: '2026-11-23T12:00:00+08:00' },
+      { success: true, data: {
+        period: { start: '2026-11-17', end: '2026-11-23' },
+        summary: {
+          completedTopics: 0, publishedVideos: 0, newTopics: 0, totalViews: 0, totalLikes: 0,
+          totalShares: 0, totalComments: 0, metricSourceCounts: {}, excludedLegacyAnalyticsCount: 0,
+          pomodoroSessions: 0, focusMinutes: 0,
+        },
+        details: { completedTopics: [], publishedVideos: [], newTopics: [], topInspirations: [] },
+        generatedAt: '2026-11-23T12:00:00+08:00',
+      } },
+      { success: false, error: '权限不足', code: 'PERMISSION_DENIED' },
+    ];
+    const exportRequestOptions: RequestInit[] = [];
+    globalThis.fetch = (async (_input, init) => {
+      exportRequestOptions.push(init ?? {});
+      const body = exportClientResponses.shift();
+      assert(body, 'each export request receives a fixture response');
+      const status = body.success === false ? 403 : 200;
+      return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    }) as typeof fetch;
+    assert.deepEqual((await exportApi.exportTopics()).stats.total, 0, 'topic export unwraps the standard envelope');
+    assert.equal((await exportApi.exportAnalytics()).topicStats.length, 0, 'analytics export accepts the legacy raw response');
+    assert.deepEqual((await exportApi.getWeeklyReport()).period, { start: '2026-11-17', end: '2026-11-23' }, 'weekly report unwraps the standard envelope');
+    await assert.rejects(exportApi.exportTopics(), /权限不足/, 'standard permission errors reach the existing UI error path');
+    assert.equal(exportRequestOptions.length, 4);
+    assert.ok(exportRequestOptions.every((options) => options.cache === 'no-store'), 'all export reads disable browser caching');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
   console.log('publishing metric source precedence and monthly aggregation tests passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  closeDatabase();
+  if (server?.listening) await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  closeDatabase?.();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  });
+});

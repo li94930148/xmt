@@ -5,6 +5,7 @@ import { requirePermission } from '../middleware/permissions';
 import { noStoreResponse } from '../middleware/no-store';
 import { createMessage } from '../utils/messageHelper';
 import { dateKeyBjt } from '../../shared/time/index.js';
+import { sendError, sendSafeServerError, sendSuccess } from '../utils/response.js';
 
 const router = createAsyncRouter();
 
@@ -26,9 +27,9 @@ router.get('/', noStoreResponse, authenticate, async (req, res) => {
     sql += ` ORDER BY sort_order ASC, id ASC`;
 
     const achievements = await queryAll(sql, params);
-    res.json({ data: achievements });
-  } catch {
-    res.status(500).json({ message: '获取成就列表失败' });
+    sendSuccess(res, achievements);
+  } catch (error) {
+    sendSafeServerError(res, '获取成就列表失败', 'achievements.list', error);
   }
 });
 
@@ -46,9 +47,9 @@ router.get('/me', noStoreResponse, authenticate, async (req, res) => {
       ORDER BY earned DESC, a.sort_order ASC, a.id ASC
     `, [userId]);
 
-    res.json({ data: achievements });
-  } catch {
-    res.status(500).json({ message: '获取用户成就失败' });
+    sendSuccess(res, achievements);
+  } catch (error) {
+    sendSafeServerError(res, '获取用户成就失败', 'achievements.me', error);
   }
 });
 
@@ -145,9 +146,9 @@ router.get('/progress', noStoreResponse, authenticate, async (req, res) => {
       };
     }
 
-    res.json({ data: progress });
-  } catch {
-    res.status(500).json({ message: '获取成就进度失败' });
+    sendSuccess(res, progress);
+  } catch (error) {
+    sendSafeServerError(res, '获取成就进度失败', 'achievements.progress', error);
   }
 });
 
@@ -188,11 +189,9 @@ router.get('/stats', noStoreResponse, authenticate, async (req, res) => {
       GROUP BY a.rarity
     `, [userId]);
 
-    res.json({
-      data: { total, earned, totalPoints, byCategory, byRarity }
-    });
-  } catch {
-    res.status(500).json({ message: '获取成就统计失败' });
+    sendSuccess(res, { total, earned, totalPoints, byCategory, byRarity });
+  } catch (error) {
+    sendSafeServerError(res, '获取成就统计失败', 'achievements.stats', error);
   }
 });
 
@@ -214,9 +213,9 @@ router.get('/leaderboard', noStoreResponse, authenticate, async (req, res) => {
       LIMIT 20
     `);
 
-    res.json({ data: leaderboard });
-  } catch {
-    res.status(500).json({ message: '获取排行榜失败' });
+    sendSuccess(res, leaderboard);
+  } catch (error) {
+    sendSafeServerError(res, '获取排行榜失败', 'achievements.leaderboard', error);
   }
 });
 
@@ -233,9 +232,9 @@ router.get('/recent', noStoreResponse, authenticate, async (req, res) => {
       LIMIT ?
     `, [limit]);
 
-    res.json({ data: recent });
-  } catch {
-    res.status(500).json({ message: '获取最近成就失败' });
+    sendSuccess(res, recent);
+  } catch (error) {
+    sendSafeServerError(res, '获取最近成就失败', 'achievements.recent', error);
   }
 });
 
@@ -245,7 +244,7 @@ router.post('/', authenticate, requirePermission('system:achievement'), async (r
     const { name, description, icon, condition_type, condition_value, points, category, rarity, sort_order } = req.body;
 
     if (!name) {
-      return res.status(400).json({ message: '成就名称不能为空' });
+      return sendError(res, '成就名称不能为空', 400, 'VALIDATION_ERROR');
     }
 
     const achievementId = await executeInsert(
@@ -254,9 +253,9 @@ router.post('/', authenticate, requirePermission('system:achievement'), async (r
       [name, description, icon || '🏆', condition_type, condition_value || 0, points || 10, category || 'milestone', rarity || 'common', sort_order || 0]
     );
 
-    res.json({ message: '成就创建成功', id: achievementId });
-  } catch {
-    res.status(500).json({ message: '创建成就失败' });
+    sendSuccess(res, { message: '成就创建成功', id: achievementId }, '成就创建成功');
+  } catch (error) {
+    sendSafeServerError(res, '创建成就失败', 'achievements.create', error);
   }
 });
 
@@ -268,7 +267,7 @@ router.put('/:id', authenticate, requirePermission('system:achievement'), async 
 
     const existing = await queryOne(`SELECT * FROM achievements WHERE id = ?`, [id]);
     if (!existing) {
-      return res.status(404).json({ message: '成就不存在' });
+      return sendError(res, '成就不存在', 404, 'RESOURCE_NOT_FOUND');
     }
 
     await execute(
@@ -279,9 +278,9 @@ router.put('/:id', authenticate, requirePermission('system:achievement'), async 
        sort_order ?? existing.sort_order, id]
     );
 
-    res.json({ message: '成就更新成功' });
-  } catch {
-    res.status(500).json({ message: '更新成就失败' });
+    sendSuccess(res, { message: '成就更新成功' }, '成就更新成功');
+  } catch (error) {
+    sendSafeServerError(res, '更新成就失败', 'achievements.update', error);
   }
 });
 
@@ -291,9 +290,9 @@ router.delete('/:id', authenticate, requirePermission('system:achievement'), asy
     const { id } = req.params;
     await execute(`DELETE FROM user_achievements WHERE achievement_id = ?`, [id]);
     await execute(`DELETE FROM achievements WHERE id = ?`, [id]);
-    res.json({ message: '成就删除成功' });
-  } catch {
-    res.status(500).json({ message: '删除成就失败' });
+    sendSuccess(res, { message: '成就删除成功' }, '成就删除成功');
+  } catch (error) {
+    sendSafeServerError(res, '删除成就失败', 'achievements.delete', error);
   }
 });
 
@@ -395,12 +394,10 @@ router.post('/check', authenticate, async (req, res) => {
       }
     }
 
-    res.json({
-      message: newAchievements.length > 0 ? `获得 ${newAchievements.length} 个新成就` : '暂无新成就',
-      newAchievements
-    });
-  } catch {
-    res.status(500).json({ message: '检查成就失败' });
+    const message = newAchievements.length > 0 ? `获得 ${newAchievements.length} 个新成就` : '暂无新成就';
+    sendSuccess(res, { message, newAchievements }, message);
+  } catch (error) {
+    sendSafeServerError(res, '检查成就失败', 'achievements.check', error);
   }
 });
 
@@ -460,12 +457,14 @@ router.post('/seed', authenticate, requirePermission('system:achievement'), asyn
     });
 
     if (result.skipped) {
-      return res.json({ message: '成就数据已存在，跳过初始化' });
+      const message = '成就数据已存在，跳过初始化';
+      return sendSuccess(res, { message }, message);
     }
 
-    res.json({ message: `成功初始化 ${result.count} 个成就` });
-  } catch {
-    res.status(500).json({ message: '初始化成就失败' });
+    const message = `成功初始化 ${result.count} 个成就`;
+    sendSuccess(res, { message }, message);
+  } catch (error) {
+    sendSafeServerError(res, '初始化成就失败', 'achievements.seed', error);
   }
 });
 

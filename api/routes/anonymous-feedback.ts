@@ -1,11 +1,13 @@
-import express from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
 import { createHash } from 'node:crypto';
 import { authenticate, requireRole } from '../middleware/auth';
+import { noStoreResponse } from '../middleware/no-store';
 import { beijingNow, execute, executeInsert, queryAll, queryOne, runInTransaction } from '../database/utils';
+import { sendError, sendSafeServerError, sendSuccess } from '../utils/response';
 
 const router = createAsyncRouter();
 export const anonymousFeedbackAdminRouter = createAsyncRouter();
+anonymousFeedbackAdminRouter.use(noStoreResponse);
 const feedbackTypes = new Set(['feature', 'usage', 'process', 'team', 'other']);
 const feedbackStatuses = new Set(['pending', 'processing', 'completed']);
 const DELETE_REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -102,7 +104,7 @@ router.get('/submission-requests/:requestId', authenticate, async (req, res) => 
     ? req.query.request_fingerprint.trim().toLowerCase()
     : '';
   if (!DELETE_REQUEST_ID_PATTERN.test(requestId) || !SHA256_PATTERN.test(requestFingerprint)) {
-    return res.status(400).json({ message: '意见提交请求编号无效' });
+    return sendError(res, '意见提交请求编号无效', 400, 'VALIDATION_ERROR');
   }
 
   try {
@@ -115,13 +117,13 @@ router.get('/submission-requests/:requestId', authenticate, async (req, res) => 
     );
     const state = !receipt ? 'not_found'
       : receipt.request_fingerprint === requestFingerprint ? 'processed' : 'conflict';
-    return res.json({ data: { state } });
-  } catch {
-    return res.status(500).json({ message: '核实意见提交结果失败' });
+    return sendSuccess(res, { state });
+  } catch (error) {
+    return sendSafeServerError(res, '核实意见提交结果失败', 'anonymousFeedback.submission.verify', error);
   }
 });
 
-router.get('/', authenticate, async (_req, res) => {
+router.get('/', noStoreResponse, authenticate, async (_req, res) => {
   try {
     const feedback = await queryAll(`
       SELECT id, type, content, need_reply, reply_content, status, created_at, updated_at
@@ -129,9 +131,9 @@ router.get('/', authenticate, async (_req, res) => {
       WHERE is_public = 1
       ORDER BY created_at DESC, id DESC
     `);
-    return res.json({ data: feedback });
-  } catch {
-    return res.status(500).json({ message: '获取意见列表失败' });
+    return sendSuccess(res, feedback);
+  } catch (error) {
+    return sendSafeServerError(res, '获取意见列表失败', 'anonymousFeedback.public.list', error);
   }
 });
 
@@ -141,15 +143,15 @@ router.post('/', authenticate, async (req, res) => {
   const content = typeof body.content === 'string' ? body.content.trim() : '';
   const needReply = body.needReply;
 
-  if (!feedbackTypes.has(type)) return res.status(400).json({ message: '请选择有效的意见类型' });
-  if (!content) return res.status(400).json({ message: '意见内容不能为空' });
-  if (content.length > 2000) return res.status(400).json({ message: '意见内容不能超过 2000 字' });
-  if (typeof needReply !== 'boolean') return res.status(400).json({ message: '回复选项格式不正确' });
+  if (!feedbackTypes.has(type)) return sendError(res, '请选择有效的意见类型', 400, 'VALIDATION_ERROR');
+  if (!content) return sendError(res, '意见内容不能为空', 400, 'VALIDATION_ERROR');
+  if (content.length > 2000) return sendError(res, '意见内容不能超过 2000 字', 400, 'VALIDATION_ERROR');
+  if (typeof needReply !== 'boolean') return sendError(res, '回复选项格式不正确', 400, 'VALIDATION_ERROR');
 
   const hasRequestId = body.client_request_id !== undefined;
   const requestId = typeof body.client_request_id === 'string' ? body.client_request_id.trim().toLowerCase() : '';
   if (hasRequestId && !DELETE_REQUEST_ID_PATTERN.test(requestId)) {
-    return res.status(400).json({ message: '意见提交请求编号无效' });
+    return sendError(res, '意见提交请求编号无效', 400, 'VALIDATION_ERROR');
   }
 
   try {
@@ -190,12 +192,9 @@ router.post('/', authenticate, async (req, res) => {
         return { state: 'processed' as const, replayed: false };
       });
       if (outcome.state === 'conflict') {
-        return res.status(409).json({
-          message: '意见提交请求编号已对应其他内容，已停止本次提交以避免重复。',
-          code: 'ANONYMOUS_FEEDBACK_SUBMISSION_REQUEST_CONFLICT',
-        });
+        return sendError(res, '意见提交请求编号已对应其他内容，已停止本次提交以避免重复。', 409, 'ANONYMOUS_FEEDBACK_SUBMISSION_REQUEST_CONFLICT');
       }
-      return res.status(outcome.replayed ? 200 : 201).json({ success: true, idempotent_replay: outcome.replayed });
+      return sendSuccess(res, { idempotent_replay: outcome.replayed }, undefined, outcome.replayed ? 200 : 201);
     }
 
     await executeInsert(
@@ -203,9 +202,9 @@ router.post('/', authenticate, async (req, res) => {
        VALUES (?, ?, ?, 'pending', ?, ?)`,
       [type, content, needReply ? 1 : 0, beijingNow(), beijingNow()],
     );
-    return res.status(201).json({ success: true });
-  } catch {
-    return res.status(500).json({ message: '提交意见失败' });
+    return sendSuccess(res, undefined, undefined, 201);
+  } catch (error) {
+    return sendSafeServerError(res, '提交意见失败', 'anonymousFeedback.submit', error);
   }
 });
 
@@ -222,12 +221,12 @@ anonymousFeedbackAdminRouter.use(authenticate, requireRole(['admin']));
 anonymousFeedbackAdminRouter.get('/', async (_req, res) => {
   try {
     const feedback = await queryAll(`SELECT * FROM anonymous_feedback ORDER BY created_at DESC, id DESC`);
-    return res.json({ data: feedback.map((row) => ({
+    return sendSuccess(res, feedback.map((row) => ({
       ...row,
       base_fingerprint: anonymousFeedbackBaseFingerprint(row as AnonymousFeedbackMutationRow),
-    })) });
-  } catch {
-    return res.status(500).json({ message: '获取意见列表失败' });
+    })));
+  } catch (error) {
+    return sendSafeServerError(res, '获取意见列表失败', 'anonymousFeedback.admin.list', error);
   }
 });
 
@@ -239,7 +238,7 @@ anonymousFeedbackAdminRouter.get('/:targetId/update-requests/:requestId', async 
     : '';
   if (!Number.isSafeInteger(targetId) || targetId <= 0 || !UPDATE_REQUEST_ID_PATTERN.test(requestId)
     || !SHA256_PATTERN.test(requestFingerprint)) {
-    return res.status(400).json({ message: '更新请求核实参数无效' });
+    return sendError(res, '更新请求核实参数无效', 400, 'VALIDATION_ERROR');
   }
 
   try {
@@ -254,17 +253,17 @@ anonymousFeedbackAdminRouter.get('/:targetId/update-requests/:requestId', async 
     );
     if (!stored) {
       const target = await queryOne<{ id: number }>(`SELECT id FROM anonymous_feedback WHERE id=?`, [targetId]);
-      return res.json({ data: { state: target ? 'not_found' : 'target_missing' } });
+      return sendSuccess(res, { state: target ? 'not_found' : 'target_missing' });
     }
     if (Number(stored.actor_id) !== Number(req.user?.id)) {
-      return res.json({ data: { state: 'not_found' } });
+      return sendSuccess(res, { state: 'not_found' });
     }
     if (Number(stored.target_feedback_id) !== targetId || stored.request_fingerprint !== requestFingerprint) {
-      return res.json({ data: { state: 'conflict' } });
+      return sendSuccess(res, { state: 'conflict' });
     }
-    return res.json({ data: { state: 'processed' } });
-  } catch {
-    return res.status(500).json({ message: '核实更新结果失败' });
+    return sendSuccess(res, { state: 'processed' });
+  } catch (error) {
+    return sendSafeServerError(res, '核实更新结果失败', 'anonymousFeedback.update.verify', error);
   }
 });
 
@@ -272,7 +271,7 @@ anonymousFeedbackAdminRouter.get('/:targetId/delete-requests/:requestId', async 
   const targetId = Number(req.params.targetId);
   const requestId = String(req.params.requestId || '').trim().toLowerCase();
   if (!Number.isSafeInteger(targetId) || targetId <= 0 || !DELETE_REQUEST_ID_PATTERN.test(requestId)) {
-    return res.status(400).json({ message: '删除请求编号无效' });
+    return sendError(res, '删除请求编号无效', 400, 'VALIDATION_ERROR');
   }
 
   try {
@@ -282,50 +281,50 @@ anonymousFeedbackAdminRouter.get('/:targetId/delete-requests/:requestId', async 
     );
     if (!stored) {
       const target = await queryOne<{ id: number }>(`SELECT id FROM anonymous_feedback WHERE id=?`, [targetId]);
-      return res.json({ data: { state: target ? 'not_found' : 'target_missing' } });
+      return sendSuccess(res, { state: target ? 'not_found' : 'target_missing' });
     }
     if (Number(stored.actor_id) !== Number(req.user?.id)) {
-      return res.json({ data: { state: 'not_found' } });
+      return sendSuccess(res, { state: 'not_found' });
     }
     if (Number(stored.target_feedback_id) !== targetId) {
-      return res.json({ data: { state: 'conflict' } });
+      return sendSuccess(res, { state: 'conflict' });
     }
-    return res.json({ data: { state: 'committed' } });
-  } catch {
-    return res.status(500).json({ message: '核实删除结果失败' });
+    return sendSuccess(res, { state: 'committed' });
+  } catch (error) {
+    return sendSafeServerError(res, '核实删除结果失败', 'anonymousFeedback.delete.verify', error);
   }
 });
 
 anonymousFeedbackAdminRouter.patch('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: '意见编号无效' });
+  if (!Number.isInteger(id) || id <= 0) return sendError(res, '意见编号无效', 400, 'VALIDATION_ERROR');
   const normalizedPayload = normalizeAnonymousFeedbackUpdatePayload(req.body || {});
   if (!normalizedPayload) {
     if (req.body?.status !== undefined && (typeof req.body.status !== 'string' || !feedbackStatuses.has(req.body.status))) {
-      return res.status(400).json({ message: '状态无效' });
+      return sendError(res, '状态无效', 400, 'INVALID_STATUS');
     }
     if (req.body?.reply_content !== undefined && (typeof req.body.reply_content !== 'string' || req.body.reply_content.trim().length > 2000)) {
-      return res.status(400).json({ message: '回复内容格式不正确' });
+      return sendError(res, '回复内容格式不正确', 400, 'VALIDATION_ERROR');
     }
     if (req.body?.is_public !== undefined && typeof req.body.is_public !== 'boolean') {
-      return res.status(400).json({ message: '公开状态格式不正确' });
+      return sendError(res, '公开状态格式不正确', 400, 'VALIDATION_ERROR');
     }
-    return res.status(400).json({ message: '没有需要更新的字段' });
+    return sendError(res, '没有需要更新的字段', 400, 'VALIDATION_ERROR');
   }
 
   const rawRequestId = req.body?.client_request_id;
   const hasRequestId = rawRequestId !== undefined;
   const requestId = typeof rawRequestId === 'string' ? rawRequestId.trim().toLowerCase() : '';
   if (hasRequestId && !UPDATE_REQUEST_ID_PATTERN.test(requestId)) {
-    return res.status(400).json({ message: '更新请求编号无效' });
+    return sendError(res, '更新请求编号无效', 400, 'VALIDATION_ERROR');
   }
 
   if (!hasRequestId) {
     if (req.body?.request_fingerprint !== undefined || req.body?.base_fingerprint !== undefined) {
-      return res.status(400).json({ message: '更新请求编号缺失' });
+      return sendError(res, '更新请求编号缺失', 400, 'VALIDATION_ERROR');
     }
     const existing = await queryOne(`SELECT id FROM anonymous_feedback WHERE id = ?`, [id]);
-    if (!existing) return res.status(404).json({ message: '意见不存在' });
+    if (!existing) return sendError(res, '意见不存在', 404, 'RESOURCE_NOT_FOUND');
     const updates: string[] = [];
     const params: unknown[] = [];
     if (normalizedPayload.status !== undefined) { updates.push('status = ?'); params.push(normalizedPayload.status); }
@@ -333,7 +332,7 @@ anonymousFeedbackAdminRouter.patch('/:id', async (req, res) => {
     if (normalizedPayload.is_public !== undefined) { updates.push('is_public = ?'); params.push(normalizedPayload.is_public ? 1 : 0); }
     updates.push('updated_at = ?'); params.push(beijingNow(), id);
     await execute(`UPDATE anonymous_feedback SET ${updates.join(', ')} WHERE id = ?`, params);
-    return res.json({ success: true });
+    return sendSuccess(res);
   }
 
   const requestFingerprint = typeof req.body?.request_fingerprint === 'string'
@@ -344,7 +343,7 @@ anonymousFeedbackAdminRouter.patch('/:id', async (req, res) => {
     : '';
   if (!SHA256_PATTERN.test(requestFingerprint) || !SHA256_PATTERN.test(baseFingerprint)
     || anonymousFeedbackUpdateRequestFingerprint(id, baseFingerprint, normalizedPayload) !== requestFingerprint) {
-    return res.status(400).json({ message: '更新请求指纹无效' });
+    return sendError(res, '更新请求指纹无效', 400, 'VALIDATION_ERROR');
   }
 
   try {
@@ -392,23 +391,23 @@ anonymousFeedbackAdminRouter.patch('/:id', async (req, res) => {
       return { state: 'processed' as const, replayed: false };
     });
 
-    if (outcome.state === 'target_missing') return res.status(404).json({ message: '意见不存在', code: 'ANONYMOUS_FEEDBACK_UPDATE_TARGET_MISSING' });
-    if (outcome.state === 'base_conflict') return res.status(409).json({ message: '意见已被其他操作更新，未应用本次修改。请刷新后核对。', code: 'ANONYMOUS_FEEDBACK_UPDATE_BASE_CONFLICT' });
-    if (outcome.state === 'request_conflict') return res.status(409).json({ message: '更新请求编号已用于其他操作者、意见或载荷；结果需要人工核对。', code: 'ANONYMOUS_FEEDBACK_UPDATE_REQUEST_CONFLICT' });
-    return res.json({ success: true, idempotent_replay: outcome.replayed });
-  } catch {
-    return res.status(500).json({ message: '更新意见失败' });
+    if (outcome.state === 'target_missing') return sendError(res, '意见不存在', 404, 'ANONYMOUS_FEEDBACK_UPDATE_TARGET_MISSING');
+    if (outcome.state === 'base_conflict') return sendError(res, '意见已被其他操作更新，未应用本次修改。请刷新后核对。', 409, 'ANONYMOUS_FEEDBACK_UPDATE_BASE_CONFLICT');
+    if (outcome.state === 'request_conflict') return sendError(res, '更新请求编号已用于其他操作者、意见或载荷；结果需要人工核对。', 409, 'ANONYMOUS_FEEDBACK_UPDATE_REQUEST_CONFLICT');
+    return sendSuccess(res, { idempotent_replay: outcome.replayed });
+  } catch (error) {
+    return sendSafeServerError(res, '更新意见失败', 'anonymousFeedback.update', error);
   }
 });
 
 anonymousFeedbackAdminRouter.delete('/:id', async (req, res) => {
   const id = Number(req.params.id);
-  if (!Number.isSafeInteger(id) || id <= 0) return res.status(400).json({ message: '意见编号无效' });
+  if (!Number.isSafeInteger(id) || id <= 0) return sendError(res, '意见编号无效', 400, 'VALIDATION_ERROR');
   const rawRequestId = req.body?.client_request_id;
   const hasRequestId = rawRequestId !== undefined;
   const requestId = typeof rawRequestId === 'string' ? rawRequestId.trim().toLowerCase() : '';
   if (hasRequestId && !DELETE_REQUEST_ID_PATTERN.test(requestId)) {
-    return res.status(400).json({ message: '删除请求编号无效' });
+    return sendError(res, '删除请求编号无效', 400, 'VALIDATION_ERROR');
   }
 
   try {
@@ -441,16 +440,13 @@ anonymousFeedbackAdminRouter.delete('/:id', async (req, res) => {
       return { deleted: true, replayed: false, conflict: false };
     });
 
-    if (outcome.conflict) return res.status(409).json({ message: '删除请求编号已用于其他操作者或意见，请勿更改请求后重复提交。', code: 'ANONYMOUS_FEEDBACK_DELETE_REQUEST_CONFLICT' });
+    if (outcome.conflict) return sendError(res, '删除请求编号已用于其他操作者或意见，请勿更改请求后重复提交。', 409, 'ANONYMOUS_FEEDBACK_DELETE_REQUEST_CONFLICT');
     if (!outcome.deleted) {
-      return res.status(404).json({
-        message: '意见不存在',
-        ...(hasRequestId ? { code: 'ANONYMOUS_FEEDBACK_DELETE_TARGET_MISSING' } : {}),
-      });
+      return sendError(res, '意见不存在', 404, hasRequestId ? 'ANONYMOUS_FEEDBACK_DELETE_TARGET_MISSING' : 'RESOURCE_NOT_FOUND');
     }
-    return res.json({ success: true, ...(hasRequestId ? { idempotent_replay: outcome.replayed } : {}) });
-  } catch {
-    return res.status(500).json({ message: '删除意见失败' });
+    return sendSuccess(res, hasRequestId ? { idempotent_replay: outcome.replayed } : undefined);
+  } catch (error) {
+    return sendSafeServerError(res, '删除意见失败', 'anonymousFeedback.delete', error);
   }
 });
 

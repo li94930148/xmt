@@ -78,6 +78,25 @@ async function assertMobileShellTextContrast(page: Page, theme: 'light' | 'dark'
     assert(ratio >= 4.5, `${theme}-theme mobile navigation "${label}" contrast=${ratio.toFixed(2)} expected>=4.5`);
   }
 }
+type StorageTestWindow = Window & { __qaOriginalSetItem?: Storage['setItem'] };
+async function rejectLocalStorageWrite(page: Page, blockedKey: string) {
+  await page.evaluate((key) => {
+    const qaWindow = window as StorageTestWindow;
+    qaWindow.__qaOriginalSetItem = Storage.prototype.setItem;
+    const original = qaWindow.__qaOriginalSetItem;
+    Storage.prototype.setItem = function setItem(candidate, value) {
+      if (this === window.localStorage && candidate === key) throw new DOMException('Storage denied by isolated QA fixture', 'QuotaExceededError');
+      return original.call(this, candidate, value);
+    };
+  }, blockedKey);
+}
+async function restoreLocalStorageWrite(page: Page) {
+  await page.evaluate(() => {
+    const qaWindow = window as StorageTestWindow;
+    if (qaWindow.__qaOriginalSetItem) Storage.prototype.setItem = qaWindow.__qaOriginalSetItem;
+    delete qaWindow.__qaOriginalSetItem;
+  });
+}
 let settings = {
   system: { name: '测试系统', browserTitle: '测试系统', description: '隔离验收', icon: '测', defaultTheme: 'dark' },
   branding: { brandName: '测试系统', logo: '', brandDescription: '隔离验收' },
@@ -1163,6 +1182,65 @@ try {
     if (theme === 'dark') await preview.screenshot({ path: '/tmp/xmt-reactbits-appearance-preview-320-dark.png' });
   }
   assert.equal(await notificationPage.evaluate(() => localStorage.getItem('xmt_reactbits_appearance_v1')), null, 'preview-only theme and motion changes do not save personal appearance preferences');
+  const appearancePreferenceWrites: string[] = [];
+  const recordAppearancePreferenceWrite = (request: import('playwright').Request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method())) appearancePreferenceWrites.push(`${request.method()} ${url.pathname}`);
+  };
+  notificationPage.on('request', recordAppearancePreferenceWrite);
+  await notificationPage.getByRole('checkbox', { name: '应用到首页', exact: true }).check();
+  await notificationPage.evaluate(() => {
+    (window as Window & { __qaAppearanceAppliedCount?: number }).__qaAppearanceAppliedCount = 0;
+    window.addEventListener('xmt-reactbits-appearance-changed', () => {
+      const qaWindow = window as Window & { __qaAppearanceAppliedCount?: number };
+      qaWindow.__qaAppearanceAppliedCount = (qaWindow.__qaAppearanceAppliedCount || 0) + 1;
+    });
+  });
+  await rejectLocalStorageWrite(notificationPage, 'xmt_reactbits_appearance_v1');
+  await notificationPage.getByRole('button', { name: '保存外观与动效', exact: true }).click();
+  await notificationPage.getByRole('alert').getByText(/当前预览草稿已保留，尚未应用/).waitFor();
+  assert.equal(await notificationPage.evaluate(() => localStorage.getItem('xmt_reactbits_appearance_v1')), null, 'a denied appearance write does not persist the draft');
+  assert.equal(await notificationPage.evaluate(() => (window as Window & { __qaAppearanceAppliedCount?: number }).__qaAppearanceAppliedCount), 0, 'a denied appearance write does not apply the draft');
+  await restoreLocalStorageWrite(notificationPage);
+  await notificationPage.waitForTimeout(550);
+  await notificationPage.getByRole('button', { name: '保存外观与动效', exact: true }).click();
+  await notificationPage.getByText('外观与动效已保存到本机，并已应用到系统。', { exact: true }).waitFor();
+  assert.equal(JSON.parse(await notificationPage.evaluate(() => localStorage.getItem('xmt_reactbits_appearance_v1') || 'null')).applyTo.home, true, 'the saved appearance retry persists the retained draft');
+  assert.equal(await notificationPage.evaluate(() => (window as Window & { __qaAppearanceAppliedCount?: number }).__qaAppearanceAppliedCount), 1, 'the successful retry applies the appearance exactly once');
+
+  await notificationPage.goto(`${base}/__qa`);
+  await notificationPage.getByRole('button', { name: '外观与动效', exact: true }).click();
+  await notificationPage.getByRole('combobox', { name: '主题', exact: true }).selectOption('light');
+  await notificationPage.getByRole('combobox', { name: '界面字号', exact: true }).selectOption('18');
+  await notificationPage.evaluate(() => localStorage.setItem('xmt_theme', 'dark'));
+  await rejectLocalStorageWrite(notificationPage, 'xmt_theme');
+  await notificationPage.getByRole('button', { name: '保存个人偏好', exact: true }).click();
+  await notificationPage.getByRole('alert').getByText(/主题未能保存到本机/).waitFor();
+  assert.equal(await notificationPage.evaluate(() => document.documentElement.dataset.theme), 'light', 'the selected theme remains usable in the current page after storage denial');
+  assert.equal(await notificationPage.evaluate(() => localStorage.getItem('xmt_theme')), 'dark', 'the failed theme preference does not overwrite the previous saved value');
+  assert.equal(await notificationPage.evaluate(() => localStorage.getItem('xmt_fontSize')), '18', 'the independent font-size preference can persist when only theme storage is denied');
+  await restoreLocalStorageWrite(notificationPage);
+  await notificationPage.getByRole('button', { name: '保存个人偏好', exact: true }).click();
+  await notificationPage.getByText('个人偏好已更新，当前字号 18px', { exact: true }).waitFor();
+  assert.equal(await notificationPage.evaluate(() => localStorage.getItem('xmt_theme')), 'light', 'retry persists a theme that is already active in the current page');
+  assert.deepEqual(appearancePreferenceWrites, [], 'appearance and personal preference persistence do not call business write APIs');
+
+  await notificationPage.goto(`${base}/__qa?theme=light`);
+  await rejectLocalStorageWrite(notificationPage, 'xmt_sidebar_collapsed');
+  await notificationPage.getByRole('button', { name: '收起侧边栏', exact: true }).click();
+  await notificationPage.getByRole('alert').getByText(/导航布局已在当前页面更新，但浏览器未能保存/).waitFor();
+  await restoreLocalStorageWrite(notificationPage);
+  await notificationPage.getByRole('button', { name: '展开侧边栏', exact: true }).click();
+  await rejectLocalStorageWrite(notificationPage, 'xmt_sidebar_state');
+  await navigateToWorkbench(notificationPage);
+  await notificationPage.getByRole('alert').getByText(/导航分组已在当前页面更新，但浏览器未能保存/).waitFor();
+  await restoreLocalStorageWrite(notificationPage);
+  assert.deepEqual(appearancePreferenceWrites, [], 'sidebar preference failures do not call business write APIs');
+  notificationPage.off('request', recordAppearancePreferenceWrite);
+  await notificationPage.goto(`${base}/__qa?theme=light`);
+  await notificationPage.getByRole('button', { name: '外观与动效', exact: true }).click();
+  await notificationPage.getByTestId('reactbits-compatibility-matrix').waitFor();
+
   const compatibilityMatrix = notificationPage.getByTestId('reactbits-compatibility-matrix');
   for (const theme of ['dark', 'light'] as const) {
     const themeSurface = compatibilityMatrix.locator(`:scope > div[data-theme="${theme}"]`);

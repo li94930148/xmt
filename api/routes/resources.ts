@@ -2,12 +2,15 @@
 import { beijingNow, queryOne, queryAll, runInTransaction } from '../database/utils';
 import { createAsyncRouter } from '../middleware/async-router';
 import { authenticate } from '../middleware/auth';
+import { noStoreResponse } from '../middleware/no-store';
 import { requirePermission } from '../middleware/permissions';
+import { apiLogger } from '../observability/logger.js';
 import { canManageOwnedResource, isPrivilegedUser } from '../utils/access';
 import { recordResourceAuditInTransaction } from '../services/resourceCenter';
-import { sendSafeServerError } from '../utils/response';
+import { sendCompatibleApiError, sendSafeServerError, sendSuccess, sendSuccessWithPagination } from '../utils/response';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 
 router.use((_, res, next) => {
   res.setHeader('Deprecation', 'true');
@@ -15,10 +18,13 @@ router.use((_, res, next) => {
   next();
 });
 
-const legacyWriteRetired = (_req: express.Request, res: express.Response) => res.status(410).json({
-  message: '旧资料写入接口已停用，请使用资料中心',
-  successor: '/api/resource-center/resources',
-});
+const legacyWriteRetired = (_req: express.Request, res: express.Response) => sendCompatibleApiError(
+  res,
+  '旧资料写入接口已停用，请使用资料中心',
+  410,
+  'ENDPOINT_DEPRECATED',
+  { successor: '/api/resource-center/resources' },
+);
 
 router.get('/', authenticate, async (req, res) => {
   try {
@@ -43,11 +49,13 @@ router.get('/', authenticate, async (req, res) => {
     params.push(parseInt(limit as string), (parseInt(page as string) - 1) * parseInt(limit as string));
     const resources = await queryAll(query, params);
     
-    res.json({
-      data: resources,
-      total: countResult?.total || 0,
-      page: parseInt(page as string),
-      limit: parseInt(limit as string)
+    const pageNumber = parseInt(page as string, 10);
+    const pageLimit = parseInt(limit as string, 10);
+    const total = Number(countResult?.total || 0);
+    return sendSuccessWithPagination(res, resources, total, pageNumber, pageLimit, undefined, {
+      total,
+      page: pageNumber,
+      limit: pageLimit,
     });
   } catch (error) {
     sendSafeServerError(res, '获取资源列表失败', 'resources:list', error);
@@ -100,7 +108,14 @@ router.get('/archives', authenticate, async (req, res) => {
           likes: parsed.analytics?.likes || 0,
           archived_at: parsed.archived_at || ''
         };
-      } catch { /* 忽略解析错误 */ }
+      } catch (error) {
+        apiLogger.warn({
+          module: 'resources',
+          operation: 'archive_summary.parse_failed',
+          resourceId: a.id,
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        }, 'api.resources.archive_summary_parse_failed');
+      }
       
       return {
         id: a.id,
@@ -113,7 +128,14 @@ router.get('/archives', authenticate, async (req, res) => {
       };
     });
     
-    res.json({ data, total: countResult?.total || 0, page: parseInt(page as string), limit: parseInt(limit as string) });
+    const pageNumber = parseInt(page as string, 10);
+    const pageLimit = parseInt(limit as string, 10);
+    const total = Number(countResult?.total || 0);
+    return sendSuccessWithPagination(res, data, total, pageNumber, pageLimit, undefined, {
+      total,
+      page: pageNumber,
+      limit: pageLimit,
+    });
   } catch (error) {
     sendSafeServerError(res, '获取归档列表失败', 'resources:archive-list', error);
   }
@@ -126,19 +148,26 @@ router.get('/archives/:id', authenticate, async (req, res) => {
     
     const resource = await queryOne(`SELECT r.*, u.name as uploader_name FROM resources r LEFT JOIN users u ON r.uploader_id = u.id WHERE r.id = ? AND r.category = '已完成' AND COALESCE(r.status, 'published') <> 'deleted' AND r.deleted_at IS NULL`, [id]);
     if (!resource) {
-      return res.status(404).json({ message: '归档不存在' });
+      return sendCompatibleApiError(res, '归档不存在', 404, 'RESOURCE_NOT_FOUND');
     }
     if (!canManageOwnedResource(req.user, resource as Record<string, unknown>)) {
-      return res.status(403).json({ message: '无权限查看该归档' });
+      return sendCompatibleApiError(res, '无权限查看该归档', 403, 'PERMISSION_DENIED');
     }
     
     const record = resource as Record<string, unknown>;
     let archiveData = {};
     try {
       archiveData = JSON.parse(String(record.content || '{}'));
-    } catch { /* 忽略 */ }
+    } catch (error) {
+      apiLogger.warn({
+        module: 'resources',
+        operation: 'archive_detail.parse_failed',
+        resourceId: record.id,
+        errorName: error instanceof Error ? error.name : 'UnknownError',
+      }, 'api.resources.archive_detail_parse_failed');
+    }
     
-    res.json({
+    return sendSuccess(res, {
       id: record.id,
       name: record.name,
       file_path: record.file_path,
@@ -159,9 +188,9 @@ router.delete('/archives/:id', authenticate, requirePermission('resource:delete'
        AND COALESCE(status, 'published') <> 'deleted' AND deleted_at IS NULL`,
       [req.params.id, '已完成'],
     );
-    if (!resource) return res.status(404).json({ message: '归档不存在' });
+    if (!resource) return sendCompatibleApiError(res, '归档不存在', 404, 'RESOURCE_NOT_FOUND');
     if (!canManageOwnedResource(req.user, resource as Record<string, unknown>)) {
-      return res.status(403).json({ message: '无权限删除该归档' });
+      return sendCompatibleApiError(res, '无权限删除该归档', 403, 'PERMISSION_DENIED');
     }
     const deleted = await runInTransaction(async (tx) => {
       const deletedAt = beijingNow();
@@ -178,8 +207,8 @@ router.delete('/archives/:id', authenticate, requirePermission('resource:delete'
       });
       return true;
     });
-    if (!deleted) return res.status(404).json({ message: '归档不存在' });
-    return res.json({ message: '归档删除成功' });
+    if (!deleted) return sendCompatibleApiError(res, '归档不存在', 404, 'RESOURCE_NOT_FOUND');
+    return sendSuccess(res, { message: '归档删除成功' }, '归档删除成功');
   } catch (error) {
     return sendSafeServerError(res, '删除归档失败', 'resources:archive-delete', error);
   }
@@ -192,7 +221,7 @@ router.get('/categories', authenticate, async (req, res) => {
       isPrivilegedUser(req.user) ? [] : [req.user?.id],
     );
     
-    res.json(categories.map((c) => c.category));
+    return sendSuccess(res, categories.map((c) => c.category));
   } catch (error) {
     sendSafeServerError(res, '获取分类列表失败', 'resources:categories', error);
   }
@@ -206,13 +235,13 @@ router.get('/:id', authenticate, async (req, res) => {
                            LEFT JOIN users u ON r.uploader_id = u.id WHERE r.id = ?`, [id]);
     
     if (!resource) {
-      return res.status(404).json({ message: '资源不存在' });
+      return sendCompatibleApiError(res, '资源不存在', 404, 'RESOURCE_NOT_FOUND');
     }
     if (!canManageOwnedResource(req.user, resource as Record<string, unknown>)) {
-      return res.status(403).json({ message: '无权限查看该资源' });
+      return sendCompatibleApiError(res, '无权限查看该资源', 403, 'PERMISSION_DENIED');
     }
     
-    res.json(resource);
+    return sendSuccess(res, resource);
   } catch (error) {
     sendSafeServerError(res, '获取资源详情失败', 'resources:detail', error);
   }

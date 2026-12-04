@@ -1,11 +1,11 @@
 import { ArrowLeft, File, Pencil, Trash2, Upload } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { deleteResourceCenterResource, getResourceAudit, getResourceCenterResource, type ResourceCategory, type ResourceDetailData, type UpdateResourceCenterResourceInput } from '@/api/resourceCenter';
-import { ConfirmModal, ErrorState, LoadingState } from '@/components/common';
+import ErrorState from '@/components/common/ErrorState';
+import LoadingState from '@/components/common/LoadingState';
 import ActionButton from '@/components/studio/ActionButton';
 import { GlassPanel, PageHeader, PageShell } from '@/components/studio';
-import ResourceEditModal from '@/components/resource-center/ResourceEditModal';
 import { InvalidLegacyPublishedArchiveNotice, LegacyPublishedArchiveSnapshotView } from '@/components/resource-center/ArchiveSnapshotView';
 import { parseLegacyPublishedArchive } from '@/components/resource-center/parseLegacyPublishedArchive';
 import { usePermission } from '@/hooks/usePermission';
@@ -22,6 +22,9 @@ import {
   type ResourceDeleteRecovery,
 } from '@/utils/resourceDeleteRecovery';
 import { resourceStatusLabel, resourceVisibilityLabel } from '@/components/resource-center/resourceLabels';
+
+const ConfirmModal = lazy(() => import('@/components/common/ConfirmModal'));
+const ResourceEditModal = lazy(() => import('@/components/resource-center/ResourceEditModal'));
 
 export default function ResourceDetail() {
   const id = Number(useParams().id);
@@ -44,6 +47,7 @@ export default function ResourceDetail() {
   const [deleteRecoveryState, setDeleteRecoveryState] = useState<'loading' | 'ready' | 'pending' | 'blocked'>('loading');
   const [deleteRecoveryError, setDeleteRecoveryError] = useState('');
   const [deleteNotice, setDeleteNotice] = useState<string | null>(null);
+  const [editModalRequested, setEditModalRequested] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [resourceRefreshError, setResourceRefreshError] = useState<string | null>(null);
   const deleteLockRef = useRef(false);
@@ -273,6 +277,7 @@ export default function ResourceDetail() {
       return;
     }
     recoveryRouteRef.current = null;
+    setEditModalRequested(true);
     setEditOpen(true);
   }, [actorId, canUpdate, id, navigate, resource]);
   useEffect(() => {
@@ -353,7 +358,7 @@ export default function ResourceDetail() {
     <ErrorState title="资料详情暂时无法读取" description={`${loadError || '读取请求暂时失败'}。${confirmedCreatedTitle ? '请重新加载详情；资料已创建，不要重复创建。' : '请重新加载详情后重试。'}`} actionText="重新加载详情" onRetry={() => void load()} />
   </PageShell>;
   return <PageShell>
-    <PageHeader title={resource.title} actions={<><Link aria-label="返回所属资料库" to={getResourceLibraryPath(resource.library_type)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-studio-border-soft p-0 text-studio-text-secondary transition-colors hover:bg-studio-surface-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-studio-primary"><ArrowLeft className="h-4 w-4" /></Link>{hasPermission('resource:update') ? <><ActionButton type="button" disabled title="真实文件存储与上传流程尚未接入"><Upload className="mr-2 inline h-4 w-4" />上传文件（暂未开放）</ActionButton>{resource.status !== 'deleted' ? <ActionButton type="button" disabled={Boolean(deleteVerification) || deleteRecoveryState !== 'ready'} onClick={() => setEditOpen(true)}><Pencil className="mr-2 inline h-4 w-4" />编辑</ActionButton> : null}</> : null}{hasPermission('resource:delete') && resource.status !== 'deleted' ? <ActionButton type="button" variant="danger" disabled={Boolean(deleteVerification) || deleteRecoveryState !== 'ready'} onClick={() => setConfirmDelete(true)}><Trash2 className="mr-2 inline h-4 w-4" />删除</ActionButton> : null}</>} />
+    <PageHeader title={resource.title} actions={<><Link aria-label="返回所属资料库" to={getResourceLibraryPath(resource.library_type)} className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-studio-border-soft p-0 text-studio-text-secondary transition-colors hover:bg-studio-surface-soft focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-studio-primary"><ArrowLeft className="h-4 w-4" /></Link>{hasPermission('resource:update') ? <><ActionButton type="button" disabled title="真实文件存储与上传流程尚未接入"><Upload className="mr-2 inline h-4 w-4" />上传文件（暂未开放）</ActionButton>{resource.status !== 'deleted' ? <ActionButton type="button" disabled={Boolean(deleteVerification) || deleteRecoveryState !== 'ready'} onClick={() => { setEditModalRequested(true); setEditOpen(true); }}><Pencil className="mr-2 inline h-4 w-4" />编辑</ActionButton> : null}</> : null}{hasPermission('resource:delete') && resource.status !== 'deleted' ? <ActionButton type="button" variant="danger" disabled={Boolean(deleteVerification) || deleteRecoveryState !== 'ready'} onClick={() => setConfirmDelete(true)}><Trash2 className="mr-2 inline h-4 w-4" />删除</ActionButton> : null}</>} />
     {confirmedCreatedTitle ? <p role="status" className="text-sm text-studio-success-contrast">资料「{confirmedCreatedTitle}」已创建。</p> : null}
     {resource.status === 'deleted' ? <div role="status" className="my-4 rounded-button border border-studio-border-soft bg-studio-surface-soft px-4 py-3 text-sm text-studio-text-secondary">{resourceStatusLabel(resource.status)}，此资料仅供查看，不能再次编辑或删除。</div> : null}
     {deleteRecoveryState === 'blocked' ? <div role="alert" className="my-4 flex flex-col gap-3 rounded-button border border-studio-amber/25 bg-studio-amber/10 px-4 py-3 text-sm text-studio-amber-contrast sm:flex-row sm:items-center sm:justify-between"><span>{deleteRecoveryError || '资料删除恢复状态不可用；删除操作保持锁定。'}</span><ActionButton type="button" variant="secondary" onClick={reloadDeleteRecovery}>重新读取恢复信息</ActionButton></div> : null}
@@ -364,7 +369,7 @@ export default function ResourceDetail() {
       <div className="min-w-0 space-y-4"><GlassPanel className="p-5"><div className="grid gap-4 text-sm sm:grid-cols-2"><div><span className="text-studio-text-muted">分类</span><p className="mt-1 text-studio-text-primary">{resource.category?.name || '—'}</p></div><div><span className="text-studio-text-muted">更新时间</span><p className="mt-1 text-studio-text-primary">{formatBeijingTime(resource.updated_at)}</p></div><div><span className="text-studio-text-muted">可见范围</span><p className="mt-1 text-studio-text-primary">{resourceVisibilityLabel(resource.visibility)}</p></div><div><span className="text-studio-text-muted">状态</span><p className="mt-1 text-studio-text-primary">{resourceStatusLabel(resource.status)}</p></div></div>{resource.summary ? <p className="mt-5 border-t border-studio-border-soft pt-5 text-sm leading-7 text-studio-text-secondary">{resource.summary}</p> : null}</GlassPanel>{legacyArchive.kind === 'archive' ? <LegacyPublishedArchiveSnapshotView snapshot={legacyArchive.snapshot} canViewProduction={canViewProduction} /> : legacyArchive.kind === 'invalid' ? <InvalidLegacyPublishedArchiveNotice /> : <GlassPanel className="p-5"><h2 className="mb-4 font-semibold text-studio-text-primary">正文</h2><div className="max-h-[70vh] overflow-y-auto whitespace-pre-wrap break-words text-sm leading-7 text-studio-text-secondary">{resource.content_text || '—'}</div></GlassPanel>}</div>
       <div className="space-y-4"><GlassPanel className="p-5"><h2 className="font-semibold text-studio-text-primary">标签</h2><div className="mt-3 flex flex-wrap gap-2">{resource.tags.length ? resource.tags.map((tag) => <span key={tag.id} className="rounded-button bg-studio-surface-elevated px-2.5 py-1 text-xs text-studio-text-secondary">{tag.name}</span>) : <span className="text-sm text-studio-text-muted">—</span>}</div></GlassPanel><GlassPanel className="p-5"><h2 className="font-semibold text-studio-text-primary">文件</h2><div className="mt-3 space-y-2">{resource.files.length ? resource.files.map((file) => <div key={file.id} className="flex items-center gap-2 rounded-button bg-studio-surface-soft p-3 text-sm text-studio-text-secondary"><File className="h-4 w-4" /><span className="truncate">{file.original_name}</span></div>) : <span className="text-sm text-studio-text-muted">—</span>}</div></GlassPanel><GlassPanel className="p-5"><h2 className="font-semibold text-studio-text-primary">关联内容</h2><div className="mt-3 space-y-2 text-sm text-studio-text-secondary">{resource.relations.length ? resource.relations.map((relation) => <div key={relation.id}>{relation.target_type} · {relation.target_id}</div>) : '—'}</div></GlassPanel><GlassPanel className="p-5"><h2 className="font-semibold text-studio-text-primary">审计记录</h2>{auditState === 'loading' ? <p role="status" className="mt-3 text-sm text-studio-text-muted">正在加载审计记录…</p> : auditState === 'error' ? <div role="alert" className="mt-3 space-y-3 rounded-button border border-studio-amber/25 bg-studio-amber/10 p-3 text-sm text-studio-amber-contrast"><p>审计记录暂时无法读取，详情仍可正常查看；记录可能不完整。{auditError ? ` ${auditError}` : ''}</p><ActionButton type="button" variant="secondary" onClick={() => void loadAudit()}>重新加载审计记录</ActionButton></div> : <div className="mt-3 space-y-2 text-sm text-studio-text-secondary">{audit.length ? audit.slice(0, 8).map((item) => <div key={item.id} className="flex justify-between gap-2"><span>{item.action}</span><span>{formatBeijingDate(item.created_at)}</span></div>) : resource.audit_summary?.total ? <div className="flex justify-between"><span>{resource.audit_summary.last_action || '记录'}</span><span>{resource.audit_summary.total}</span></div> : '—'}</div>}</GlassPanel></div>
     </div>
-    <ResourceEditModal open={editOpen} resource={resource} onClose={() => setEditOpen(false)} onUpdated={handleResourceUpdated} onRecovered={handleRecoveredResourceUpdate} />
-    <ConfirmModal open={confirmDelete} title="删除资料" description={resource.title} variant="danger" confirmText="删除" loading={deleting || deleteVerificationLoading || deleteRecoveryState !== 'ready'} onCancel={() => setConfirmDelete(false)} onConfirm={handleDelete} />
+    {editModalRequested ? <Suspense fallback={<LoadingState type="inline" text="正在打开资料编辑窗口…" />}><ResourceEditModal open={editOpen} resource={resource} onClose={() => setEditOpen(false)} onUpdated={handleResourceUpdated} onRecovered={handleRecoveredResourceUpdate} /></Suspense> : null}
+    {confirmDelete ? <Suspense fallback={<LoadingState type="inline" text="正在打开删除确认窗口…" />}><ConfirmModal open title="删除资料" description={resource.title} variant="danger" confirmText="删除" loading={deleting || deleteVerificationLoading || deleteRecoveryState !== 'ready'} onCancel={() => setConfirmDelete(false)} onConfirm={handleDelete} /></Suspense> : null}
   </PageShell>;
 }

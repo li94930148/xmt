@@ -12,6 +12,7 @@ import { gsap } from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { SplitText as GSAPSplitText } from 'gsap/SplitText';
 import { useGSAP } from '@gsap/react';
+import { emitClientLog, safeClientErrorClass } from '@/observability/client-logger';
 
 gsap.registerPlugin(ScrollTrigger, GSAPSplitText, useGSAP);
 
@@ -78,7 +79,10 @@ const SplitText: React.FC<SplitTextProps> = ({
       if (el._rbsplitInstance) {
         try {
           el._rbsplitInstance.revert();
-        } catch (_) {}
+        } catch (error) {
+          // Continue with the new split while making the failed cleanup observable.
+          emitClientLog({ event: 'animation.split_text_revert_failed', level: 'warn', fields: { errorClass: safeClientErrorClass(error) } });
+        }
         el._rbsplitInstance = undefined;
       }
 
@@ -143,7 +147,10 @@ const SplitText: React.FC<SplitTextProps> = ({
         });
         try {
           splitInstance.revert();
-        } catch (_) {}
+        } catch (error) {
+          // Scroll triggers are already removed; preserve React cleanup and report the revert failure.
+          emitClientLog({ event: 'animation.split_text_revert_failed', level: 'warn', fields: { errorClass: safeClientErrorClass(error) } });
+        }
         el._rbsplitInstance = undefined;
       };
     },

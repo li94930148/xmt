@@ -9,7 +9,11 @@ import { createClient } from '@libsql/client';
 import { distributedJobLeasesMigration } from '../../api/database/migrations/024_distributed_job_leases.js';
 import { migrationPolicies } from '../../api/database/migrations/policy.js';
 import type { DistributedJobLease } from '../../api/jobs/distributedJobRunner.js';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('distributed job leases fence concurrent workers and recover expired ownership', async () =>
+  withSanitizedTestEnvironment(async () => {
 const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-distributed-job-lease-'));
 const databasePath = path.join(temporaryDirectory, 'leases.test.db');
 process.env.XMT_DB_PATH = databasePath;
@@ -228,3 +232,6 @@ try {
   await Promise.all(workers.map((worker) => worker.stop().catch(() => undefined)));
   fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

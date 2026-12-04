@@ -1,9 +1,1428 @@
-## 2026-11-05 审计 P2-3：首屏资源预算复核（v10.1.74，本地，尚未完成）
+## 2026-12-04 清单 P2-1 / B8：角色恢复记录账号作用域与写前存储拆分（v10.1.269，本地）
+
+- **问题与改造**：角色管理页在首次挂载时读取角色创建/更新/删除的恢复记录，但账号切换后仍保留旧的 React 状态；原保存副作用会因账号 ID 变化重新运行，可能将旧记录写入新账号键。新增角色恢复存储模块，将角色/权限类型独立归档，并集中读写三类记录；保持原有键名、字段格式、数据校验、写前精确读回和清理语义。新增账号作用域 hook，切换账号时重读对应记录，以账号代次隔离 A→B→A 迟到回调。角色与权限列表请求按账号、令牌和请求代次隔离；切换时清空旧列表/编辑状态，旧列表响应不能覆盖新账号。
+- **回归**：角色恢复存储与账号作用域 8 项专项 + 角色管理安全合同 1 项通过；覆盖创建/更新/删除记录隔离、不同账号读取隔离、损坏记录拒绝、按账号清理，以及 A→B→A 后旧 setter 不改变当前恢复记录。
+- **Chrome DevTools MCP 隔离验收**：账号 A 存在待核实创建记录时，创建/编辑/删除均锁定并播报恢复提示；换用账号 B 的隔离令牌并重载后，A 的记录仍只保留在 A 键，B 键为空、B 页面不显示恢复告警且操作正常；切回 A 后原恢复告警和写入锁恢复。业务网络请求只有身份、角色/权限列表等读取；未发生角色 POST/PUT/DELETE。页面无 Console error/warning。此手工验收通过隔离 fixture，不代表仓库 Playwright 自动套件通过。
+- **创作反馈 B8 清点**：浏览器规格已覆盖双击单次提交、失败读回、显式重试、成功写入但响应丢失、证据变化与冲突结局。Chrome DevTools MCP 隔离夹具验证“暂不采用”正常提交一次、计数更新且只出现一条反馈 POST；仓库 `npm run test:creator-topic-suggestions-browser` 在测试体启动前因 macOS Chromium `bootstrap_check_in ... Permission denied (1100)` 失败，自动浏览器断言未执行。
+- **验证**：`npm run test:ci`：360 个文件/907 项全部通过；`npm run check -- --pretty false` 通过；全仓 ESLint 0 errors / 179 warnings，定向 ESLint 0 errors/0 warnings；`npm run test:entrypoints`：test 344、smoke 30、Vitest include 360 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境；版本治理、更新说明治理、`npm run version:check`、Android runtime 合同及 `git diff --check` 通过；生产构建转换 3,038 个模块。
+- **边界**：构建保留既有 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）超过 500 KB 的提示。无 API/权限/数据库/业务数据变化；Android 元数据为 10.1.269 / 100369，未构建 APK。仅本地修改；本轮提交并推送 GitHub，未部署。P2-1、B8 全量操作清点、B4/B5 全站验收和清单其他未完成项继续推进。
+
+## 2026-12-04 清单 P2-1 / B8：审批流恢复凭据与账号作用域拆分（v10.1.268，本地阶段推进）
+
+- 将审批流创建页面内的更新/删除恢复凭据浏览器存取适配迁至 `workflowTemplateRecoveryBrowserStorage.ts`，把账号切换后的恢复记录重读、编辑器恢复/清空、删除确认重置及当前账号校验迁至 `useWorkflowTemplateRecoveryActorScope`。保留 sessionStorage 主记录、localStorage 拒绝状态回退、账号隔离、损坏记录锁定和无法确认存储时的失败关闭行为。
+- 新增浏览器存储与账号作用域专项，并扩展工作流页面职责边界测试；覆盖服务端无 window、session/local 存储拒绝、跨账号恢复、损坏记录锁定、拒绝标记回退、删除清理及未能保存时不允许继续操作。
+- **验证**：恢复流程与工作流页面边界 3 个文件/14 项；`npm run test:ci`（359 个文件/903 项）、`npm run check -- --pretty false`、目标 ESLint、全仓 lint（0 errors / 179 warnings）、`npm run test:entrypoints`（test 344、smoke 30、Vitest include 359 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境）、版本治理 8 项、更新说明治理 1 项、`npm run version:check`、Android runtime 合同 1 项、生产构建（3,037 个模块）和 `git diff --check` 通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍有超过 500 KB 的构建提示。
+- **边界**：无 API、权限、数据库或业务数据变化；没有启动真实服务或执行业务页浏览器验收；Android 元数据为 10.1.268 / 100368，未构建 APK；本地未提交、推送或部署。P2-1、B8 全量操作清点、B4/B5 全站验收与清单其它未完成项继续推进。
+
+## 2026-12-04 清单 P2-1 / B8：审批流操作门禁策略拆分（v10.1.267，本地阶段推进）
+
+- 将审批流模板创建、更新、删除的写入门禁、页面操作锁及禁用原因抽到 `workflowTemplateActionPolicy.ts`；`WorkflowDesigner.tsx` 与三条写入流程改为调用同一组可测试策略。保留普通写入与恢复重试不同的拦截条件、权限范围和原禁用提示优先级。
+- 新增策略专项 4 项；更新既有工作流页面边界断言，使其检查提示所属的策略模块，并将新测试登记进 Vitest 清单。
+- **验证**：工作流策略/页面边界 2 个文件/9 项；`npm run test:ci`（357 个文件/895 项）、`npm run check -- --pretty false`、目标 ESLint、全仓 lint（0 errors / 179 warnings）、`npm run test:entrypoints`（test 344、smoke 30、Vitest include 357 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境）、版本治理 8 项、更新说明治理 1 项、`npm run version:check`、Android runtime 合同 1 项及生产构建（3,035 个模块）通过。构建仍报告 ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）超过 500 KB。
+- **边界**：无 API、权限规则或数据库变化；仅本地构建与自动验证，没有启动本机 API，未执行真实业务页浏览器验收；Android 元数据为 10.1.267 / 100367，未构建 APK；本地未提交、推送或部署。P2-1、B8 全量操作清点、B4/B5 全站验收与清单其它未完成项继续推进。
+
+## 2026-12-04 清单 P1-2：资料中心成功响应统一（v10.1.266，本地阶段推进）
+
+- 资料中心搜索、分类变更状态核实以及资源创建/读取/更新/删除/恢复，分类、标签、关联与附件操作统一使用成功响应 helper。选题创建回执、工作流审批、创作/拍摄/发布状态读取与写操作、批注及复盘的既有手写信封同步统一到同一 helper。
+- 保留既有状态码及所有旧顶层字段；重复绑定、缺失资源、权限拒绝等状态与数据行为保持不变。补充 `sendSuccess` 可选兼容字段合同与真实 HTTP 搜索合同断言；无需改前端解包、OpenAPI 路径或数据库结构。
+- **验证**：资料中心/API 合同隔离 HTTP 测试 6 个文件/6 项；`npm run test:ci` 为 356 个文件/891 项；`npm run check -- --pretty false`、版本一致性、版本治理 8 项、更新说明治理 1 项、测试入口分类（test 344、smoke 30、Vitest include 356 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境）、全仓 lint（0 errors / 179 warnings）、生产构建（3,034 个模块）及 `git diff --check` 通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍有超过 500 KB 的既有分块提示。
+- 本机 `/api/health` 当前无服务响应，未执行真实业务页浏览器验收；无 APK 构建、数据库变更、提交、推送或部署。Android 元数据为 10.1.266 / 100366；清单 P1-2 剩余端点与其他改造继续推进。
+
+## 2026-12-04 清单 P1-2：主题内容资产列表分页响应统一（v10.1.265，本地阶段推进）
+
+- `GET /api/resource-center/content-topics` 改用统一分页 helper，新增标准 `page`、`limit`、`total`；兼容保留 `page_size`、`total_pages`、顶部分析权限标记、可用维度、维度汇总和覆盖统计。选题/资料逐条可见范围、筛选、指标口径与 no-store 行为不变。
+- 同步前端类型、OpenAPI 请求/响应合同和 `docs/API_CONTRACT.md`；既有主题资产 HTTP 用例新增统一信封与标准分页字段断言。
+- **验证**：主题内容资产 HTTP 与 OpenAPI 合同专项 2 个文件/2 项、`npm run check -- --pretty false`、改动文件 ESLint（0 errors / 0 warnings）、版本治理（8 项）、更新说明治理（1 项）、`npm run version:check`、`npm run test:entrypoints`（test 344、smoke 30、Vitest include 356 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境验收）、`npm run test:ci`（356 个文件/891 项）、全仓 lint（0 errors / 179 warnings）、生产构建（3,034 个模块）与 `git diff --check` 通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：主题资产专项以临时 SQLite 和实际 HTTP 路由验证可见范围、分析权限与分页；真实业务页浏览器验收未执行。
+- 无数据库结构变化；Android 元数据为 10.1.265 / 100365，未构建 APK；本地未提交、推送或部署。P1-2 其他资源中心/活动路由以及清单剩余改造继续推进。
+
+## 2026-12-04 清单 P1-2：资料中心资源与审计列表统一分页响应（v10.1.264，本地阶段推进）
+
+- 资料中心资源列表和单资料审计记录列表统一通过 `sendSuccessWithPagination` 返回 `page`、`limit`、`total`。资源列表保留旧 `page_size`、`total_pages`，审计列表保留旧 `page_size`；不改变筛选、资源逐条访问范围、审计权限或 no-store 行为。同步补齐两个分页响应的 OpenAPI 参数/结构定义。
+- **验证**：资料中心列表/审计列表隔离 HTTP 及 OpenAPI 合同 3 个文件/4 项通过；`npm run check -- --pretty false`、改动文件 ESLint（0 errors / 0 warnings）、版本治理（8 项）、更新说明治理（1 项）、`npm run version:check`、`npm run test:entrypoints`（test 344、smoke 30、Vitest include 356 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境验收）、`npm run test:ci`（356 个文件/891 项）、全仓 lint（0 errors / 179 warnings）、生产构建（3,034 个模块）和 `git diff --check` 通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：隔离 HTTP 测试直接运行路由与 SQLite 测试数据并通过；本机 `127.0.0.1:3000/api/health` 无服务响应，因此未执行真实业务页面浏览器验收。
+- 无数据库结构变化；Android 元数据为 10.1.264 / 100364，未构建 APK；本地未提交、推送或部署。P1-2 其他资源中心和活动路由仍需继续核对，B8、B4/B5 与清单其它未完成项继续推进。
+
+## 2026-12-04 清单 P2-1 / B8：审批流模板更新恢复标记清理拆分（v10.1.263，本地阶段推进）
+
+- 将更新回执确认/拒绝后的恢复标记清理、清理失败锁定、编辑器恢复、确认通知和模板列表刷新移入 `useWorkflowTemplateUpdateRecovery`；`WorkflowDesigner.tsx` 只连接该恢复动作。页面从 725 行收敛到 702 行，审批权限、节点规则、API、数据库和真实业务数据不变。
+- 新增恢复动作专项覆盖：清理失败继续锁定；确认成功后清空回执、恢复编辑器、发出成功提示并刷新列表；拒绝状态清理不会误报成功。拒绝或结果未确认时不开放该清理动作。
+- **验证**：审批流恢复 hook 与页面边界 4 个文件/25 项、`npm run check -- --pretty false`、改动文件 ESLint（0 errors / 0 warnings）、`npm run version:check`、版本治理 8 项、更新说明治理 1 项、测试入口分类（test 344、smoke 30、Vitest include 356 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境验收）、`npm run test:ci`（356 个文件/891 项）、全仓 lint（0 errors / 179 warnings）、生产构建（3,034 个模块）及 `git diff --check` 通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：本次仅移动恢复状态处理，没有视觉或 API 行为变化；本机 `/api/health` 无服务响应，因此未执行真实业务页面浏览器验收。隔离 hook 测试覆盖标记清理与恢复结果。
+- Android 元数据为 10.1.263 / 100363，未构建 APK；本地未提交、推送或部署。后续继续 B8 全站 mutation 核验、B4/B5 响应式与可访问性验收、P2-1 页面职责及改造清单其它未完成项。
+
+## 2026-12-04 清单 P2-1 / B8：审批流模板更新准备流程拆分（v10.1.262，本地阶段推进）
+
+- 将模板更新前的审批节点规则预检、请求编号生成、编辑内容快照、原模板数据校验、两类指纹计算及恢复请求构建移入 `useWorkflowTemplateUpdatePreparation`。`WorkflowDesigner.tsx` 只提供当前账号/编辑内容、页面门禁和更新流程入口；权限、写入恢复与显式重试仍由既有协调器负责。
+- 准备票据绑定账号代次；准备中互斥，账号切换立即释放界面锁，旧指纹计算结束后不能继续更新或通知新账号。异步更新流程继续在持久化恢复回执前再次校验权限、列表读取和写入门禁。没有 API、权限策略、数据库或真实业务数据变化。
+- **验证**：更新准备与页面边界定向 4 个文件/22 项通过，`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、`npm run version:check`、版本治理 8 项、更新说明治理 1 项、测试入口分类（test 344、smoke 30、Vitest include 356 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境验收）、`npm run test:ci`（356 个文件/888 项）、全仓 lint（0 errors / 179 warnings）、生产构建（3,034 个模块）及 `git diff --check` 通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：改动只调整状态和异步前置流程，没有视觉/API 页面行为变化；测试覆盖准备期间重复触发、账号切换、节点无效和指纹不一致。未运行真实业务浏览器页面。
+- Android 元数据为 10.1.262 / 100362，未构建 APK；本地未提交、推送或部署。工作流页面的恢复协调仍在页面层；B8、P2-1、B4/B5 全站验收与清单其它未完成项继续推进。
+
+## 2026-12-04 清单 P2-1 / B8：审批流模板编辑器状态集中管理（v10.1.261，本地阶段推进）
+
+- 将模板编辑/创建状态、模板选择、表单恢复、名称/描述修改和节点增删改抽入 `useWorkflowTemplateEditorState`；`WorkflowDesigner.tsx` 从 849 行收敛至 802 行。页面和恢复流程继续持有现有权限、保存前审批节点校验、提交互斥、写入结果核实、显式重试和用户入口。
+- 创建草稿、账号切换后的当前账号恢复、模板详情选择及创建/更新回执恢复统一通过状态控制器更新；取消继续只关闭编辑器并保留草稿，创建确认后继续清空表单。无 API、权限、数据库或真实业务数据变化。
+- **验证**：工作流相关专项 8 个文件/35 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、`npm run version:check`、版本治理 8 项、更新说明治理 1 项、测试入口分类（test 344、smoke 30、Vitest include 355 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境验收）、`npm run test:ci`（355 个文件/884 项）、全仓 lint（0 errors / 179 warnings）、生产构建（3,033 个模块）及 `git diff --check` 通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）分块仍高于 500 KB 提示阈值。
+- **浏览器边界**：本阶段没有视觉或 API 行为改动；编辑器状态和恢复由隔离 hook 测试覆盖，未启动真实业务浏览器页面。
+- Android 元数据为 10.1.261 / 100361，未构建 APK；本地未提交、推送或部署。审批流页面仍有权限/回执协调和布局接线；B8、P2-1、B4/B5 全站验收及清单其它未完成项继续推进。
+
+## 2026-12-04 清单 P2-1 / B8：审批流模板选择及详情读取隔离（v10.1.260，本地阶段推进）
+
+- 将审批流模板详情读取、选择结果、加载/失败状态、重试和关闭行为拆入 `useWorkflowTemplateSelection`，页面保留权限与业务规则边界。读取票据和账号代次隔离异步结果；切换账号立即释放旧加载状态；A→B→A 后旧请求不能覆盖新选择，也不能清理新请求的状态。
+- 新增 hook 回归覆盖账号切换、A→B→A 迟到响应及失败后重试；页面/API 合同验证仍使用普通详情读接口，没有改变缓存策略或写入行为。无 API、权限、数据库或真实业务数据变化。
+- **验证**：工作流相关 9 个文件/44 项通过；`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、版本治理 8 项、更新说明治理 1 项、测试入口分类（test 344、smoke 30、Vitest include 354 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境验收）、`npm run test:ci`（354 个文件/882 项）、全仓 lint（0 errors / 179 warnings）、生产构建（3,032 个模块）及 `git diff --check` 通过。构建仍提示 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）超过 500 KB 分块阈值。
+- **浏览器边界**：本阶段变更由 hook 和页面边界测试覆盖；未执行真实浏览器账号切换业务验收。本机 API 未启动，未访问真实业务数据。
+- Android 元数据为 10.1.260 / 100360，未构建 APK；本地未提交、推送或部署。B8、P2-1、B4/B5 全站验收及清单其它未完成项继续推进。
+
+## 2026-12-04 清单 P2-1 / B8：审批流模板写入与恢复控制器拆分（v10.1.259，本地阶段推进）
+
+- 将模板创建、更新、删除的提交编排拆入独立 hook；写前恢复凭据、只读结果核实、反馈和显式同编号重试由相应控制器负责，页面继续负责权限、节点规则校验、表单和操作入口。请求票据与账号代次隔离迟到响应；删除确认绑定打开时账号，账号切换后旧目标不可确认。更新指纹准备阶段锁定编辑器并以准备票据阻止重复提交或应用已过期结果；模板详情读取也使用请求代次，账号切换立即释放旧加载状态，迟到响应不能覆盖 A→B→A 后的新状态。
+- 复核修复更新指纹异步计算期间权限门禁变化仍可能放行的问题：完成指纹后重新读取当前写门禁、列表刷新和待恢复状态，再持久化或提交。页面边界回归也锁定删除确认的账号范围。无 API、权限策略、数据库或真实业务数据变化。
+- **验证**：模板创建/更新/删除流程、恢复控制器与页面边界 8 个文件/41 项通过；`npm run check`、定向 ESLint、`npm run version:check`、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、测试入口分类（test 344、smoke 30、Vitest include 353 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境验收）、`npm run test:ci`（353 个文件/879 项）、全仓 lint（0 errors/179 warnings）、生产构建（3,031 个模块）和 `git diff --check` 通过。构建仍提示 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）分块超过 500 KB。
+- **浏览器边界**：Chrome DevTools MCP 本机隔离夹具核对模板创建恢复凭据先保存、仅发送一次 POST、成功后清除。更新准备、账号切换门禁和详情读取代次由更新流程测试及页面边界回归覆盖；未执行真实浏览器业务账号切换。仓库 Chromium 自动脚本此前因 macOS MachPort 权限错误 1100 未进入断言，不计为通过。
+- Android 元数据为 10.1.259 / 100359，未构建 APK；无生产写入，本地未提交、推送或部署。B8、B4/B5 全站验收及清单其它未完成项继续推进。
+
+## 2026-12-04 清单 P2-1 / B8：审批流节点编辑与受控弹窗拆分（v10.1.258，本地阶段推进）
+
+- 将审批节点名称、审批人类型、状态选择、必审开关、风险提示和流程预览抽到 `WorkflowTemplateNodeEditor`；将模板名称/描述字段与 `FormModal` 壳层抽到受控视图 `WorkflowTemplateEditorModal`。页面保留权限判断、表单/恢复状态、创建/更新写入、保存前校验和取消后的状态重置；工作流规则展示、风险说明和创建/更新保存门禁统一使用 `nodePresentation`。`WorkflowDesigner.tsx` 当前 1,022 行。
+- 无 API、权限、数据库或真实业务数据变化。移动端最近更新列表为 v10.1.258 / 257 / 256，完整历史继续保留 v10.1.255；Android 元数据为 10.1.258 / 100358，未构建 APK。
+- **验证**：节点编辑/弹窗边界与模板创建恢复边界 2 个文件/8 项通过；版本治理、更新说明和 Android 合同专项 3 个文件/10 项通过；`npm run check`、目标 ESLint（0 errors/0 warnings）、`npm run version:check`、`npm run test:entrypoints`（test 344、smoke 30、Vitest include 350 个文件、370 个唯一脚本引用路径、保留 104 项人工/独立环境验收）、`npm run test:ci`（350 个文件/857 项）、全仓 lint（0 errors/179 warnings）、`npm run build`（3,028 个模块）和 `git diff --check` 通过。构建保留 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）超过 500 KB 的既有分块提示。
+- **浏览器边界**：仓库浏览器脚本 `npm run test:workflow-designer-language` 曾在 Chromium 启动阶段因 macOS MachPort `bootstrap_check_in` 权限错误（1100）退出，未进入断言。通过 Playwright MCP 在隔离夹具核验新建/编辑弹窗与取消，并确认取消后无模板创建/更新 POST；通过 Chrome DevTools MCP 查看节点字段、风险说明和流程预览，控制台无错误。节点添加后删除并取消的手工检查也通过。该手工验收不等同于仓库自动浏览器脚本通过；临时服务器、Playwright 页面和 DevTools 页面均已关闭。
+- 本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：成片详情手动剧本版本保存与恢复拆分（v10.1.257，本地阶段推进）
+
+- 将 `ShootingDetail` 小版本/大版本保存、保存前协同 flush、详情与版本基线读取、回执写入、版本更新、历史刷新、异常只读核实及安全恢复迁入 `useShootingDetailScriptSaveWorkflow`；页面保留原编辑器、按钮、权限入口和协同自动保存。
+- 复用现有 sessionStorage 回执格式；通过账号代次、路由代次、保存操作编号及 `requestId` 隔离读写结果。重复触发同步互斥；迟到响应不会改写当前页面、清除新回执或通知其他账号。未知结果不自动重发；确认内容未变化时由用户明确触发重试。历史列表刷新失败与版本写入确认分开处理。无 API、权限、数据库或真实业务数据变化。
+- **验证**：保存恢复 hook 与页面边界 2 个文件/9 项通过；`npm run check`、相关文件 ESLint（0 errors/0 warnings）、`npm run test:ci`（349 个文件/853 项）、`npm run version:check`、`npm run test:entrypoints`（349 个 Vitest 文件，保留 104 项人工/独立环境验收）、全仓 lint（0 errors/179 warnings）、`npm run build`（3,025 个模块）和 `git diff --check` 通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：Playwright MCP 隔离夹具验证响应未提交后，只有明确点击重试才发送第二次版本写入；Chrome DevTools MCP 验证成片版本请求提交后返回模拟 503、首次详情核实也返回 503，随后只读重新读取详情和历史，页面确认已保存且未重复写入。网络记录确认该版本请求仅发送一次。测试夹具仅使用隔离测试数据，已停止；未连接生产 API。Android 元数据为 10.1.257 / 100357，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：发布详情剧本保存与恢复流程拆分（v10.1.256，本地阶段推进）
+
+- 将发布详情剧本保存、保存前恢复回执、版本基线读取、写入后历史核实、异常反馈及显式恢复移入 `usePublishingDetailScriptSaveWorkflow`；页面保留原有编辑器和保存按钮。保留创作来源匹配、minor/major 历史版本判定、归档待同步反馈和未知结果不自动重发。
+- 回执继续使用原 sessionStorage 键并兼容旧回执；每次新尝试带唯一编号，迟到结果只能清除对应回执。验证保存结果和版本基线期间按账号、发布记录及账号代次检查范围；切换后旧结果不更新页面、不显示跨账号通知、不清理另一轮回执。无 API、权限策略、数据库或真实业务数据变化。
+- **验证**：新 hook 与页面边界专项 2 个文件/8 项通过；`npm run test:ci` 全量通过（347 个文件/844 项）；`npm run check`、`npm run version:check`、版本治理 8 项、更新说明治理 1 项、`npm run test:entrypoints`（344 个 test、30 个 smoke、347 个 Vitest 文件、370 个唯一脚本引用、保留 104 项人工/独立环境验收）、全仓 lint（0 errors / 179 warnings）、生产构建（3,024 个模块）和 `git diff --check` 通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：`npm run test:workflow-details-responsive-browser` 未能启动 Playwright 自带 Chromium，macOS 拒绝 Chromium MachPortRendezvous；测试未进入页面断言。Playwright MCP 与 Chrome DevTools MCP 当前均为 about:blank，本机 API `127.0.0.1:3000` 和前端 `127.0.0.1:5173` 未运行，因此未完成真实浏览器页面验收。
+- Android 元数据为 10.1.256 / 100356，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：拍摄详情状态变更与恢复流程拆分（v10.1.255，本地阶段推进）
+
+- 将成片阶段状态更新、恢复回执、异常后的只读核实、服务器仍为原状态时的明确重试和状态反馈迁入 `useShootingDetailStatusWorkflow`；`ShootingDetail.tsx` 保留详情读取、剧本编辑和状态操作入口，从 1,307 行降至 1,102 行。
+- 继续先等待剧本协作同步，再持久化状态恢复回执后发送更新；确定拒绝不做多余核实，结果未知时不自动重发，只有确认原状态未变才可由用户明确重试。按账号和成片记录隔离恢复状态，旧账号/旧详情响应不会覆盖当前页。无 API、权限、数据库或真实业务数据变化。
+- **验证**：拍摄详情状态 hook 与页面边界 2 个文件/6 项通过；此前发现的 5 个测试文件合同过期已按当前响应信封、抽取组件及恢复 hook 更新，专项 5 个文件/12 项通过。`npm run test:ci` 全量通过（345 个文件/836 项）；`npm run check`、版本治理/更新说明/Android runtime 合同（3 个文件/10 项）、入口分类（344 个 test、30 个 smoke、345 个 Vitest 文件、370 个唯一脚本引用、104 项人工/独立环境保留）、全仓 lint（0 errors / 179 warnings）、生产构建（3,022 个模块）及 `git diff --check` 通过。ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- 本机 API 与前端服务未启动，本轮未做真实浏览器状态操作验收；未构建 APK。本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：拍摄计划确认后写入恢复流程拆分（v10.1.254，本地阶段推进）
+
+- 将拍摄计划删除/成片完成的待核实回执存取和提交、失败后的只读核实、明确结果提示从 `Shooting.tsx` 移至 `shootingMutationRecoveryStorage.ts` 与 `useShootingTransitionWorkflow.ts`；页面继续负责确认弹窗和用户操作入口。页面从 1,285 行降至 971 行。
+- 回执写入成功后才发送变更；权限等确定拒绝保留原失败反馈，不多发状态读取；响应不明时先只读核实，不重复提交。按账号分别恢复和锁定，切换账号后忽略旧账号迟到响应，不清理或覆盖新账号回执。无 API、权限、数据库或真实业务数据变化。
+- **验证**：拍摄 hook 与页面边界 2 个文件/11 项通过；`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、`git diff --check`、版本一致性通过。版本治理、更新说明治理与 Android runtime 合同 3 个文件/10 项通过；入口分类 344 个 test、30 个 smoke、Vitest include 343 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留。全仓 lint 0 errors / 179 warnings。生产构建成功，3,021 个模块；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 提示阈值。
+- **浏览器边界**：本轮通过 React/JSDOM 专项测试；真实页面浏览器验收未执行，本机 API `127.0.0.1:3000` 和前端 `127.0.0.1:5173` 未运行，Chrome DevTools/Playwright 当前为空白标签页。
+- Android 元数据为 10.1.254 / 100354，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：灵感创建恢复初始化拆分（v10.1.253，本地阶段推进）
+
+- 将页面启动时的创建待处理回执读取、当前账号核对、原表单和弹窗恢复、状态确认门禁及通知移入 `useInspirationCreateWorkflow`；`Inspirations.tsx` 不再自行初始化创建恢复。
+- 其他账号的待处理记录不会进入当前表单；无匹配回执时保留空白新建内容。提交、只读核实和安全重试顺序保持，不改 API、权限、数据库或真实业务数据。
+- `Inspirations.tsx` 从 738 行降至 719 行。**验证**：灵感专项与恢复边界 12 个文件/55 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、入口分类（344 个 test、30 个 smoke、Vitest include 341 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、`git diff --check` 通过。全仓 lint 0 errors / 179 warnings。生产构建 3,019 个模块成功；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：Chrome DevTools 与 Playwright 当前均只有空白标签页；本机 API `127.0.0.1:3000` 与前端 `127.0.0.1:5173` 均未运行，未执行真实浏览器页面验收。
+- Android 元数据为 10.1.253 / 100353，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：灵感详情读取流程拆分（v10.1.252，本地阶段推进）
+
+- 将详情读取、评论草稿恢复、读取错误反馈、详情关闭和迟到请求失效移入 `src/pages/inspirations/useInspirationDetailWorkflow.ts`；保留账号/灵感范围、评论恢复提示和实时状态补丁逻辑。`Inspirations.tsx` 从 784 行降至 738 行。
+- 快速切换灵感、关闭详情或卸载页面时，旧请求不能覆盖当前详情或结束新请求状态；未改 API、权限、数据库或真实业务数据。
+- **验证**：灵感专项与恢复边界 12 个文件/53 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、入口分类（344 个 test、30 个 smoke、Vitest include 341 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、`git diff --check` 通过。全仓 lint 0 errors / 179 warnings。生产构建 3,019 个模块成功；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：Chrome DevTools 与 Playwright 当前均只有空白标签页；本机 API `127.0.0.1:3000` 与前端 `127.0.0.1:5173` 均未运行，未执行真实浏览器页面验收。
+- Android 元数据为 10.1.252 / 100352，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：灵感创建与恢复流程拆分（v10.1.251，本地阶段推进）
+
+- 将灵感创建提交、预先保存请求回执、异常后服务端状态核实、同请求编号安全重试和已删除记录收尾移入 `src/pages/inspirations/useInspirationCreateWorkflow.ts`；页面继续持有表单、弹窗和账号恢复初始化。`Inspirations.tsx` 从 895 行降至 784 行。
+- 保持提交前持久化完整表单和请求编号；状态不可读时暂停重复创建；只有确认服务器未创建才可安全重试；服务端已确认删除时清理本地回执且不重建。未改 API、权限、数据库或真实业务数据。
+- **验证**：灵感专项与恢复边界 11 个文件/48 项通过；`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、入口分类（344 个 test、30 个 smoke、Vitest include 340 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、`git diff --check` 通过。全仓 lint 0 errors / 179 warnings。生产构建 3,018 个模块成功；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：Chrome DevTools 与 Playwright 当前均只有空白标签页；本机 API `127.0.0.1:3000` 与前端 `127.0.0.1:5173` 均未运行，因此本次未执行真实浏览器页面验收。
+- Android 元数据为 10.1.251 / 100351，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：灵感删除流程拆分（v10.1.250，本地阶段推进）
+
+- 将删除请求、403 权限反馈、实时事件确认、异常后的服务端状态读取、暂停重试及显式只读核实移入 `src/pages/inspirations/useInspirationDeleteWorkflow.ts`；页面保留列表收尾和实时事件监听。
+- 保持 404/实时事件确认删除、403 不移除内容、服务器仍保留时提示未完成；读取失败时暂停重复删除，直到只读核实或实时事件确认。未改 API、权限策略、数据库或真实业务数据。
+- **验证**：灵感专项与恢复边界 10 个文件/42 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（344 个 test、30 个 smoke、Vitest include 339 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check` 和生产构建通过。全仓 lint 为 0 errors / 179 warnings。生产构建成功；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。灵感页由 984 行降至 895 行。
+- **浏览器边界**：本次通过 React/JSDOM 验证删除结果处理，未执行真实 Chrome/Playwright 页面交互。
+- Android 元数据为 10.1.250 / 100350，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：灵感评论提交与恢复拆分（v10.1.249，本地阶段推进）
+
+- 将评论快照合并、恢复回执清理、评论提交、异常结果核实和只读重试协调移入 `src/pages/inspirations/useInspirationCommentWorkflow.ts`；页面保留草稿离开确认、详情读取和输入组件接线。
+- 保持写入前持久化同一请求编号；结果不明确时先只读核实，仍无法读取则暂停重复提交；按账号和灵感隔离恢复记录。未改 API、权限、数据库或真实业务数据。
+- **验证**：灵感专项及恢复边界 9 个文件/37 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（344 个 test、30 个 smoke、Vitest include 338 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check` 和生产构建通过。全仓 lint 为 0 errors / 179 warnings。生产构建成功；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。灵感页由 1152 行降至 984 行。
+- **浏览器边界**：本次通过 React/JSDOM 验证评论写入与恢复，未执行真实 Chrome/Playwright 页面交互。
+- Android 元数据为 10.1.249 / 100349，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：灵感转选题流程拆分（v10.1.248，本地阶段推进）
+
+- 将相似标题复核、转选题请求、异常结果读回、待核实/可重试状态和用户通知移入 `src/pages/inspirations/useInspirationPromotionWorkflow.ts`；列表页保留状态恢复扫描、相似项弹窗及导航接线。
+- 保持先复核相似标题再写入；请求前保存恢复标记；结果不明时暂停重复转换；只读核实已有选题后打开关联项，核实未创建后才恢复重试。无 API、权限、数据库或业务数据变更。
+- **验证**：灵感专项与恢复边界 8 个文件/33 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（344 个 test、30 个 smoke、Vitest include 337 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check` 和生产构建通过。全仓 lint 为 0 errors / 179 warnings。生产构建成功；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。灵感页由 1298 行降至 1152 行。
+- **浏览器边界**：本次通过 React/JSDOM 检查转选题流程，未执行真实 Chrome/Playwright 页面交互。
+- Android 元数据为 10.1.248 / 100348，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：灵感点赞写入与恢复流程拆分（v10.1.247，本地阶段推进）
+
+- 将点赞提交、请求结果读回、详情回退核实、待确认/安全重试通知与显式只读核实移入 `src/pages/inspirations/useInspirationVoteWorkflow.ts`；`Inspirations.tsx` 保留列表呈现和依赖编排，不再内联点赞流程。
+- 保持原 API、请求编号、sessionStorage 回执、只读读取顺序和账户切换保护；异常结果未核实前仍暂停重复操作，服务端确认未处理后重试仍沿用原编号。无数据库、权限或真实业务数据变更。
+- **验证**：灵感专项及恢复边界 7 个文件/29 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（344 个 test、30 个 smoke、Vitest include 336 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check` 和生产构建通过。全仓 lint 为 0 errors / 179 warnings。生产构建处理 3,014 个模块；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：本次通过 React/JSDOM 验证点赞提交与异常恢复流程，未执行真实 Chrome/Playwright 页面交互。
+- Android 元数据为 10.1.247 / 100347，未构建 APK；本地未提交、推送或部署。
+
+## 2026-12-03 清单 P2-1 / B8：灵感点赞恢复状态拆分（v10.1.246，本地阶段推进）
+
+- 将灵感点赞的恢复标记加载、账号隔离、待核实/安全重试状态初始化和回执清理由 `src/pages/inspirations/useInspirationVoteRecoveryState.ts` 管理；页面继续负责投票写入、只读核实和用户交互。
+- 原 sessionStorage 键、请求编号、写入前回执持久化、只读核实顺序、同编号安全重试和通知文案保持不变；切换账号后不恢复其他账号的待处理回执。
+- **验证**：灵感恢复专项 5 个文件/21 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（344 个 test、30 个 smoke、Vitest include 335 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check` 和生产构建通过。全仓 lint 为 0 errors / 179 warnings。生产构建处理 3,013 个模块；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：点赞恢复由 React/JSDOM 专项验证，未执行真实 Chrome 页面交互。
+- Android 元数据为 10.1.246 / 100346，未构建 APK；本地未提交、推送或部署。点赞写入编排与页面其他恢复流程继续推进。
+
+## 2026-12-03 清单 P2-1 / B8：复盘详情呈现组件拆分（v10.1.245，本地阶段推进）
+
+- 将复盘详情的确认弹窗文案与呈现、页头操作区、发布/权限状态面板、读取错误反馈和无详情状态面板拆到 `src/components/retrospectives/` 独立组件；页面保留流程校验、状态管理和业务动作。
+- 确认按钮、警告样式、用户提示、刷新行为、未保存结论保护和发布/归档校验保持原语义；页面从 536 行收敛至 500 行。
+- **验证**：复盘专项 11 个文件/55 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（344 个 test、30 个 smoke、Vitest include 334 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check` 和生产构建通过。全仓 lint 为 0 errors / 179 warnings。生产构建处理 3,012 个模块；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：本次只整理既有确认弹窗和状态面板，没有执行真实 Chrome/Playwright 复盘业务操作；v10.1.244 导出流程仍待真实浏览器验收。
+- Android 元数据为 10.1.245 / 100345，未构建 APK；本地未提交、推送或部署。改造清单其他项目继续推进。
+
+## 2026-12-03 清单 P2-1 / B8：复盘导出职责拆分（v10.1.244，本地阶段推进）
+
+- 将 Markdown/HTML 导出请求、Blob 下载/打印、弹窗拦截提示和临时文件 URL 生命周期移入 `src/pages/retrospectiveDetail/useRetroExportWorkflow.ts`；页面只保留导出入口与加载反馈。`RetrospectiveDetailPage.tsx` 收敛至 536 行。
+- 导出期间阻止同范围重复点击；账号或复盘范围切换后忽略旧响应，不触发旧范围下载/打印、通知或加载状态回写；新范围请求不受旧请求 `finally` 影响。
+- **验证**：复盘专项 11 个文件/55 项、`npm run check`、改动文件 ESLint（0 errors / 0 warnings）、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（344 个 test、30 个 smoke、Vitest include 334 个文件、370 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check` 和生产构建通过。全仓 lint 为 0 errors / 179 warnings。生产构建处理 3,007 个模块；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- **浏览器边界**：新增 hook 由 JSDOM 专项覆盖 Markdown 下载、HTML 打印成功/弹窗阻止和切换范围后的迟到响应；真实 Chrome/Playwright 导出验收仍待浏览器环境完成。
+- Android 元数据为 10.1.244 / 100344，未构建 APK；本地未提交、推送或部署。改造清单其他项目继续推进。
+
+## 2026-12-03 清单 P2-1 / B8：复盘发布与归档恢复职责拆分（v10.1.243，本地阶段推进）
+
+- 将发布/归档结果提交、恢复标记和服务器状态只读核实移入 `src/pages/retrospectiveDetail/useRetroTransitionWorkflow.ts`；`RetrospectiveDetailPage.tsx` 缩至约 589 行，页面继续负责未保存结论检查和确认弹窗。
+- 保留原 API 与存储格式、先写恢复标记、服务端状态不明不自动重发、失败后只读核实和用户重新确认重试。账号/复盘切换后丢弃旧响应；旧核验 `finally` 不清理当前范围的新核验锁。
+- **验证**：复盘专项 10 个文件/51 项、`npm run check`、目标 ESLint、`npm run version:check`、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（343 个 test、30 个 smoke、Vitest include 333 个文件、369 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check`、全仓 lint（0 errors / 179 warnings）和生产构建通过。生产构建处理 3,006 个模块，ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- Android 元数据为 10.1.243 / 100343，未构建 APK；本地未提交、推送或部署。复盘导出深度浏览器验收与改造清单其他项目继续推进。
+
+## 2026-12-03 清单 P2-1 / B8：复盘指标快照生成与恢复职责拆分（v10.1.242，本地阶段推进）
+
+- 将指标快照生成、恢复标记读写、异常结果只读核实与结果对比移入 `src/pages/retrospectiveDetail/useRetroSnapshotWorkflow.ts`；页面继续负责替换确认。
+- 保留写入前持久化恢复标记、结果不明先 GET 核实、不自动重复生成和账号/复盘范围保护；A→B→A 后旧响应和旧核验 `finally` 均不能覆盖当前数据或清理新核验锁。不改 API、权限、恢复存储格式或数据库。
+- **验证**：复盘专项 9 个文件/45 项、`npm run check`、目标 ESLint、版本一致性、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（343 个 test、30 个 smoke、Vitest include 332 个文件、369 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check` 及生产构建通过；全仓 lint 0 errors / 179 warnings。生产构建处理 3,005 个模块，既有 ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- Android 元数据为 10.1.242 / 100342，未构建 APK；本地未提交、推送或部署。复盘发布/归档与导出职责以及改造清单其他项目继续推进。
+
+## 2026-12-03 清单 P2-1 / B8：复盘行动项创建与更新职责拆分（v10.1.241，本地阶段推进）
+
+- 将复盘行动项创建和更新的提交、恢复记录、结果只读核实及用户明确重试移入 `src/pages/retrospectiveDetail/useRetroActionCreateWorkflow.ts` 与 `useRetroActionUpdateWorkflow.ts`；`RetrospectiveDetailPage.tsx` 收敛至约 994 行。
+- 保留恢复标记先写后提交、异常结果只读核实、仅在确认未创建后复用原请求编号重试、更新冲突保留草稿供比较；账号或复盘切换后忽略旧响应，不改 API、权限或数据库。
+- **验证**：复盘专项 7 个文件/32 项通过；`npm run check` 和目标 ESLint 通过；`npm run version:check`、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口分类（343 个 test、30 个 smoke、Vitest include 331 个文件、369 个唯一脚本引用路径、104 项人工/独立环境保留）、`git diff --check` 及生产构建通过，构建处理 3,004 个模块。既有 ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示阈值。
+- Android 元数据为 10.1.241 / 100341，未构建 APK；本地未提交、推送或部署。复盘页面仍有其他未拆分职责，P2-1 / B8 与改造清单继续推进。
+
+## 2026-12-03 清单 P2-1 / B8：灵感列表分页读取与请求竞态职责拆分（v10.1.240，本地阶段推进）
+
+- 将灵感列表的分页状态、读取、加载/错误状态、结果总数和过期响应保护移入 `src/pages/inspirations/useInspirationListData.ts`；`Inspirations.tsx` 从 1,593 行缩至 1,553 行。页面继续负责搜索与分类输入、卡片更新和实时事件；列表 API 参数、每页 20 条、错误提示与手动刷新保持不变。
+- 账号切换会清空旧列表并重置页码；账号、搜索、分类、页码变化或并发刷新后，旧响应不能覆盖新列表或结束新请求的加载状态。总数变小导致当前页失效时，会请求最后一个有效页。
+- **验证**：灵感列表读取、恢复流程和页面边界 3 个文件/11 项通过；`npm run check`、目标 ESLint（0 errors / 0 warnings）、版本同步检查、版本治理（8 项）、更新说明治理、Android 元数据契约和测试入口分类通过。入口分类为 343 个 test、30 个 smoke；Vitest include 329 个文件、369 个唯一脚本路径、保留 104 项人工/独立环境验收。生产构建通过，处理 3,002 个模块；既有 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍超过 500 KB 分块提示。
+- 不改变 API、权限、恢复存储或数据库。Android 元数据为 10.1.240 / 100340，未构建 APK；本地未提交、推送或部署。P2-1 / B8 与改造清单仍有其他未完成项，继续推进。
+
+## 2026-12-03 清单 P2-1 / B8：创作状态转换与恢复记录职责拆分（v10.1.239，本地阶段推进）
+
+- 将审核提交、状态更新、版本保存和删除共用的转换合法性检查、正文指纹计算及待恢复记录生成移入 `src/pages/production/productionTransitionRecovery.ts`；状态/审核/版本/删除写入编排移入 `src/pages/production/productionDetailMutationHandlers.ts`。`ProductionDetail.tsx` 从 1,200 行缩至 895 行，页面保留展示、上下文装配和权限计算。
+- 保持原有流程规则：审核仅允许 draft→review；其它状态按 `NEXT_STATUSES`；小修/新版要求状态不变并提供版本动作；删除记录标记目标为 deleted。重试必须与账号、稿件、操作、状态、正文指纹及版本范围一致。
+- **验证**：状态恢复与创作详情专项 5 个文件、23 项通过；`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、版本治理 1 个文件/8 项、测试入口分类和 `git diff --check` 通过。入口为 343 个 test、30 个 smoke；Vitest include 328 个文件、369 个唯一脚本路径，保留 104 项人工/独立环境验收。`npm run build` 通过，处理 3,001 个模块；既有 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）分块提示仍存在。
+- 未更改接口、权限、数据库或真实业务数据；Android 元数据为 10.1.239 / 100339，未构建 APK；本地未提交、推送或部署。P2-1 与改造清单仍有其它未完成项。
+
+## 2026-12-03 清单 P2-1 / B8：创作详情账号隔离与自动保存恢复拆分（v10.1.238，本地阶段推进）
+
+- 创作详情按登录账号隔离页面生命周期；账号变化时整页状态立即重建，旧账号正文、选题、历史版本、恢复标记和编辑状态不会留在新账号页面。
+- 仅清理内存中的页面状态；各账号按独立键保存的本机草稿继续保留，切回原账号后仍可按现有恢复流程读取。
+- 自动保存恢复记录读取、正文结果核实、本机草稿保留和明确重试流程移入独立 hook；`ProductionDetail.tsx` 从 1,611 行缩至 1,200 行。服务端写入仍只由页面编辑器回调发起，恢复记录格式、权限、接口和确认顺序未改变。
+- **验证**：创作自动保存、账号隔离、详情读取及页面边界共 5 个文件、13 项通过；`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、测试入口分类和 `git diff --check` 通过。入口分类为 343 个 test、30 个 smoke；Vitest include 328 个文件、369 个唯一脚本引用路径、104 项人工/独立环境保留。`npm run build` 通过，处理 3,000 个模块；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍有既有大分块提示。
+- **浏览器边界**：本机 API `127.0.0.1:3001` 当前无法连接，未做真实业务页面浏览器验收；账号卸载和恢复读回由隔离 React 测试验证。
+- 无 API、权限规则、数据库或持久化格式变化；Android 元数据更新为 10.1.238 / 100338，未构建 APK；本地未提交、推送或部署。下一步继续处理改造清单未完成项。
+
+## 2026-12-02 清单 P2-1 / B8：创作、复盘、灵感与审批流恢复职责拆分（v10.1.237，本地阶段推进）
+
+- 将复盘结论提交、幂等请求状态核对、详情刷新、恢复标记读写、显式重试和账号/复盘范围保护移入 `src/pages/retrospectiveDetail/useRetrospectiveSummaryWorkflow.ts`；页面保留展示、入口与协调，文件从 1,797 行缩至 1,487 行。
+- 异常响应仍先核对原请求状态，不自动重放写入；账号或复盘范围切换后丢弃迟到结果；浏览器恢复存储不可用时阻止提交并保留明确提示。未改 API、权限、数据库或业务数据。
+- 将 196 行灵感卡片列表渲染移入 `src/pages/InspirationCardGrid.tsx`，页面从 1,773 行缩至 1,601 行；点赞、删除、转题、权限和恢复核验回调仍由页面统一协调。
+- 将创作状态、版本、审核与删除结果的只读核验移入 `src/pages/production/useProductionTransitionRecovery.ts`；`ProductionDetail.tsx` 从 1,778 行缩至 1,664 行。页面写入仍留在页面；核验全程只读，账号/稿件切换后丢弃旧结果，并覆盖离开后返回同一稿件的 ABA 竞争。
+- 将工作流模板创建、更新与删除结果核验拆到三个独立 hook；`WorkflowDesigner.tsx` 从 1,635 行缩至 1,340 行。页面继续负责实际 POST、PUT、DELETE 和用户明确重试；hook 只做状态 GET 与确认，账号切换或 ABA 后旧响应及旧 `finally` 不会清理当前请求锁。
+- 创建未找到时仍保留原请求编号，只有用户明确重试才会再次提交；更新与删除同样不自动重放写请求。未改 API、权限、数据库或真实业务数据。
+- 复盘、灵感与创作详情恢复相关专项 12 个文件、57 项通过，覆盖 not_found 后复用原请求编号、冲突后明确重试、迟到结果隔离、确认后不重复写入和列表边界。`npm run check`、定向 ESLint、`npm run version:check`、`git diff --check` 和 `npm run build` 通过，构建处理 2,993 个模块；既有 ContentEditor 与 SilkBackgroundAdapter 大分块提示仍存在。
+- 工作流模板恢复专项 6 个文件、27 项通过；测试入口分类通过（343 个 test、30 个 smoke、Vitest include 324 个文件、369 个唯一脚本引用路径、104 项人工或独立环境项）。类型、定向 ESLint（0 errors / 0 warnings）、版本检查、差异检查及生产构建通过，构建处理 2,996 个模块；原有两项大分块提示仍存在。
+- 灵感创建、点赞、删除、转选题及评论的只读核验流程移入 `src/pages/inspirations/useInspirationRecoveryReadbacks.ts`，覆盖账号代次、精确请求锁、错误/结束状态及结果分派；页面保留业务结果处理和所有写入调用。ABA 切换后旧响应失效，旧请求的 `finally` 不会释放新请求锁；未改 API、权限或数据库。
+- 灵感恢复核验 hook 与页面边界专项 2 个文件、6 项通过；测试入口分类通过（Vitest include 325 个文件、369 个唯一脚本引用路径、104 项人工或独立环境项）。类型、定向 ESLint（0 errors / 0 warnings）、版本检查、差异检查通过；生产构建处理 2,997 个模块，既有两项大分块提示仍存在。
+- 将生产详情、关联选题和精确历史版本的并行读取移入 `src/pages/production/useProductionDetailReadData.ts`；账号代次与稿件请求号共同隔离迟到结果，A→B→A 后旧请求不能覆盖新账号数据，也不能结束新恢复读取。`ProductionDetail.tsx` 从 1,664 行缩至 1,601 行；所有写入及明确重试仍留在页面。
+- 生产详情读取 hook 与页面边界专项 2 个文件、6 项通过；测试入口分类通过（Vitest include 326 个文件、369 个唯一脚本引用路径、104 项人工或独立环境项）。类型、定向 ESLint（0 errors / 0 warnings）、版本检查、差异检查通过；生产构建处理 2,998 个模块，既有两项大分块提示仍存在。本机 API 未启动，未做真实业务浏览器验收。
+- 未改 API、权限、数据库或真实业务数据；Android 元数据继续为 10.1.237 / 100337，未构建 APK；本地未提交、推送或部署。P2-1 其他大型页面及改造清单未完成项继续推进。
+- **浏览器验收边界**：创作审核浏览器脚本在启动 Chromium 时被 macOS `bootstrap_check_in ... Permission denied (1100)` 阻断，未进入断言；本机 API 未启动，未做真实创作详情业务浏览器验收。
+- 本轮未做真实审批流业务浏览器验收；未提交、推送或部署。Android 元数据继续为 10.1.237 / 100337，未构建 APK。
+- P2-1 其他大型页面及改造清单未完成项继续推进。
+
+## 2026-12-02 清单 P2-1 / B8：工作流设计器读取职责与账号切换隔离（v10.1.236，本地阶段推进）
+
+- 将审批流模板列表、模板详情和工作流操作日志读取及响应校验移入 `src/pages/workflowDesigner/useWorkflowTemplateData.ts`；页面保留模板创建/更新/删除及恢复流程。
+- 切换账号时立即隔离旧模板和日志列表，取消旧列表请求的状态回写；迟到的日志结果被请求序号和账号校验丢弃。模板详情读取期间切换账号后，不再把旧模板写入编辑表单，也不把旧请求失败显示给新账号。
+- 无 API、权限规则、数据库或真实业务数据变化。工作流设计器文件从 1,785 行缩至 1,635 行；读取职责集中在 218 行的 hook 中。
+- **验证**：`npm run check`、`npm run version:check`、定向 ESLint、`git diff --check` 和 `npm run build` 通过；构建处理 2,990 个模块，保留既有大分块体积提示。未新增或运行测试套件，未运行浏览器业务验收。
+- Android 元数据为 10.1.236 / 100336，未构建 APK；本地未提交、推送或部署。P2-1 其他大型页面及改造清单未完成项继续推进。
+
+## 2026-12-02 清单 B8：本机设置存储拒绝与恢复验收（v10.1.235，本地阶段推进）
+
+- 修复个人主题重试逻辑：即使主题已应用到当前页，再次保存仍会写入本机存储，不再把“当前值相同”误判为已保存。侧栏路径自动展开保存失败时新增本机保存提示，保留页面内导航状态。
+- 扩展隔离浏览器规格：覆盖 React Bits 外观保存失败后重试、主题与字号部分成功及主题重试、侧栏折叠与路由分组写入失败、写作目标保存/清除失败及显式重试、创作资料区高度读取/写入失败与恢复。规格不触发业务写入。
+- **Chrome DevTools MCP 验收**：在隔离设置夹具验证外观保存拒绝后草稿未应用、重试后只应用一次；主题写入被拒时页面仍为浅色、旧主题值保留、字号单独保存，恢复后重试将主题写入；侧栏收展与路由组保存失败均显示提示。隔离工作流夹具验证写作目标保存和删除失败提示，以及显式重试分别完成写入/清除；创作资料区读取失败使用默认高度并提示，写入失败后页面仍可调整、恢复后再次调整即可保存。无真实业务数据或业务 API 写入。
+- **验证**：Chrome DevTools MCP 在隔离设置夹具覆盖外观保存失败/重试、主题和字号部分保存/主题重试、侧栏折叠失败与路由分组保存失败；隔离工作流夹具覆盖写作目标保存与清除失败/显式重试、资料区高度读取失败、写入失败及恢复后重新保存。`npm run test:editor-writing-metrics` 4 passed（7 项按过滤条件跳过），`npm run test:production-materials` 3 passed，`npm run test:reactbits-appearance-defaults` 4 passed，更新说明治理 1 passed；`npm run check`、改动文件定向 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和 `npm run build`（2,989 个模块）通过。生产构建保留 ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）超过 500 KB 的大分块提示。
+- **自动化边界**：`npm run test:workflow-details-responsive-browser` 在 macOS Chromium 启动阶段退出，报 `bootstrap_check_in ... Permission denied (1100)`，未进入规格断言；新增自动规格尚未在 Playwright Chromium 中执行，浏览器交互由 Chrome DevTools MCP 完成。
+- Android 元数据为 10.1.235 / 100335，未构建 APK；仅本地修改，未提交、推送或部署。改造清单其余项目继续推进。
+
+## 2026-11-30 清单 P0-6：版本更新说明用户文案治理（v10.1.234，本地阶段推进）
+
+- **范围**：产品内 912 条版本说明统一改为功能结果和操作影响的日常表达，移除开发工具名、内部文件路径、代码术语和页面拆分记录；覆盖近期版本与历史记录。修复 v9.6.114 重复的影响范围标签，并在治理规则中检查重复标签与中英文实现术语。
+- **浏览器核验**：使用 Chrome DevTools MCP 打开隔离设置验收页，进入“版本更新”，确认 v10.1.234 文案及历史列表显示正常、无重复标签；页面控制台 0 errors / 0 warnings。未连接业务数据或写入业务数据。
+- **验证**：更新说明治理（912 个版本）、`npm run check`、改动文件定向 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和 `npm run build`（2,989 个模块）通过。生产构建保留 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）超过 500 KB 的既有分块提示。
+- **交付边界**：Android 元数据为 10.1.234 / 100334，未构建 APK；仅本地修改，未提交、推送或部署。P0-6 清单中的其他工作及改造清单剩余项继续推进。
+
+## 2026-11-30 清单 P2-1：复盘详情和日报风险读取职责拆分（v10.1.233，本地阶段推进）
+
+- 将详情、日报风险的初始读取、独立加载/错误状态、复盘 ID 切换竞态保护与重试函数移至 `src/pages/retrospectiveDetail/useRetrospectiveDetailData.ts`；`RetrospectiveDetailPage.tsx` 从 1,844 行缩至 1,797 行。保留无效编号回列表、当前结论基线同步、详情刷新、日报风险单独刷新和提示行为。
+- **验证**：隔离 hook 专项 4 项和复盘页面边界专项 2 项通过；`npm run check`、目标 ESLint（0 errors / 0 warnings）、测试入口分类及 `git diff --check` 通过。之后生产构建通过（2,989 个模块）。完整浏览器业务规格未运行；本轮没有启动 API 或改动业务数据。
+- **交付边界**：无接口、权限、持久化或数据库变化。Android 元数据为 10.1.233 / 100333，未构建 APK；本地未提交、推送或部署。复盘页面其他恢复与 mutation 职责和改造清单未完成项继续推进。
+
+## 2026-11-30 清单 P2-1 / B8：选题详情离开保护与灵感池拆分（v10.1.232，本地阶段推进）
+
+- `src/pages/TopicDetail.tsx`：未保存的聚合/编辑器修改及保存中状态会拦截浏览器刷新/关闭；确认保存后解除拦截，服务端写入已确认但后续刷新失败时保留已保存结果。
+- 将灵感池创建弹窗、详情弹窗拆入 `src/pages/InspirationDialogs.tsx`，类别样式令牌映射移至 `src/pages/inspirationCategories.ts`；`Inspirations.tsx` 从 2,018 行降至 1,773 行，存储、API、权限与原交互保持。
+- 评论恢复标记在提交前写入失败时，将请求留在内存并明确告知“评论尚未发送”，不会发起评论请求。未能保存恢复信息的当前草稿增加站内导航、关闭详情与浏览器离开保护；取消保留输入，明确放弃后才清除。
+- **验证**：类型检查、目标 ESLint（0 errors / 0 warnings）、灵感页面恢复边界专项 1 项和差异检查通过。Playwright MCP 与 Chrome DevTools MCP 在隔离本地页面复核创建/详情弹窗、焦点、未发送提示、无评论写请求、`beforeunload`、站内导航取消保留草稿及显式放弃清理；临时服务关闭前控制台 0 errors / 0 warnings。仓库完整浏览器规格未运行。
+- TopicDetail 浏览器自动规格因 macOS Chromium `bootstrap_check_in ... Permission denied (1100)` 在断言前退出；Playwright MCP 隔离页确认未保存状态阻止 `beforeunload`，保存后只发一次写入和一次读取并解除保护。保存中的完整自动时序仍由新增延迟注入规格覆盖，本轮未能在浏览器自动套件中执行。
+- **交付边界**：无 API、权限或数据库变化。Android 元数据为 10.1.232 / 100332，未构建 APK；本地未提交、推送或部署。继续推进清单其他 P2-1、B8 和未完成项。
+
+## 2026-11-30 清单 P2-1 / B8：选题详情、保存和编辑器协调拆分（v10.1.231，本地阶段推进）
+
+- 将选题首次详情读取、版本历史读取与显式重试移至 `src/pages/topicDetail/useTopicDetailData.ts`；加载状态、404/暂时不可用区分、用户/选题切换过期响应保护以及已有保存恢复记录的读取核实顺序保持。
+- 将选题聚合保存、恢复标记先写、单飞门闩、异常结果只读核实、确认保存后的服务端刷新及版本历史回读移至 `src/pages/topicDetail/useTopicDetailAggregateSave.ts`。
+- 将编辑器手动保存的版本快照、保存结果处理与大纲版本意图移至 `src/pages/topicDetail/useTopicDetailManualSave.ts`；版本意图只随本次保存传递并在结束后清除，统一离页保护仍由页面协调。
+- 保存接口、权限、恢复记录格式与数据库未改变。
+- **验证**：`npm run check`；`npm run test:topics`（8 个文件/22 项）；页面边界 11 项；目标 ESLint 0 errors / 0 warnings；测试入口分类 343 test、30 smoke、Vitest include 318 个文件/369 个唯一脚本引用路径、104 项人工/独立环境保留；生产构建通过（2,986 个模块），ContentEditor 与 Silk 背景分块仍超过 500 KB。Playwright MCP 隔离页面确认选题详情和版本历史 GET 均为 200，内容正确、控制台 0 错误且没有业务写入。
+- **交付边界**：Android 元数据为 10.1.231 / 100331，未构建 APK；本地未提交、推送或部署。继续处理清单中可本地完成的选题流程和其他剩余项。
+
+## 2026-11-30 清单 P2-1 / B8：选题负责人目录读取隔离（v10.1.230，本地阶段推进）
+
+- 将负责人名单读取、加载状态和手动重试协调移至 src/pages/topicDetail/useTopicAssigneeDirectory.ts；TopicDetail.tsx 从 1,192 行降至 1,169 行。
+- 请求回写按页面用户/选题/认证范围和选题 ID 校验；账号/选题切换时旧列表清空，迟到的成功或失败结果均被丢弃。负责人名单读取失败后的原提示与手动重试入口保持不变；无 API、权限、持久化或数据库变化。
+- **验证**：负责人目录专项 2 项、选题保存/审核/阶段恢复专项合计 5 个文件/11 项，TopicDetail 页面边界 9 项；类型检查、目标 ESLint（0 errors / 0 warnings）、测试入口分类（343 test、30 smoke、Vitest include 315 个文件/366 个唯一脚本引用路径）、版本检查、版本治理和更新说明治理通过。Playwright MCP 在隔离页面确认负责人下拉显示正确，负责人列表及选题相关读取为 GET 200，控制台无错误且没有选题写入。仓库完整浏览器脚本因 macOS Chromium 启动的 bootstrap_check_in 权限错误 1100 未进入断言；生产构建通过（2,983 个模块），仍提示 ContentEditor 与 Silk 背景分块超过 500 KB。
+- **交付边界**：Android 元数据为 10.1.230 / 100330，未构建 APK；本地未提交、推送或部署。继续拆分 TopicDetail 剩余职责并推进改造清单。
+
+## 2026-11-30 清单 P2-1 / B8：选题保存恢复协调拆分（v10.1.229，本地阶段推进）
+
+- 将聚合保存的只读核实、无效恢复记录处理、服务端冲突选择和明确重试协调移至 src/pages/topicDetail/useTopicDetailSaveRecovery.ts；TopicDetail.tsx 从 1,350 行降至 1,192 行。聚合写入、编辑器手动保存桥接和离页保护继续由页面协调。
+- 保存结果、恢复提示和异步回写按当前用户/选题校验；显式重试按用户/选题去重。保留原恢复存储、先写标记、结果不明先只读核实、服务端冲突时保留本地修改以及不自动重发规则。无 API、权限、持久化格式或数据库变化。
+- **验证**：选题保存恢复专项 4 个文件/9 项、TopicDetail 页面边界 8 项、类型检查、测试入口分类（343 test、30 smoke、Vitest include 314 个文件/365 个唯一脚本引用路径）、目标 ESLint（0 errors / 0 warnings）和差异检查通过。生产构建通过（2,982 个模块），仍提示 ContentEditor 与 Silk 背景分块超过 500 KB；完整浏览器脚本因 macOS Chromium 启动的 bootstrap_check_in 权限错误 1100 未进入断言。
+- **交付边界**：Android 元数据为 10.1.229 / 100329，未构建 APK；本地未提交、推送或部署。聚合保存之外，继续拆分 TopicDetail 剩余职责并推进改造清单。
+
+## 2026-11-30 清单 P2-1 / B8：选题审核恢复协调拆分（v10.1.228，本地阶段推进）
+
+- 将审核恢复记录读取、只读核实、提交与显式重试协调移至 `src/pages/topicDetail/useTopicAuditWorkflow.ts`；`TopicDetail.tsx` 从 1,636 行降至 1,350 行。路由离开确认与 `beforeunload` 留在页面统一协调。
+- 旧审核请求按当前用户和选题身份拦截成功/失败回写；恢复读取和提交的进行状态按用户/选题/请求分别隔离。保持先保存恢复标记再提交、结果不明只读核实、明确确认后方可重试。无 API、权限、持久化格式或数据库变化。
+- **验证**：`npm run check`、`npm run test:topics`（3 个文件/7 项）、测试入口分类（343 test、30 smoke、Vitest include 313 个文件/364 个唯一脚本引用路径）、版本检查、更新说明治理通过；定向 ESLint 0 errors / 2 existing warnings。Playwright MCP 隔离审核夹具注入一次审核 POST 503，随后 GET 200；页面确认服务器已记录通过审核。唯一控制台错误为夹具故意注入的 503。生产构建通过（2,981 个模块），保留 ContentEditor 与 Silk 背景分块体积提示；完整浏览器脚本未运行。
+- **交付边界**：Android 元数据为 10.1.228 / 100328，未构建 APK；本地未提交、推送或部署。审核流程之外，继续拆分 TopicDetail 余下职责并按清单推进。
+
+## 2026-11-30 清单 P2-1 / B8：选题阶段记录补齐协调拆分（v10.1.227，本地阶段推进）
+
+- 将阶段记录补齐、无歧义写入结果后的只读刷新、409/模糊失败核实及待核实提示状态移至 `src/pages/topicDetail/useTopicStageRecordRepair.ts`；`TopicDetail.tsx` 从 1,705 行降至 1,636 行。
+- 保留选题状态基线、当前账号与选题身份校验、权限门槛、恢复锁、no-store 回读、响应不明时不重复写入以及服务端确认后不改变选题阶段的规则。无 API、权限配置、存储格式、数据库或业务数据变化。
+- **验证**：页面边界、阶段状态恢复、阶段补齐客户端/HTTP 专项共 4 个文件/10 项通过；`npm run check` 通过；定向 ESLint 0 errors / 3 existing warnings。Playwright MCP 隔离夹具对缺失创作记录执行一次补齐并读取一次最新选题，页面保持“创作中”、记录已补齐，控制台 0 errors。完整浏览器脚本未运行。
+- **交付边界**：Android 元数据为 10.1.227 / 100327，未构建 APK；本地未提交、推送或部署。选题审核恢复、聚合保存与清单其他未完成项继续处理。
+
+## 2026-11-30 清单 P2-1 / B8：选题阶段状态恢复协调拆分（v10.1.226，本地阶段推进）
+
+- 将阶段状态更新、恢复标记存取、异常结果只读核实及写后刷新协调移至 `src/pages/topicDetail/useTopicStatusWorkflow.ts`；`TopicDetail.tsx` 从 1,903 行降至 1,705 行。
+- 保留账号与选题范围校验、持久化格式、并发写入锁、明确拒绝处理、模糊结果只读核实及不自动重发规则。离页确认和 `beforeunload` 继续由页面协调，并继续合并审核恢复状态。无 API、权限、数据库或业务数据变化。
+- **验证**：`npm run check`、选题状态恢复专项 2 项、页面边界专项 5 项通过；定向 ESLint 0 errors / 3 existing warnings。Playwright MCP 隔离夹具验证正常推进、写入响应丢失后单次只读核实，以及恢复未确认时的禁写、离页确认取消和 `beforeunload` 拦截；日志中的 3 个 503 均由夹具按场景注入。完整浏览器脚本未运行。
+- **交付边界**：Android 元数据为 10.1.226 / 100326，未构建 APK；本地未提交、推送或部署。审核恢复、阶段记录补齐、聚合保存及清单其他未完成项继续处理。
+
+## 2026-11-30 清单 P2-1：选题流程进度与操作区展示拆分（v10.1.225，本地阶段推进）
+
+- 将选题流程步骤、缺失阶段提示、创作恢复提示和审核/编辑/状态推进展示迁至 `src/pages/topicDetail/TopicWorkflowActions.tsx`；`TopicDetail.tsx` 从 2,060 行降至 1,903 行。
+- 展示组件使用原有 topic、权限、恢复状态和回调；按钮文案、可用条件、阶段顺序、通知和请求行为保持。没有 API、权限逻辑、存储格式、数据库或业务数据变化。
+- **验证**：页面边界专项 4 项、创作交接专项 11 项、创建恢复专项 8 项通过（3 个文件/23 项）；`npm run check`、目标 ESLint（0 errors / 3 warnings）及 `git diff --check` 通过。完整浏览器脚本未运行。
+- **交付边界**：Android 元数据为 10.1.225 / 100325，未构建 APK；本地未提交、推送或部署。选题详情的状态更新、审核恢复、阶段补齐、聚合保存与其他协调职责继续处理。
+
+## 2026-11-30 清单 P2-1 / B8：选题创作交接协调拆分（v10.1.224，本地阶段推进）
+
+- 将 `TopicDetail.tsx` 的开始创作/进入已有稿件交接协调及忙碌状态移至 `src/pages/topicDetail/useTopicProductionHandoff.ts`；页面从 2,142 行降至 2,060 行。
+- 保留账号切换、选题切换、路由代次和页面卸载后的范围检查；异步步骤顺序、请求编号、恢复存储和只读核实语义复用原 `topicProductionHandoff`。没有改变 API、权限、数据库、请求载荷或业务数据。
+- **验证**：创作交接专项 11 项、选题详情页面边界专项 3 项、创建恢复专项 8 项、`npm run check`、目标 ESLint 与 `git diff --check` 通过。TopicDetail 保留 6 条既有 ESLint warnings；本轮未运行完整浏览器回归。
+- **交付边界**：Android 元数据 10.1.224 / 100324，未构建 APK；本地未提交、推送或部署。选题详情剩余状态更新、审核、阶段补齐、聚合保存和恢复协调继续拆分。
+
+## 2026-11-30 清单 P2-1 / B8：创作管理保存与恢复协调拆分（v10.1.223，本地阶段推进）
+
+- 将创建、编辑、异常结果核实、账号恢复状态、写入锁与安全重试协调移入 `src/pages/production/useProductionListMutations.ts`；`Production.tsx` 从 695 行收敛到 198 行，保留路由入口、选题读取、列表与表单组合。
+- 保留原有请求载荷、创建请求编号、会话存储键/格式、账号隔离、只读核实、更新并发基线、手动冲突处理与失败后不重复提交。仅职责移动，没有 API、权限、数据库或业务数据变更。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、创作更新合同（2 项）、恢复存储（4 项）通过。Playwright MCP 隔离夹具打开并取消新增、打开并取消编辑，编辑字段预填正确；接口记录只有分页 GET，没有 POST/PUT/PATCH/DELETE。浏览器活动已关闭。
+- **交付边界**：本地 `/api/health` 不可用，未做真实业务数据验收；Android 元数据 10.1.223 / 100323，未构建 APK。保留工作树已有修改；未暂存、提交、推送或部署。清单其他事项继续推进。
+
+## 2026-11-30 清单 P2-1：创作列表协调与恢复提示拆分（v10.1.222，本地阶段推进）
+
+- 列表读取、页码校正、请求竞态、socket 实时刷新和已确认写入后的列表重读移入 `useProductionListData.ts`；搜索/错误提示与创建/修改恢复提示移入独立展示组件。页面由 888 行收敛到 695 行，仍协调权限、编辑、新增及恢复操作。
+- 保留每页 20 条、当前页校正、事件去重、刷新失败时不重复提交、跨页实时删除后的修正和现有会话恢复状态。未修改 API、权限、存储键/格式、数据库或业务数据。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、版本治理（8 项）、更新说明治理（1 项）、创作列表编辑合同（2 项）、恢复存储（4 项）、`git diff --check` 和生产构建（2,975 个模块）通过。构建仍提示 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）超过 500 KB。
+- **浏览器与边界**：Playwright MCP 隔离夹具在 1440×960 验证实时事件后总数更新并进入第 2 页，列表 GET 发送 `page=2&limit=20`；待核实提示使用只读状态查询，没有创建或更新写入。390×844 CSS 视口无横向溢出（页面与可视宽度均 382px）；唯一控制台错误是夹具模拟“记录尚未创建”的预期 404，页面正确显示安全重试提示。本机 `/api/health` 无法连接，未验收真实业务数据。无数据库或业务数据变化；Android 元数据为 10.1.222 / 100322，未构建 APK。本地未提交、推送或部署。
+
+## 2026-11-30 清单 P2-1 / J：创作列表展示与分页拆分（v10.1.221，本地阶段推进）
+
+- 将创作表格、状态映射、搜索过滤、空/加载状态与分页操作移至 `ProductionListTable.tsx`；页面继续协调服务端读取、页码保护、权限和查看/编辑操作。编辑页仍使用独立受控表单，恢复凭证仍使用上一版本拆分的恢复模块。`Production.tsx` 从 1,028 行收敛到 888 行。
+- Playwright MCP 隔离夹具在桌面验证第 1 页草稿与第 2 页审核中记录及页码提示；网络请求依序携带第 1、2 页，无横向溢出、错误或业务写入。创作恢复与编辑更新专项 2 个文件/6 项、类型检查、目标 ESLint 通过。版本/更新说明治理、测试入口检查、生产构建与差异检查通过；构建保留 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）既有大分块提示。
+- 无 API、权限、数据库或业务数据变化；Android 元数据 10.1.221 / 100321，未构建 APK。本地未提交、推送或部署。
+
+## 2026-11-30 清单 P2-1：创作管理新增/编辑表单拆分（v10.1.220，本地阶段推进）
+
+- 新增 `ProductionFormModal` 受控组件，合并创建与编辑的重复字段展示；父页面保留数据、保存、权限锁定和关闭协调。选题、版本、正文、状态字段，编辑预填，创建/编辑独立输入 ID，文字尺寸及保存/取消条件保持原样。`Production.tsx` 从 1,203 行收敛到 1,028 行。
+- Playwright MCP 隔离桌面夹具分别打开新增和编辑窗口，确认选题选择器与默认草稿状态、编辑版本/正文/关联选题预填；两次取消后没有 POST/PUT/PATCH/DELETE。创建自动回归 4 项及既有更新合同 2 项通过。类型检查、定向 ESLint 和差异检查通过。
+- 无 API、权限、数据库和恢复数据变化；Android 元数据 10.1.220 / 100320，未构建 APK。本地未提交、推送或部署。
+
+## 2026-11-30 清单 P2-1 / B8：创作列表恢复职责拆分（v10.1.219，本地阶段推进）
+
+- 将 `Production.tsx` 中创建/修改恢复信息类型、存取、校验、删除、记录快照和结果对账规则移入 `src/pages/production/productionListRecovery.ts`；页面由 1,452 行收敛到 1,203 行。API、权限、会话存储键与格式、结果核实和显式重试行为保持。
+- 新增恢复记录专项 4 项，覆盖创建/修改恢复数据账号隔离、刷新后只读核实、UUID 与快照校验、原记录/目标记录精确对账、精确删除及存储回读失败拦截；配合既有创作编辑更新合同 2 项，均通过。目标 ESLint 0 errors；类型检查通过。
+- Playwright MCP 隔离夹具在 1440×900 打开创作列表、重新加载空状态并在 390px 检查页面，无溢出或页面错误；记录到的 API 请求均为权限、系统设置、用户信息、消息未读、创作列表和选题 GET，没有业务写入。完整仓库浏览器脚本未运行。无数据库变化；Android 元数据 10.1.219 / 100319，未构建 APK。本地未提交、推送或部署。
+
+## 2026-11-28 清单 B2/B8：创作恢复提示同步（v10.1.218，本地阶段推进）
+
+- 账号在创作响应返回前快速切走又切回时，原账号的恢复记录此前可能未立即显示；桌面及移动网页现在重新读取当前账号和选题的记录，显示待核实并锁定再次创建。切换到其他账号或选题时不写入其页面状态。
+- Playwright MCP 使用隔离夹具，在 1440×900 和 390×900 分别延迟状态读取并切换账号，确认没有后续写入或稿件列表读取；分别模拟创建响应 503 并快速切回原账号，确认只有一次创建、无自动核实请求、保留 unknown 记录且恢复提示可见、创建按钮锁定。503 产生预期控制台错误，无真实业务数据。上述场景加入既有浏览器回归脚本，该完整脚本本轮未运行。
+- 创作交接专项 11 项、类型检查与目标 ESLint 通过（桌面页 6 条既有 warnings）；无数据库或存储格式变化。Android 元数据 10.1.218 / 100318，未构建 APK。本地未提交、推送或部署。
+
+## 2026-11-28 清单 B2/B8：选题创作交接范围保护（v10.1.217，本地阶段推进）
+
+- 桌面与移动网页的创作交接在异步步骤之间核对发起账号、选题和页面生命周期；切换账号或离开选题后不继续后续请求。账号切换回原账号或离开后返回也不会恢复旧操作。创建响应未确认时保留原账号的恢复记录，供后续只读核实。已有稿件需与选题匹配。
+- 专项自动测试 11 项通过，覆盖切换范围后停止写入、创建响应丢失时保留恢复记录以及错误选题关联；类型检查、定向 ESLint（0 errors，桌面页 6 条既有 warnings）、生产构建和差异检查通过。浏览器业务验收本轮未执行。构建保留两个既有大分块提示。
+- 无数据库或存储格式变化；Android 元数据 10.1.217 / 100317，未构建 APK。本地未提交、推送或部署。
+
+## 2026-11-28 清单 B2/B8：阶段补齐响应校验与接口合同（v10.1.216，本地阶段推进）
+
+- **问题与修复**：阶段补齐客户端原先只检查 HTTP 状态，200 响应缺少数据、标志不正确或阶段与请求不符时可能误判成功或抛错。现在验证成功标记、阶段与布尔结果；无法确认的响应进入既有只读核实流程，不自动重发。
+- **接口与自动回归**：补齐旧版和 v1 阶段补齐的 OpenAPI 请求、成功与错误说明。新增客户端合同和隔离 SQLite/HTTP 合同并纳入 Vitest 清单，覆盖有效结果、损坏或阶段不符、原阶段参数、权限、无缓存、无效参数、阶段冲突、同阶段重复和旧客户端无参数兼容；与 OpenAPI 合同共 3 个文件/3 项通过。
+- **浏览器验证**：Playwright MCP 使用隔离夹具，在 1440×900 模拟 200 但返回错误阶段，在 390×844 模拟结果类型错误；首次只读读取均模拟 503，页面没有误报补齐成功，只显示只读核实，核实后恢复操作，每种情况只发一次 POST；移动视口无横向溢出。模拟 503 产生预期控制台错误；未连接真实业务数据。完整浏览器脚本未运行。
+- **工程检查与边界**：类型检查、定向 ESLint（0 errors/0 warnings）、版本治理 8 项、更新说明治理、入口核查（343 test、30 smoke、311 个 Vitest 文件、362 条唯一脚本路径、104 项人工/独立环境）、版本检查、差异检查及生产构建（2,969 个模块）通过。构建保留 ContentEditor（821.98 KB）及 SilkBackgroundAdapter（843.46 KB）大分块提示。无数据库变化；Android 元数据 10.1.216 / 100316，未构建 APK；本地未暂存、提交、推送或部署。
+
+## 2026-11-28 清单 B2/B8：选题阶段补齐预期与结果核实（v10.1.215，本地阶段推进）
+
+- **问题与修复**：桌面和移动网页补齐阶段记录时提交页面所见阶段；服务端在读取和事务内核对阶段，变化时返回 409，避免旧页面补建新阶段的记录。保留旧客户端不传预期阶段的兼容行为，同阶段重复补齐仍不重复创建。
+- **结果核实**：写入结果不明确或阶段冲突时先读取当前选题；只读失败时暂停补齐并提供核实按钮，核实不发送写入。成功响应后若页面刷新失败，同样保留只读核实入口。桌面增加同步的在途保护，防止快速重复提交。
+- **验证**：隔离 SQLite/HTTP 的选题模块脚本覆盖旧版和 v1 路由的旧阶段冲突、不产生阶段记录或修复历史、同阶段重复补齐只创建一次，以及既有权限和事务回滚。Playwright MCP 使用隔离夹具，在 1440×900 和 390×844 验证写入/首次读取模拟 503 后仅显示只读核实、成功读取后恢复操作、每次仅一次 POST；两个视口请求均携带原阶段，移动视口无横向溢出。模拟 503 产生预期控制台错误，未访问真实业务数据。
+- **检查与边界**：类型检查、定向 ESLint（0 errors、桌面页 6 条既有 warnings）、版本治理 8 项、更新说明治理、版本检查、差异检查和生产构建（2,969 个模块）通过。旧客户端不传 `expected_status` 时仍使用旧行为，阶段预期保护依赖新客户端与新服务端配合。无数据库结构变化；Android 元数据 10.1.215 / 100315，未构建 APK。本地未暂存、提交、推送或部署；完整浏览器脚本未运行，清单剩余项继续推进。
+
+## 2026-11-28 清单 B7/B8：灵感转选题、评论与详情读取保护（v10.1.214，本地阶段推进）
+
+- **问题与修复**：相似选题检查期间切换账号，旧页面可能用新账号发送转选题请求；评论写入失败后也可能以新账号读取核实。转选题、相似选题检查、评论及其核实在每个异步步骤后检查发起账号和页面生命周期，原账号待核实记录保留。详情关闭后重新打开时使用读取序号，旧响应不会覆盖新详情；评论清空前核对当前输入。
+- **隔离验证**：Playwright MCP 延迟相似选题检查并切换账号，确认没有发送转选题请求；延迟评论失败并切换账号，确认没有用新账号发起核实，原账号恢复记录与新账号草稿均保留；两次打开同一详情并让旧读取后返回，确认旧内容没有覆盖新结果。均为模拟数据。转选题跨账号场景加入现有浏览器回归脚本，该完整脚本本轮未运行。
+- **检查与边界**：灵感事务、转选题恢复、恢复存储及来源关联专项 4 个文件/14 项，类型检查、目标 ESLint（0 errors/0 warnings）、版本治理 8 项、更新说明治理、版本检查、差异检查和生产构建（2,969 个模块）通过。无 API、数据库或持久化格式变化；构建保留 ContentEditor（821.98 KB）及 SilkBackgroundAdapter（843.46 KB）大分块提示。Android 元数据 10.1.214 / 100314，未构建 APK；本地未暂存、提交、推送或部署。
+
+## 2026-11-28 清单 B8：灵感创建与删除跨账号保护（v10.1.213，本地阶段推进）
+
+- **问题与修复**：灵感创建或删除等待期间切换账号，旧请求失败后原页面可能借用新账号发起结果核实，并干扰新账号的表单或列表。灵感页面现在按账号重建状态；创建、删除及其只读核实的异步回调在继续前检查原页面和发起账号。原账号的创建请求恢复记录保留，回到原账号后仍可核实，避免重复创建。
+- **验证**：Playwright MCP 隔离夹具分别延迟账号 A 的创建与删除响应，再切换到账号 B；旧请求返回 503 后，新账号没有发起对应状态核实，B 的草稿与列表保持可用，A 的创建恢复记录仍在。仅使用模拟用户和数据。创建跨账号场景加入现有浏览器回归脚本；该完整脚本本轮未运行。灵感创建、事务与恢复存储专项 3 个文件/9 项通过；类型检查、目标 ESLint（0 errors/0 warnings）、版本治理 8 项、更新说明治理、版本检查、差异检查与生产构建（2,969 个模块）通过。
+- **交付边界**：无 API、数据库或存储格式变化；构建保留 ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）大分块提示。Android 元数据 10.1.213 / 100313，未构建 APK；本地未暂存、提交、推送或部署。其他清单项继续推进。
+
+## 2026-11-28 清单 J/B8：灵感操作回读使用当前筛选（v10.1.212，本地阶段推进）
+
+- **问题与修复**：灵感点赞结果核实时，如果原灵感已删除，完成回调可能捕获请求开始时的筛选和页码；用户在等待期间切换筛选后，旧条件会覆盖当前列表。创建、删除完成后的刷新现统一调用当前筛选和页码的读取函数。点赞状态请求完成后再次核对账号，避免账号变化后的旧结果影响当前页面。
+- **验证**：Playwright MCP 在隔离夹具延迟点赞结果核实；等待期间从全部切换到“科普”，释放已删除响应后，读取序列为全部、科普、科普，页面继续显示当前筛选，没有恢复旧卡片。测试仅使用模拟数据；浏览器回归脚本也加入该竞态场景，但本轮没有执行完整脚本。灵感创建与原子性专项 2 个文件/2 项通过；类型检查、目标 ESLint（0 errors/0 warnings）、版本治理 8 项、更新说明治理、版本检查、差异检查和生产构建（2,969 个模块）通过。构建保留 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）大分块提示。
+- **交付边界**：无 API、权限、数据库或持久化结构变化；Android 元数据 10.1.212 / 100312，未构建 APK。仅本地修改，未暂存、提交、推送或部署；清单其他未完成项继续推进。
+
+## 2026-11-28 清单 J：灵感池分页与稳定顺序（v10.1.211，本地阶段推进）
+
+- **改造范围**：灵感池原来只读取默认的前 20 条，没有翻页入口。现在支持上一页/下一页、总数和当前页；搜索或分类变化回到第一页，创建与删除后读取当前结果，最后一页被清空时回到有效页。读取失败保留上次结果并提供重试；请求序号防止较早响应覆盖新页面，切换账号清空旧列表。
+- **接口与兼容**：灵感列表按创建时间和编号倒序稳定分页；页码必须是正整数，每页限制 1–100 条且偏移量须为安全整数，非法参数返回 400。首页原有 4 条请求和列表默认每页 20 条保持可用；同步 OpenAPI 参数和错误响应。无数据库结构或权限变化。
+- **验证**：隔离 SQLite HTTP 合同覆盖 24 条同时间记录跨两页无重复、筛选总数和非法分页参数；灵感创建/原子性专项 2 个文件/2 项、API 合同 1 项通过。Playwright MCP 使用隔离夹具和 25 条模拟数据，在桌面验证前后翻页和搜索，在 390×844 验证第二页失败保留上次结果、重试成功、搜索和无横向溢出；唯一控制台错误为主动模拟的 503。未访问真实业务数据。
+- **检查与边界**：类型检查、定向 ESLint（0 errors/0 warnings）、版本治理 8 项、更新说明治理、入口核查（343 test、30 smoke、309 个 Vitest 文件、362 个唯一脚本路径、104 项人工/独立环境）、版本检查、差异检查和生产构建（2,969 个模块）通过。构建保留 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）大分块提示。Android 元数据为 10.1.211 / 100311，未构建 APK；仅本地修改，未暂存、提交、推送或部署。
+
+## 2026-11-28 清单 P2-1：选题详情大纲与保存恢复展示拆分（v10.1.210，本地阶段推进）
+
+- **范围与兼容**：将大纲编辑器/预览及版本历史展示迁入 `src/pages/topicDetail/TopicDetailOutlineSection.tsx`，将保存、取消、反馈及保存恢复操作迁入 `TopicDetailSaveSection.tsx`。`TopicDetail.tsx` 从 2,148 行缩至 2,066 行；父页面仍协调原状态、数据和回调。保留编辑器按需加载、编辑权限、恢复锁、保存/取消禁用条件、版本操作、原提示与显式只读核实行为；无 API、权限、数据库或持久化格式变化。
+- **自动验证**：模块边界与展示合同、团队统计周期及指标来源专项共 3 个文件/5 项通过；`npm run check`、版本治理 8 项、更新说明治理 1 项、版本检查、入口检查（343 个 test、30 个 smoke、Vitest include 309 个文件、362 个唯一脚本引用路径、104 项人工/独立环境）、`git diff --check` 和生产构建（2,969 个模块）通过。定向 ESLint 0 errors、6 warnings，均在大型页面既有代码；新展示组件无警告。生产构建继续提示 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）超过 500 KB。
+- **浏览器限制与交付**：隔离业务浏览器合同因 macOS Chromium 子进程启动权限错误 `1100` 未能进入页面断言；没有把构建或静态展示合同记为浏览器验收。仅本地修改，未暂存、提交、推送或部署；Android 元数据为 10.1.210 / 100310，未构建 APK。P2-1 其他超长页面与改造清单未完成项继续推进。
+
+## 2026-11-28 统计周期参数校验统一（v10.1.209，本地阶段推进）
+
+- **问题与修复**：`/analytics/team` 原先用 `parseInt` 解析年月，会把 `month=3x` 和 `month=2.5` 截断成有效月份，也未拒绝越界年份。现在团队统计与月度、用户统计共用严格年月解析：空值继续使用北京时间当前年月；超范围、非整数和夹杂字符统一返回 `400 VALIDATION_ERROR`。
+- **HTTP 合同**：扩展隔离 SQLite 合同，覆盖团队统计的月份 13、年份 10000、`3x` 和 `2.5`；相邻月度与用户统计既有校验也保留。`publishing-metric-sources` 与 `code-review-remediation` 共 2 个文件/2 项通过，没有连接真实业务数据库或写入业务数据。
+- **版本与验证**：工程/锁文件为 10.1.209，Android 元数据为 10.1.209 / 100309。`npm run check`、目标 ESLint（0 errors/0 warnings）、版本检查、版本治理 8 项、更新说明治理 1 项、测试入口核查（343 个 test、30 个 smoke、Vitest include 308 个文件、362 个唯一脚本引用路径、104 项人工/独立环境）和 `git diff --check` 通过；生产构建转换 2,967 个模块并成功。构建继续提示既有 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）超过 500 KB。
+- **交付边界**：API 参数修复通过隔离真实 HTTP 请求核验；未启动 XMT 业务浏览器验收或 APK 构建。只改本地文件；未暂存、提交、推送或部署。清单其他未完成项继续推进。
+
+## 2026-11-28 审计 P1-4/P2-8：资料回执诊断与产品更新历史补齐（v10.1.208，本地阶段推进）
+
+- **P1-4 异常诊断**：资料创建、更新及分类操作结果核实端点遇到数据库异常时，改用 `sendSafeServerError` 写入请求号、操作和错误类型等脱敏诊断，并返回固定安全提示及 `INTERNAL_ERROR`。原认证、回执隔离与 `no-store` 保持不变；没有数据库或业务数据变化。
+- **HTTP 合同与入口**：三个隔离 SQLite HTTP 合同通过，分别模拟回执表缺失并确认错误响应不含数据库详情、仍为 `no-store`。更新回执合同同时覆盖统一成功信封和旧顶层字段兼容；更新与分类 HTTP 合同已纳入 Vitest 显式清单。
+- **P2-8 更新历史**：此前产品内更新历史缺少 `10.1.174` 至 `10.1.207` 的记录。已从版本说明补齐连续历史摘要，近期列表恢复为 `10.1.208`、`10.1.207`、`10.1.206`；版本历史治理 8 项通过。
+- **验证**：回执 HTTP 专项 3 个文件/3 项、版本历史治理 1 个文件/8 项、用户更新文案治理 1 个文件/1 项、`npm run check`、目标 ESLint（0 errors/0 warnings）、版本检查、测试入口治理（343 个 test、30 个 smoke、Vitest include 308 个文件、362 个唯一脚本引用路径、104 项人工/独立环境）、`git diff --check` 和生产构建（2,967 个模块）通过。ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）保留既有 500 KB 分块提示；本轮未运行全仓 lint。
+- **交付边界**：本机 `/api/health` 无法连接，未执行真实业务浏览器验收；合同只使用隔离临时 SQLite。Android 元数据为 10.1.208 / 100308，未构建 APK；仅本地修改，未提交、推送或部署。改造清单其他未完成项继续推进。
+
+## 2026-11-28 清单 P2-1：审批流设计器恢复提示职责拆分（v10.1.207，本地阶段推进）
+
+- **范围与兼容**：审批流模板列表刷新、创建恢复异常、更新/删除恢复标记损坏、表单底部创建/更新重试与核验、删除只读核验和模板详情读取失败提示移入 `src/components/workflow/WorkflowTemplateRecoveryNotices.tsx`；`WorkflowDesigner.tsx` 从 1,926 行缩至 1,785 行。保留账号范围就绪门槛、页面原文、权限/忙碌禁用条件、只读状态核实、原模板 ID/名称及读取重试行为；没有改 API、存储、权限、持久化或数据库。
+- **验证**：提示组件和页面边界专项 2 个文件/8 项通过；`npm run check`、目标 ESLint（0 errors/0 warnings）、`npm run test:entrypoints`（343 个 test、30 个 smoke、Vitest include 306 个文件、362 个唯一脚本引用路径、104 项人工/独立环境）、`npm run test:changelog-governance`、`npm run version:check` 和 `git diff --check` 通过。`npm run build` 成功转换 2,967 个模块；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍有既有 500 KB 分块提示。
+- **交付边界**：本机 API 未启动，未做真实业务浏览器验收；只改本地文件，未提交、推送或部署。Android 元数据为 10.1.207 / 100307，未构建 APK；P2-1 与清单其他未完成项继续推进。
+
+## 2026-11-28 清单 P2-1：复盘详情恢复提示职责拆分（v10.1.206，本地阶段推进）
+
+- **范围与兼容**：复盘发布/归档状态、行动项创建和指标快照的恢复提示及条件按钮迁入 `src/components/retrospectives/RetrospectiveDetailRecoveryNotices.tsx`；`RetrospectiveDetailPage.tsx` 从 1,944 行缩至 1,844 行。保留当前复盘 ID 过滤、原状态对照、显式同编号重试、只读核实、禁用状态、ARIA live/alert/status 和原提示文案；不改 API、权限、持久化、数据库或副作用流程。
+- **验证**：组件和页面边界专项 2 个文件/5 项通过；`npm run check`、定向 ESLint（0 errors/0 warnings）、`npm run test:entrypoints`（343 个 test、30 个 smoke、Vitest include 305 个文件、362 个唯一脚本引用路径、104 项人工/独立环境）、`npm run test:changelog-governance`、`npm run version:check` 和 `git diff --check` 通过。`npm run build` 成功转换 2,966 个模块；ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）仍有既有 500 KB 分块提示。
+- **交付边界**：Android 元数据为 10.1.206 / 100306，未构建 APK；仅本地修改，未提交、推送或部署。当前本机 `/api/health` 无响应，因此没有真实业务浏览器验收；P2-1 其他大型页面与改造清单未完成项继续推进。
+
+## 2026-11-28 清单 P2-1：创作资料草稿离开保护职责拆分（v10.1.205，本地阶段推进）
+
+- **范围与兼容**：`ProductionDetail.tsx` 从 1,892 行缩至 1,778 行；本地资料草稿状态、复制/放弃与导航确认，以及编辑器离开核实协调移至 `src/pages/production/useProductionMaterialDraftLeaveGuard.ts`。页面仍负责传入恢复阻塞状态、当前版本与原有通知/离开操作。保留恢复锁、资料保存等待、路由确认一次性继续、协作未确认警告及复制失败提示；没有 API、权限、会话数据格式或数据库变化。
+- **验证**：页面边界、生产资料和状态恢复专项 3 个文件/8 项通过；`npm run check`、`npm run test:entrypoints`（343 个 test、30 个 smoke、Vitest include 304 个文件/362 个唯一脚本引用路径/104 项人工或独立环境）、`npm run test:changelog-governance`、`npm run version:check`、`git diff --check` 和目标 ESLint（0 errors/0 warnings）通过。`npm run build` 成功转换 2,965 个模块；ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）仍有既有 500 KB 分块提示。
+- **交付边界**：Android 元数据为 10.1.205 / 100305，未构建 APK；仅本地修改，未提交、推送或部署。没有真实浏览器业务验收；P2-1 其余超长页面与清单未完成项继续推进。
+
+## 2026-11-28 审计 P1-2：审批流影子分析响应合同统一（v10.1.204，本地，部分完成）
+
+- **范围与兼容**：影子分析和决策建议读取采用标准成功/安全错误信封，并继续提供旧顶层统计与决策字段；保留认证、`system:template` 权限、no-store、原查询与决策计算语义。内部异常仅记安全诊断信息，HTTP 错误不暴露数据库详情。没有对应页面客户端调用，既有外部/旧客户端字段兼容由 HTTP 合同验证。
+- **验证**：影子日志/分析/决策隔离 HTTP 合同 1 个文件/1 项通过，覆盖成功数据、旧字段兼容、认证/权限、no-store 和数据库异常脱敏。`npm run check`、`npm run test:entrypoints`（343 个 test、30 个 smoke、Vitest include 304 个文件、362 个唯一脚本引用路径、104 项人工/独立环境）、`npm run test:changelog-governance`、`npm run version:check`、`git diff --check` 和定向 ESLint（0 errors/0 warnings）均通过；`npm run build` 成功转换 2,964 个模块，ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）仍有既有 500 KB 分块提示。
+- **数据库变化**：无；测试使用隔离临时 SQLite。
+- **交付边界**：Android 元数据为 10.1.204 / 100304，未构建 APK；仅本地修改，未提交、推送或部署。没有真实业务浏览器验收；P1-2 其他活动路由和改造清单剩余项继续推进。
+
+## 2026-11-28 审计 P1-2：稿件批注协作响应合同统一（v10.1.203，本地，部分完成）
+
+- **范围与兼容**：稿件批注列表、创建、回复、状态处理及三类幂等请求结果核实统一返回成功或错误信封；顶层 `data`、`id`、`message`、状态与重放字段继续兼容旧客户端。统一客户端解包并兼容旧格式。保留认证前 no-store、逐稿可见性、批注/建议的处理权限、历史版本只读、作者请求账本隔离、冲突状态码及 201 创建/200 重放语义；内部异常改用安全提示和脱敏日志。
+- **验证**：批注 HTTP 与客户端、创作/成片/发布客户端及创建协作专项 7 个文件/12 项通过；`npm run test:integrity:history` 6 个文件/11 项、`npm run test:api-contract` 1 个文件/1 项通过。`npm run check`、`npm run test:entrypoints`（343 个 test、30 个 smoke、Vitest include 304 个文件、362 个唯一脚本引用路径、104 项人工/独立环境）、`npm run test:changelog-governance`、`npm run version:check`、`git diff --check` 和 `npm run build` 均通过。目标 ESLint 0 errors、0 warnings；生产构建转换 2,964 个模块，ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）保留超过 500 KB 的既有分块提示。
+- **数据库变化**：无；路由合同测试使用隔离临时 SQLite，没有生产业务数据写入。
+- **交付边界**：Android 元数据为 10.1.203 / 100303，未构建 APK；仅本地修改，未提交、推送或部署。本批 API/客户端改造没有执行真实业务页面浏览器验收。P1-2 其他活动路由及改造清单剩余项继续推进。
+
+## 2026-11-28 审计 P1-2：成片制作读写响应合同统一（v10.1.202，本地，部分完成）
+
+- **范围与兼容**：成片制作创建状态核实、创建、更新、删除、剧本版本缺失反馈和发布归档同步统一返回成功或错误信封；保留旧客户端读取的顶层字段、message、HTTP 状态、404/410 创建恢复分支和自定义冲突码。客户端解包标准格式并兼容旧裸响应。原认证、权限、逐题范围、创建者幂等键、状态流转、并发基线、剧本来源限制、版本事务和归档重试语义保持不变；内部异常使用固定安全提示及脱敏日志。
+- **验证**：成片制作客户端、创建幂等、协作及剧本来源专项 3 个文件/5 项、`npm run test:api-contract` 1 个文件/1 项通过；`npm run check`、`npm run test:entrypoints`（343 个 test、30 个 smoke、Vitest include 304 个文件、362 个唯一脚本引用路径、104 项人工/独立环境）、`npm run test:changelog-governance`、`npm run version:check`、`git diff --check` 和 `npm run build` 通过。目标 ESLint 0 errors、3 条 warnings；生产构建转换 2,964 个模块，ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）保留超过 500 KB 的既有分块提示。
+- **数据库变化**：无；路由合同测试使用隔离临时 SQLite，没有生产业务数据写入。
+- **交付边界**：Android 元数据为 10.1.202 / 100302，未构建 APK；仅本地修改，未提交、推送或部署。本批为 API/客户端合同改造，没有执行真实业务浏览器验收。P1-2 其他路由和改造清单剩余项继续推进。
+
+## 2026-11-28 审计 P1-2：创作读写响应合同统一（v10.1.201，本地，部分完成）
+
+- **范围与兼容**：创作创建状态核实、创建、更新、删除和来源快照读取统一返回成功或错误信封；保留旧客户端读取的顶层字段、message、HTTP 状态、404/410 恢复分支和自定义冲突码。客户端解包标准格式并兼容旧裸响应。沿用原认证、权限、选题逐条范围、幂等创建者隔离、协作内容基线、版本历史事务、剧本来源删除保护、精确来源权限和 no-store；异常改用固定安全提示及脱敏日志。
+- **验证**：创作读取/写入客户端、创建幂等、协作编辑、剧本来源专项 4 个文件/5 项通过；来源快照独立 HTTP 脚本、`npm run check`、`npm run test:entrypoints`（343 个 test、30 个 smoke、Vitest include 304 个文件、362 个唯一脚本引用路径、104 项人工/独立环境）、`npm run test:changelog-governance`、`npm run version:check`、`git diff --check` 和 `npm run build` 通过。目标 ESLint 0 errors、3 条 warnings；生产构建转换 2,964 个模块，ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）保留超过 500 KB 的既有分块提示。
+- **数据库变化**：无；接口测试使用隔离临时 SQLite，没有生产业务数据写入。
+- **交付边界**：Android 元数据为 10.1.201 / 100301，未构建 APK；仅本地修改，未提交、推送或部署。本批为 API/客户端合同改造，没有执行真实业务浏览器验收。P1-2 其他路由和改造清单剩余项继续推进。
+
+## 2026-11-28 审计 P1-2：发布读写响应合同统一（v10.1.200，本地，部分完成）
+
+- **范围与兼容**：已挂载的发布工作流创建、更新、删除、抖音关联/批量刷新、归档重试读写均返回标准成功或错误信封；客户端统一解包并继续兼容旧裸响应。保留旧顶层结果字段、message、自定义冲突码及 HTTP 状态；未变更创建幂等键与事务、发布阶段限制、选题权限、抖音权威字段、编辑基线、剧本版本来源和归档部分失败恢复逻辑。内部异常使用固定安全提示和脱敏日志。
+- **验证**：发布客户端/创建幂等/抖音关联/剧本来源专项 4 个文件/5 项、`npm run test:integrity:history` 6 个文件/8 项、`npm run test:api-contract` 1 个文件/1 项通过。`npm run check`、`npm run test:entrypoints`（343 个 test、30 个 smoke、Vitest 304 文件/362 个唯一脚本路径、104 项人工/独立环境）、`npm run test:changelog-governance`、`npm run version:check` 和 `git diff --check` 通过。目标 ESLint 0 errors、5 条 warnings。`npm run build` 成功，转换 2,964 个模块；ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）超过 500 KB 的分块提示仍存在。
+- **数据库变化**：无；接口合同使用隔离临时 SQLite。没有生产业务数据写入。
+- **交付边界**：Android 元数据为 10.1.200 / 100300，未构建 APK；仅本地修改，未提交、推送或部署。本批仅 API/客户端响应合同，没有执行真实业务页面浏览器验收。P1-2 其他活动路由与清单剩余项继续推进。
+
+## 2026-11-28 审计 P1-2：发布读取与创建状态响应统一（v10.1.199，本地，部分完成）
+
+- **范围与兼容**：发布列表、详情、抖音候选、剧本版本和创建状态核实改用标准成功/分页/错误信封；列表分页汇总和旧顶层分页字段、详情/候选旧顶层字段、创建成功的 `publishingId` 继续保留。客户端归一标准与旧服务格式，修复标准详情信封被删除核实和抖音关联状态误判；私有读取统一 `no-store`。保持认证、`creator:data:view`、逐题查看范围、发布列表范围、候选查询限制、幂等请求键创建者隔离和 404/410 恢复行为。
+- **验证**：发布客户端、创建幂等、抖音关联和剧本来源专项 4 个文件/4 项通过；`npm run test:integrity:history` 6 个文件/7 项、`npm run test:api-contract` 1 个文件/1 项通过。`npm run check`、`npm run test:entrypoints`（343 个 test、30 个 smoke、Vitest 304 文件/362 个唯一脚本路径、104 项人工/独立环境）、`npm run test:changelog-governance`、`npm run version:check` 和 `git diff --check` 通过。目标 ESLint 0 errors、5 条 warnings。`npm run build` 成功，转换 2,964 个模块；ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）保留既有超过 500 KB 分块提示。
+- **数据库变化**：无；合同测试使用隔离临时 SQLite。没有生产业务数据写入。
+- **交付边界**：Android 元数据为 10.1.199 / 100299，未构建 APK；仅本地修改，未提交、推送或部署。本批只改 API/客户端读取合同，没有执行真实业务页面浏览器验收。P1-2 其他活动路由和改造清单剩余项继续推进。
+
+## 2026-11-28 审计 P1-2：成片制作读取与创建状态核实（v10.1.198，本地，部分完成）
+
+- **范围与兼容**：`GET /workflow/shooting` 改用统一分页成功信封；成片详情、剧本版本和创建结果核实读取使用标准响应。缺失记录、权限拒绝、无效请求编号及已删除墓碑返回兼容错误信封；创建状态仍保留 404“未创建”和 410“已删除”分支，成功响应同时保留旧顶层 `shootingId`。内部异常写脱敏日志并返回安全提示。`src/api/workflow.ts` 兼容新信封与旧扁平分页/裸详情/旧创建状态，列表和详情客户端请求设置 `cache: 'no-store'`。原创建者请求键隔离、逐题可见范围、列表过滤/排序/分页、详情字段和精确剧本来源保持不变。
+- **验证**：`npm run test:integrity:history` 通过（5 个文件/6 项）；`npm run test:shooting-create-idempotency` 与 `npm run test:workflow-script-source` 各 1 文件/1 项通过；隔离来源快照脚本通过。覆盖新旧分页/详情/版本列表/创建状态客户端格式、列表范围和分页、详情/版本历史权限与缺失、创建者隔离、无效 UUID、删除墓碑及 no-store。`npm run check`、`npm run test:entrypoints`（343 test、30 smoke、303 个 Vitest 文件、361 个唯一脚本引用路径、104 项人工/独立环境）、`npm run test:changelog-governance`、`npm run version:check`、定向 ESLint 与 `git diff --check` 通过。定向 ESLint 0 errors；`api/routes/workflow/shooting.ts` 保留 3 条本轮前已有 `any` 警告。`npm run build` 成功，转换 2,964 个模块；ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍有既有的 500 KB 分块提示。
+- **数据库变化**：无；HTTP 合同使用隔离临时 SQLite。
+- **交付边界**：仅本地修改；未提交、推送或部署，未访问生产数据。本批为 API/客户端读取合同改造，没有单独运行浏览器业务页验收。Android 元数据为 10.1.198 / 100298，未构建 APK。P1-2 其他活动路由和清单剩余项继续推进。
+
+## 2026-11-28 清单 B8 / P2-1：编辑器导出浏览器验收（关联 v10.1.179，本地）
+
+- **验收范围**：使用真实 `Toolbar` 与 Tiptap 编辑器组件的临时隔离页面，视口 1280×800；Playwright MCP 验证下载交互，Chrome DevTools MCP 复核页面和下拉菜单。Markdown、HTML、JSON 均触发浏览器下载事件；文件名、MIME 类型、正文结构、成功提示及菜单关闭状态符合预期。模拟浏览器拒绝创建下载后显示明确失败提示。Chrome DevTools 控制台无错误；页面非空、无 Vite 错误覆盖，未发起业务 API 请求。
+- **清理与证据**：仅从组件生成合成文本，不含账号或业务数据；临时 Vite 服务、测试页和测试下载文件已关闭/清理。截图保存在 `/private/tmp/xmt-editor-export-qa.png`。
+- **边界**：验收使用隔离组件测试页，没有登录完整业务页面；浏览器下载确认的是事件、名称和浏览器创建的 Blob 内容，不代表操作系统下载管理器已实际落盘。未触及生产数据。
+
+## 2026-11-28 审计 P1-2：工作流列表、详情与设计器日志响应闭环（v10.1.197，本地，部分完成）
+
+- **范围与兼容**：创作列表（搜索、分页及无分页）和详情读取显式返回标准成功信封；搜索参数、逐题可见性、`can_edit`、no-store、排序和分页规则保持不变，参数/权限/缺失错误返回稳定兼容码，内部故障使用安全提示。列表和详情客户端解包新信封并保留旧数组、扁平分页、裸详情兼容。审批流设计器的 shadow 日志读取也解包并校验数组，修复把 `{ success, data }` 对象当作日志数组的问题；路由保留认证、`system:template` 权限、三个过滤项、100 条限制及 no-store。
+- **验证**：隔离 HTTP/客户端合同 4 个文件、4 项测试通过，覆盖创作历史、创作列表和详情新旧格式、工作流日志认证/权限、过滤、100 条上限、安全 500 与 no-store；关联 API 合同 2 个文件/3 项通过。`npm run test:entrypoints` 通过（343 test、30 smoke；Vitest include 302 个文件；360 个唯一脚本引用路径；104 项人工/独立环境），`npm run test:changelog-governance`、`npm run check`、`npm run version:check`、`git diff --check` 和生产构建通过；构建转换 2,964 个模块，ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）仍有既有 500 KB 分块提示。目标 ESLint 0 errors；创作路由保留 3 条本批前已有 warning。
+- **数据库变化**：无；HTTP 测试使用隔离临时 SQLite。
+- **交付边界与风险**：仅本地修改；未提交、推送或部署，未访问生产业务数据。工作流设计器浏览器脚本未运行；组件读取由客户端合同和隔离 HTTP 合同覆盖。生产构建已通过，分块体积提示与既有结果一致。
+- **后续**：P1-2 仍有其他活动路由待审计；P1-4、P2-1、B8 等改造清单项目继续推进。
+
+## 2026-11-28 审计 P1-2：创作版本历史统一响应（v10.1.196，本地，部分完成）
+
+- **范围与兼容**：已挂载的创作版本历史接口为成功结果统一分页信封，对拒绝、参数错误、版本缺失和内部错误统一返回兼容错误信封；状态码、提示、认证前 no-store、逐题访问范围、版本筛选、分页及正文裁剪规则保持不变。`getProductionHistory` 将新分页字段转换回页面原有 `{ data, total, page, limit }`，同时兼容旧服务扁平响应。涉及 `api/routes/workflow/production.ts`、`src/api/workflow.ts`、历史/客户端合同测试、Vitest 清单与历史测试入口。`api/routes` 裸 `res.json` 返回从 63 处降至 60 处。
+- **验证**：`npm run test:integrity:history`（2 个文件/2 项）、`npm run test:workflow-script-source`（1 个文件/1 项）、隔离 `workflow-script-source-snapshot` 脚本、`npm run test:api-contract`（1 项）、`npm run test:entrypoints`（Vitest include 300 个文件，358 个唯一脚本路径）、`npm run test:changelog-governance`、`npm run check`、目标 ESLint（0 errors；同文件其他位置有 3 条 warning）、`npm run version:check`、`git diff --check` 和生产构建（2,964 个模块）通过。构建仍提示 ContentEditor（821.98 KB）及 SilkBackgroundAdapter（843.46 KB）超过 500 KB。
+- **数据库变化**：无。路由合同使用临时 SQLite；来源快照专项也使用隔离数据。
+- **交付边界与风险**：仅本地变更；未提交、推送或部署，未对生产数据发起请求。没有改动页面渲染，本批未做浏览器验收；自动合同覆盖路由和客户端解包。P1-2 仍有其他活动端点待迁移。
+- **下一阶段**：继续按挂载状态、调用方、权限和错误依赖收敛其他 P1-2 路由；继续推进 P1-4、P2-1、B8 和其余清单项。
+
+## 2026-11-28 审计 P1-2：创作资料插入统一响应（v10.1.195，本地，部分完成）
+
+- **范围与兼容**：已挂载的资料库正文插入接口改用标准成功信封，客户端同时兼容新嵌套信封、旧扁平信封和无信封负载，对页面仍返回原有 `data`、`empty_resource_ids` 和 `message` 结构。资料可见/编辑范围、无正文提示、内容过滤和业务流程不变。`api/routes` 裸 `res.json` 返回从 64 处减至 63 处。
+- **验证**：`npm run test:production-materials` 通过 3 个文件、3 项测试（含临时 SQLite 权限、草稿和来源资料流程）；`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run test:entrypoints`、`npm run test:changelog-governance`、`npm run version:check`、`git diff --check` 和生产构建（2,964 个模块）通过。构建仍提示 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）超过 500 KB。
+- **数据库变化**：无。专项测试只使用临时 SQLite。
+- **交付边界与风险**：仅本地文件；未提交、推送或部署，未访问生产业务数据。未执行浏览器 UI 验收（本批仅调整 API 响应兼容）。P1-2 其他活动路由仍待迁移。
+- **下一阶段**：按调用方与权限范围继续统一其他活动路由，并推进 P1-4、P2-1、B8 等改造项。
+
+## 2026-11-28 审计 P1-2：工作流评论统一响应（v10.1.194，本地，部分完成）
+
+- **范围与兼容**：工作流评论列表、创建和删除改用统一成功/错误响应；校验、权限、资源缺失和异常路径保留既有 HTTP 状态与提示语。`src/api/workflow.ts` 解包新响应并继续向调用方返回原有评论列表及创建/删除结果。`api/routes` 裸 `res.json` 返回从 67 处减少至 64 处；不涉及数据库和权限规则变化。
+- **验证**：工作流评论隔离 HTTP 合同 2 项、`npm run test:api-contract` 1 项、`npm run test:entrypoints`、`npm run test:changelog-governance`、`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和生产构建（2,964 个模块）通过。构建保留既有 ContentEditor（821.98 KB）和 SilkBackgroundAdapter（843.46 KB）超过 500 KB 的提示。
+- **数据库变化**：无。
+- **交付边界与风险**：只改本地文件；未提交、推送或部署，未执行真实业务数据写入。响应线路有自动化合同覆盖，未执行生产浏览器验收。P1-2 仍有其他活动路由待迁移。
+- **下一阶段**：继续按实际挂载和客户端依赖迁移其余活动响应；并行推进清单中的 P1-4、P2-1、B8 等未完成项。
+
+## 2026-11-28 清单 P2-1：创作详情工作区拆分（v10.1.193，本地阶段推进）
+
+- **范围与兼容**：恢复提示、状态提示、正文编辑和历史版本预览整合到 `ProductionDetailWorkspace.tsx`；删除确认、资料离开保护和编辑器离开失败弹窗移至 `ProductionDetailDialogs.tsx`。`ProductionDetail.tsx` 从 1,966 行降至 1,892 行。页面继续控制权限、恢复状态、自动保存和写入回调；保留当前版本/历史版本判断、只读提示和两个编辑器命令回调。无 API、数据库或权限变化。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 与生产构建（2,964 个模块）通过。`npm run test:production-review-browser` 尝试启动但 Chromium 被 macOS `bootstrap_check_in` 权限错误 1100 阻止，未进入断言。改用隔离 Chrome DevTools 打开本地创作详情 URL 后被登录保护重定向；`/api/system-settings/public` 返回 500，故真实浏览器业务验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.193 / 100293，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 审计 P2-1：创作详情标题栏与操作摘要拆分（v10.1.192，本地阶段推进）
+
+- **范围与兼容**：创作详情标题/状态栏、主要操作和版本摘要移入 `ProductionDetailHeaderCard.tsx`；服务端写入结果核实、只读原因、专注写作与历史版本提示移入 `ProductionDetailStatusNotices.tsx`。`ProductionDetail.tsx` 从 2,116 行降至 1,966 行。页面继续计算并控制编辑权限、状态流转条件、审核/删除/续写操作和版本恢复；组件只渲染显式传入的状态、禁用条件和回调。保留原按钮、提示、`data-testid` 和跳转行为；无 API、数据库或权限规则变化。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和生产构建（2,962 个模块）通过。构建仍有既有 ContentEditor（821.98 KB）和 Silk（843.46 KB）大分块提示。未运行自动化测试或浏览器业务验收；本机 API 未运行。
+- **交付边界**：Android 元数据同步为 10.1.192 / 100292，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 审计 P2-1：创作详情版本侧栏职责拆分（v10.1.191，本地阶段推进）
+
+- **范围与兼容**：创作详情版本历史侧栏（历史列表、更多历史入口、来源信息、版本操作和关联选题）移入 `ProductionVersionSidebar.tsx`；`ProductionDetail.tsx` 从 2,192 行降至 2,116 行。版本条目、权限结论、选择/分页/写入回调及互斥、服务端核实和恢复仍由页面控制；保留列表按钮禁用条件、选中状态、操作反馈和只读逻辑。无 API、权限规则或数据库变化。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和生产构建（2,960 个模块）通过。构建仍有既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）大分块提示。未运行自动化测试或浏览器业务验收；本机 API 未运行。
+- **交付边界**：Android 元数据同步为 10.1.191 / 100291，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 P2-1：选题背景与受众字段展示拆分（v10.1.190，本地阶段推进）
+
+- **范围与兼容**：项目背景与目标受众的展示/编辑控件移入 `TopicDescriptionFields.tsx`；`TopicDetail.tsx` 从 2,190 行降至 2,148 行（相较本轮开始的 2,336 行累计减少 188 行）。字段草稿、权限门槛、保存和结果核实仍由页面控制；保留原字段标签、禁用条件和输入行为。无 API、权限规则或数据库变化。
+- **验证**：`npm run check`、`npm run version:check`、`git diff --check` 和生产构建（2,959 个模块）通过。目标 ESLint 0 errors / 6 warnings，6 条均为 `TopicDetail.tsx` 在本轮开始前已有警告，新组件无警告。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）分块提示。未运行自动化测试或浏览器业务验收；本机 API 未运行。
+- **交付边界**：Android 元数据同步为 10.1.190 / 100290，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 P2-1：选题详情展示职责拆分（v10.1.189，本地阶段推进）
+
+- **范围与兼容**：提交人、负责人、截止日期、平台信息卡片和大纲版本历史卡片移入 `TopicMetadataCards.tsx` 与 `TopicOutlineVersionHistory.tsx`；`TopicDetail.tsx` 从 2,336 行降至 2,190 行。页面继续控制选题权限、目录读取、字段变更、版本读取/保存、来源版本定位和恢复流程；保留原标签、禁用条件、加载反馈及版本定位行为。无 API、权限规则或数据库变化。
+- **验证**：`npm run check`、`npm run version:check`、`git diff --check` 和生产构建（2,958 个模块）通过。目标 ESLint 0 errors / 6 warnings；6 条均与本次抽取前同样存在于 `TopicDetail.tsx`，新组件无警告。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）大分块提示；自动化测试及浏览器业务验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.189 / 100289，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 P2-1 / P1-003：审批流模板摘要卡拆分（v10.1.188，本地阶段推进）
+
+- **范围与兼容**：模板名称、说明、默认标记、节点/使用数量及操作按钮展示移至 `WorkflowTemplateSummaryCard.tsx`。模板权限、编辑读取、删除前并发保护、Strict 流程校验和保存协调仍由设计器控制；保留原 UI 标签、无障碍名称与操作行为。无审批规则、API 或数据库变化。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和生产构建（2,956 个模块）通过。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）大分块提示；自动化测试及浏览器业务验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.188 / 100288，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 B8：报告中心 CSV 下载反馈（v10.1.187，本地阶段推进）
+
+- **范围与兼容**：CSV 导出提示已整理的记录数和浏览器已收到下载请求，不再声称文件已完成保存；临时下载元素始终清理，Blob URL 延迟释放。导出范围、权限和 API 保持不变。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和生产构建（2,955 个模块）通过。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）大分块提示；真实浏览器下载验收与自动化测试未执行。
+- **交付边界**：Android 元数据同步为 10.1.187 / 100287，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 B8：报告中心 JSON 下载反馈（v10.1.186，本地阶段推进）
+
+- **范围与兼容**：报告中心选题/分析 JSON 导出提示浏览器已收到下载请求，不再宣称文件已生成或保存；临时下载元素始终清理，Blob URL 延迟释放。既有权限、数据范围和 API 保持不变。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和生产构建（2,955 个模块）通过。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）大分块提示；真实浏览器下载验收与自动化测试未执行。
+- **交付边界**：Android 元数据同步为 10.1.186 / 100286，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 B8：复盘导出结果反馈（v10.1.185，本地阶段推进）
+
+- **范围与兼容**：Markdown 下载提示描述为浏览器已收到下载请求，不宣称文件已保存；HTML 打印页提示描述为已请求打开。浏览器阻止弹出窗口时明确给出允许后重试指引；下载 Blob URL 延后释放。导出仍为只读操作，无 API 载荷、权限或数据库变化。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和生产构建（2,955 个模块）通过。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）大分块提示；真实浏览器下载/弹窗拦截验收与自动化测试未执行。
+- **交付边界**：Android 元数据同步为 10.1.185 / 100285，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 P2-1：复盘详情展示面板拆分（v10.1.184，本地阶段推进）
+
+- **范围与兼容**：复盘详情摘要、状态/范围/周期、负责人和统计卡片，以及权限状态展示移入 `RetroDetailOverviewPanels.tsx`。页面保留数据读取、权限判断、恢复流程和业务操作协调；继续复用原状态徽标、日期格式化和 Studio 面板。无 API、权限或数据库变化。
+- **验证**：`npm run check`、目标 ESLint（0 errors / 0 warnings）、`npm run version:check`、`git diff --check` 和生产构建（2,955 个模块）通过。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）大分块提示；自动化测试与真实浏览器业务验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.184 / 100284，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 B8：创作资料区高度本机持久化反馈（v10.1.183，本地阶段推进）
+
+- **范围与兼容**：资料区高度读取异常时提示正在使用默认高度；拖动、键盘调整或恢复默认后遇到写入异常时提示本页已调整但未能持久化。所有操作保留当前页面尺寸，不抛出未处理异常；存储键及账号隔离保持不变。无 API、权限或数据库变化。
+- **验证**：`npm run check`、`npx eslint src/components/production/ProductionResourcesPanel.tsx`、`npm run version:check`、`git diff --check` 与生产构建通过（2,954 个模块）；目标 ESLint 0 errors / 0 warnings。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）分块提示。自动化测试及浏览器存储故障验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.183 / 100283，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 B8：个人偏好本机存储失败反馈（v10.1.182，本地阶段推进）
+
+- **范围与兼容**：主题、字号、侧栏收展和导航分组设置即使本机存储失败，仍应用于当前页面且不抛出未处理异常；桌面和移动端提示无法持久保存。桌面个人偏好同时保存字号/主题时按实际失败项给出警告，不发送成功通知。存储键与本机偏好范围保持不变；无 API、权限或数据库变化。
+- **验证**：`npm run check`、目标 ESLint、`npm run version:check`、`git diff --check` 与生产构建通过（2,954 个模块）；目标 ESLint 0 errors / 0 warnings。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）分块提示。自动化测试及浏览器存储拒绝验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.182 / 100282，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 B8：编辑器写作目标本机持久化失败反馈（v10.1.181，本地阶段推进）
+
+- **范围与兼容**：目标字数输入的本机保存/清除继续即时执行；`localStorage.setItem` 或 `removeItem` 失败时明确提示当前页输入状态与刷新后可能的存储结果，并保留对应值供显式重试。读写仍按既有账号/文档键隔离；无 API、服务端或数据库变化。
+- **验证**：`npm run check`、定向 ESLint、`npm run version:check`、`git diff --check` 与生产构建通过（2,954 个模块）；目标 lint 0 errors / 0 warnings。构建保留既有 ContentEditor（821.98 KB）与 Silk（843.46 KB）分块提示。自动化测试及本机存储故障浏览器验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.181 / 100281，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 B8：React Bits 外观本机保存结果反馈（v10.1.180，本地阶段推进）
+
+- **范围与兼容**：React Bits 外观中心保存前设置短时重复点击锁；存储写入成功后提示配置已保存在本机并已应用。`localStorage.setItem` 失败时捕获异常，提示预览草稿已保留、尚未应用且可重试。草稿编辑后清除旧结果提示；未改变 store 保存顺序、API、服务端接口或数据库。
+- **验证**：`npm run check`、定向 ESLint、`npm run version:check`、`git diff --check` 和生产构建通过（2,954 个模块）；目标 lint 0 errors / 0 warnings。构建保留既有 ContentEditor（821.18 KB）与 Silk（843.46 KB）分块提示。自动化测试和浏览器存储拒绝/恢复验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.180 / 100280，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 P2-1 / B8：选题审核展示拆分与编辑器导出反馈（v10.1.179，本地阶段推进）
+
+- **范围与兼容**：审核表单与再次提交确认弹窗展示迁入 `src/pages/topicDetail/TopicAuditDialogs.tsx`；`TopicDetail.tsx` 继续持有权限、提交、状态核实与安全重试协调。保留原提示、表单字段、禁用条件、ARIA 状态、主题样式和模态框生命周期。编辑器工具栏 Markdown/HTML/JSON 导出新增成功请求提示与失败反馈、短时单飞保护，并在下载触发后延迟释放 Blob URL；成功提示明确浏览器下载请求不等于已保存。无 API、权限、数据库或业务数据变化。
+- **验证**：`npm run check`、`npm run version:check`、`git diff --check` 与生产构建通过（2,954 个模块）。定向 ESLint 0 errors、6 warnings，均位于 `TopicDetail.tsx` 既有代码；构建保留既有 ContentEditor（821.18 KB）和 Silk（843.46 KB）分块提示。自动化测试和真实浏览器下载验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.179 / 100279，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-28 清单 P2-1：成片恢复存储职责拆分（v10.1.178，本地阶段推进）
+
+- **范围与兼容**：成片状态和剧本版本保存恢复记录的类型、账号键、字段校验、完整性指纹、旧无指纹格式兼容、读回保存及按请求编号安全清理移入 `src/pages/shootingDetailRecoveryStorage.ts`。`ShootingDetail.tsx` 从 1,490 行缩至 1,307 行；API 请求、状态核实顺序、拒绝分类和 UI 恢复协调保持原位。无 API、权限、数据库或业务数据变化。
+- **验证**：`npm run check`、定向 ESLint、`npm run version:check` 与 `git diff --check` 通过；定向 ESLint 无告警。`npm run build` 成功，转换 2,953 个模块；保留既有 ContentEditor（821.18 KB）与 Silk（843.46 KB）大分块提示。自动化测试和真实登录浏览器业务验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.178 / 100278，未构建 APK；仅本地修改，未提交、推送或部署。继续拆分其他超长页面，并推进改造清单其余未完成项。
+
+## 2026-11-27 清单 P2-1：TopicDetail 阶段恢复存储职责拆分（v10.1.177，本地阶段推进）
+
+- **范围与兼容**：将阶段恢复记录类型、账号/选题键、状态值校验、Storage 读取、持久化读回及安全清理移入 `src/pages/topicStatusRecoveryStorage.ts`。`TopicDetail.tsx` 从 2,525 行缩至 2,450 行；旧存储键、记录格式、30 天有效期及服务端只读核实流程保持不变。无 API、权限、状态迁移、数据库或业务数据变化。
+- **验证**：`npm run check`、`npm run version:check`、定向 ESLint 与 `git diff --check` 通过；定向 ESLint 报告 0 errors、6 warnings。`npm run build` 成功，转换 2,952 个模块；仍提示既有 ContentEditor（821.18 KB）与 Silk（843.46 KB）大分块。自动化测试和真实登录浏览器业务验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.177 / 100277，未构建 APK；仅本地修改，未提交、推送或部署。P2-1 的模板恢复协调 hook 与其他超长页面、清单其他未完成项继续推进。
+
+## 2026-11-27 清单 P2-1：模板恢复提示与浏览器读取适配（v10.1.176，本地阶段推进）
+
+- **范围与兼容**：纯恢复状态文案和浏览器 Storage 只读读取封装到 `topicTemplateManagementPresentation.ts` 与 `topicTemplateBrowserRecoveryAdapter.ts`；`useTemplateManagement.ts` 从 712 行缩至 679 行。Storage 获取器/读取异常继续映射为 blocked/unavailable；同步读回时序、权限、恢复存储、写入 API 与结果核实闭环不变，3 个 hook effect 保持原位。
+- **验证**：类型检查、目标 ESLint、生产构建（2,951 个模块）、版本检查与 `git diff --check` 通过；构建保留既有 ContentEditor/Silk 大分块提示。自动化测试和真实登录浏览器业务验收未执行。
+- **交付边界**：无 API、数据库或真实业务数据变化。Android 元数据为 10.1.176 / 100276，未构建 APK；本地未提交、推送或部署。模板 hook 仍为 679 行，后续继续拆分并推进其他清单项。
+
+## 2026-11-27 清单 P2-1：模板管理页面协调职责拆分（v10.1.175，本地阶段推进）
+
+- **范围与兼容**：账号范围、模板读取/刷新、表单状态、创建/更新/删除、恢复记录及结果核实迁入 `src/pages/useTemplateManagement.ts`；`TemplateManagement.tsx` 从 746 行缩至 101 行、页面级 effect 从 3 个降至 0 个。API、存储键、权限、请求编号、恢复顺序、只读核实、失败反馈和防重复提交规则保持原样。协调 hook 当前 712 行，作为后续进一步拆分的明确对象；本次不宣称其职责已最终收敛。
+- **验证**：类型检查、目标 ESLint、生产构建（2,949 个模块）、版本检查和 `git diff --check` 通过；构建保留既有 ContentEditor/Silk 大分块提示。自动化测试和真实登录浏览器业务验收未执行。
+- **交付边界**：无 API、数据库或真实业务数据变化。Android 元数据为 10.1.175 / 100275，未构建 APK；本地未提交、推送或部署。下一步继续拆解模板恢复协调和清单其他未完成项。
+
+## 2026-11-27 清单 P2-1：桌面工作台展示职责拆分（v10.1.174，本地阶段推进）
+
+- **范围与兼容**：今日任务、选题关注、最近变化/运营数据各自移入展示组件，主题样式整理到工作台共享令牌文件；延迟加载提示移入 hook。`Home.tsx` 从 686 行降至 491 行、页面级 effect 从 4 个降至 3 个。原请求、身份隔离、权限、失败提示、只读刷新、任务排序和跨模块概览逻辑保持原有位置及语义；无 API、数据库或真实业务数据变化。
+- **验证**：`npm run check`、本轮涉及文件的 ESLint、`npm run build`（2,948 个模块）、`npm run version:check` 与 `git diff --check` 通过。构建仍提示既有 ContentEditor（821.18 KB）和 Silk（843.46 KB）大分块；自动化测试、真实登录浏览器业务验收未执行。
+- **交付边界**：Android 元数据同步为 10.1.174 / 100274，未构建 APK；本地未提交、推送或部署。下一步继续处理 P2-1 其他超长桌面页面和清单未完成项。
+
+## 2026-11-27 清单 P2-1：成就页面展示职责拆分（v10.1.173，本地阶段推进）
+
+- **范围与兼容**：将成就统计卡片、筛选后的成就列表、积分排行榜/分类统计及最近动态移至 `src/pages/achievements/AchievementReadViews.tsx`。`Achievements.tsx` 从 780 行缩至 450 行，effect 保持 1 个。保留筛选、权限、无配置空态、数据读取与管理员初始化流程；写入结果不明时继续账号核验及只读恢复，未改 API、数据库或真实业务数据。
+- **验证**：前端结构合同、成就检查、预设成就原子初始化专项各 1 项通过；`npm run test:ci` 通过 298 个文件/646 项，类型检查通过。`npm run test:entrypoints` 核对 343 个 test、30 个 smoke、298 个 Vitest 文件、357 个引用路径，并保留 104 项人工/独立环境验收。版本检查、版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors/185 warnings）、生产构建（2,941 个模块）和差异检查通过。
+- **浏览器验收**：仓库 Chromium 自动脚本启动受 macOS Mach port 权限错误 1100 阻断；随后用 Chrome DevTools MCP 检查本机隔离模拟页面在 1440×824 桌面与 500px 窄屏的展示，并用 Playwright MCP 操作排行榜和动态视图。三个视图均可切换，空态与 aria-pressed 选中状态正确；控制台无错误/警告，窄屏无横向溢出。自动脚本完整浏览器流程未执行，未做真实登录验收。
+- **风险与后续**：没有数据库迁移或业务数据变化；Android 元数据 10.1.173 / 100273，未构建 APK；本地未提交、推送或部署。继续处理其他改造清单项目。
+
+## 2026-11-27 清单 P2-1：新建选题页面展示职责拆分（v10.1.172，本地阶段推进）
+
+- **范围与兼容**：将选题提报页右侧预览信息与填写进度移入 `src/components/topics/AddTopicProgressSidebar.tsx`。`AddTopic.tsx` 从 561 行缩至 470 行，effect 保持 2 个。保留 rich 编辑器、账号隔离本机多草稿、负责人读取与错误重试、创建权限、相似选题检查和显式提报/结果恢复；没有改 API、数据库或真实业务数据。
+- **文档一致性**：更正编辑器架构说明中 AddTopic 仍使用 legacy 模式的过时结论；当前代码使用 `ContentEditor mode="rich"`，保留 `outline` 字段与原本机草稿流程。
+- **修改文件**：新建选题页面、预览/进度展示组件、前端页面边界合同、编辑器治理文档、版本及更新说明、改造清单和文档索引。
+- **验证**：类型检查、目标 ESLint、前端结构合同、选题创建恢复 8 项、本机草稿 7 项、完整 CI（298 个文件/646 项）、全仓 lint（0 errors/185 warnings）、生产构建（2,940 个模块）、版本检查/治理、更新日志治理和 `git diff --check` 通过。
+- **风险与后续**：未执行真实业务浏览器验收；没有数据迁移或业务数据变化。Android 元数据 10.1.172 / 100272，未构建 APK；本地未提交、推送或部署。下一步继续处理其他仍超过 500 行的桌面页面。
+
+## 2026-11-27 清单 P2-1：日报页面恢复规则拆分（v10.1.171，本地阶段推进）
+
+- **范围与兼容**：将日报字段归一化、恢复会话键与数据格式校验、报告快照生成、稳定比较和已知写前拒绝判定移入 `src/components/daily-report/dailyReportDraftRecovery.ts`。`DailyReportPage.tsx` 从 577 行缩至 440 行，effect 保持 2 个。保留北京自然日、当前用户归属、权限、草稿保存与正式提交两阶段顺序，以及未知结果只读核实/显式安全重试；未改 API、数据库、恢复存储键或真实业务数据。
+- **修改文件**：日报页面、日报恢复规则模块、前端页面边界合同、日报前端设计、版本与更新说明、改造清单和文档索引。
+- **验证**：`npm run check`、目标 ESLint、前端结构合同、全量 CI（298 个文件/646 项）、全仓 lint（0 errors/185 warnings）、生产构建（2,939 个模块）、版本检查/治理、更新日志治理、测试入口核查和 `git diff --check` 通过。
+- **风险与后续**：构建仍提示既有 ContentEditor（821.18 KB）、Silk（843.46 KB）大分块；未执行真实登录浏览器业务验收。无数据库迁移或真实业务数据变化。Android 元数据 10.1.171 / 100271，未构建 APK；本地未提交、推送或部署。下一步继续拆分仍超过 P2-1 目标的桌面业务页面。
+
+## 2026-11-27 审计 P2-1：设置中心职责拆分一期完成（v10.1.170，本地阶段推进）
+
+- **范围与兼容**：将通知偏好保存/恢复、个人资料恢复与冲突核验、密码变更与结果保护、系统设置保存/恢复、备份列表与删除核实迁入 5 个专用 hook；标签内容组合移至 `SettingsContentPanel.tsx`。`NotificationSettings.tsx` 从 1,855 行缩至 372 行，effect 从 12 个降至 3 个。原权限、会话账号隔离、恢复凭据读回、服务端只读核实、显式确认和避免重复写入规则保持不变；无 API、数据库或业务数据变化。
+- **修改范围**：设置页、内容组件、5 个职责 hook、通知偏好 hook 回归和前端页面边界合同；同步 v10.1.170 版本、近期更新摘要及本地升级说明。
+- **验证**：设置恢复专项 7 个文件/32 项、完整 CI 298 个文件/646 项、`npm run check` 通过。全仓 `npm run lint` 0 errors/185 warnings；`npm run build` 通过（2,938 个模块），设置页分块 57.71 KB。ContentEditor（821.18 KB）和 Silk（843.46 KB）仍触发既有 500 KB 分块提示。
+- **浏览器与交付边界**：本地 API `/api/health` 无响应，真实登录后业务浏览器验收未做；Android 元数据 10.1.170 / 100270，未构建 APK。无数据库变化；仅本地修改，未提交、推送或部署。NotificationSettings 本页达到 ≤500 行和 ≤3 个 effect 的目标；P2-1 的其他超长页面和清单其他未完成项继续。
+
+## 2026-11-27 审计 P2-1：设置中心管理面板拆分（v10.1.169，本地阶段推进）
+
+- **范围与兼容**：通知偏好、个人资料、系统、品牌和登录页设置展示移至独立按需加载面板，保存、权限、恢复标记、服务端只读核实、Logo 处理及冲突后的显式确认仍由 `NotificationSettings.tsx` 协调。页面从 2,195 行缩至 1,855 行；未改 API、数据库或真实业务数据。
+- **验证**：设置面板恢复状态合同新增 6 项；面板与备份恢复专项 3 个文件/14 项；完整 CI 298 个文件/645 项、类型检查、版本检查、版本治理 8 项、更新日志治理 1 项、Android runtime 合同 1 项、入口核查（343 test/30 smoke/298 Vitest 文件/357 路径/104 项人工或独立环境）、全仓 lint（0 errors/186 warnings）、生产构建（2,932 个模块）和差异检查通过。设置页构建分块为 54.41 KB；ContentEditor（821.18 KB）和 Silk（843.46 KB）仍有既有超过 500 KB 的分块提示；真实页面业务浏览器验收未做。
+- **交付边界**：Android 元数据同步为 10.1.169 / 100269，未构建 APK；本地未提交、推送或部署。设置页仍超过 P2-1 目标 500 行，P2-1 与清单其余项目继续。
+
+## 2026-11-27 审计 P2-1：设置密码与外观面板拆分（v10.1.168，本地阶段推进）
+
+- **范围与兼容**：账号安全和外观设置展示拆至 `src/pages/notificationSettings/PasswordSettingsPanel.tsx` 与 `AppearanceSettingsPanel.tsx`；`NotificationSettings.tsx` 从 2,280 行缩至 2,195 行。状态、权限、密码恢复、主题切换、字号保存均仍由设置页协调；外观与动效模块按需加载；未改接口、数据库或凭据保存方式。
+- **验证**：新增设置面板渲染合同 2 项；面板及备份恢复专项 2 个文件/6 项、`npm run test:ci` 298 个文件/639 项、`npm run check`、版本检查、版本治理 8 项、更新日志治理 1 项及入口核查（343 test/30 smoke/298 个 Vitest 文件/357 路径/保留 104 项人工或独立环境）通过。全仓 lint 0 errors/186 warnings，定向 ESLint 无错误并保留 1 条既有 Hook 依赖警告；生产构建通过（2,928 个模块），`git diff --check` 通过。设置页代码块为 67.34 KB（上版 72.99 KB）；ContentEditor（821.18 KB）和 Silk（843.46 KB）仍有既有超过 500 KB 的分块提示；未做真实页面业务验收。
+- **交付边界**：Android 元数据为 10.1.168 / 100268，未构建 APK；本地未提交、推送或部署。通知设置页及其他超长页面仍远超审计目标 500 行，P2-1 继续开放。
+
+## 2026-11-27 审计 P2-1：通知设置备份面板拆分（v10.1.167，本地阶段推进）
+
+- **范围与兼容**：数据与备份列表、状态提示、操作按钮移至 `src/pages/notificationSettings/DatabaseBackupPanel.tsx`；删除恢复标记的账号范围、键生成、读写和读回校验移至 `src/pages/notificationSettings/backupDeleteRecovery.ts`。`NotificationSettings.tsx` 从 2,407 行缩至 2,279 行。权限门槛、请求处理、状态禁用条件、确认弹窗生命周期和异常核实流程保持不变；没有改 API、数据库或备份数据。
+- **验证**：新增备份删除恢复存储合同 4 项；专项设置恢复测试 2 个文件/8 项通过。`npm run test:ci` 297 个文件/637 项、`npm run check`、版本检查、版本治理 8 项、更新日志治理 1 项及入口核查（343 test/30 smoke/297 个 Vitest 文件/357 路径/保留 104 项人工或独立环境）通过。全仓 lint 0 errors/186 warnings，定向 ESLint 无错误且保留 1 条既有 Hook 依赖警告；生产构建通过（2,926 个模块），`git diff --check` 通过。ContentEditor（821.18 KB）和 Silk（843.46 KB）仍有既有超过 500 KB 的分块提示；没有进行本轮真实浏览器业务验收。
+- **交付边界**：Android 元数据为 10.1.167 / 100267，未构建 APK；本地未提交、推送或部署。P2-1 其余页面和改造清单未完成项继续推进。
+
+## 2026-11-27 审计 P2-1：复盘恢复存储拆分（v10.1.166，本地阶段推进）
+
+- **范围与兼容**：复盘快照、结论和行动项创建/更新的恢复类型、请求 ID 校验、内容指纹、解析、存储键与读回判断移至 `src/pages/retrospectiveDetailRecoveryStorage.ts`（266 行）；`RetrospectiveDetailPage.tsx` 从 2,181 行缩至 1,980 行。保留旧恢复标记兼容、账号/复盘/行动项范围、确认方式与安全重试顺序；未改 API、数据库或真实业务数据。
+- **验证**：复盘恢复存储专项 3 个文件/14 项通过；新增存储合同 8 项、页面边界合同 1 项。`npm run test:ci` 296 个文件/633 项、`npm run check`、版本检查、版本治理 8 项、更新日志治理 1 项、Android runtime 合同 1 项和入口核查（343 test/30 smoke/296 个 Vitest 文件/357 路径/保留 104 项人工或独立环境）通过。全仓 lint 0 errors/186 warnings、定向 ESLint 0 warning、生产构建 2,924 个模块及 `git diff --check` 通过。ContentEditor（821.18 KB）与 Silk（843.46 KB）仍触发既有 500 KB 分块提示；未执行真实页面业务验收。
+- **交付边界**：Android 元数据为 10.1.166 / 100266，未构建 APK；本地未提交、推送或部署。P2-1 其它大型页面和改造清单未完成项继续推进。
+
+## 2026-11-27 审计 P2-1：审批流创建恢复模块拆分（v10.1.165，本地阶段推进）
+
+- **范围与兼容**：将创建请求编号、SHA-256 内容指纹、恢复记录校验和会话存储读写移至 `src/pages/workflowTemplateCreateRecovery.ts`（146 行）；`WorkflowDesigner.tsx` 从 2,071 行缩至 1,983 行。原有存储键、载荷格式、账号隔离、权限、服务端核验、操作确认和安全重试顺序不变；未改 API、数据库或真实业务数据。
+- **验证**：新增恢复存储 6 项和页面边界 1 项合同；审批流创建恢复专项 4 个文件/14 项通过。`npm run test:ci` 294 个文件/624 项、`npm run check`、版本检查、版本治理 8 项、更新日志治理 1 项、Android runtime 合同 1 项和入口核查（343 test/30 smoke/294 个 Vitest 文件/357 路径/保留 104 项人工或独立环境）通过。全仓 lint 0 errors/186 warnings、定向 ESLint 0 warning、生产构建 2,923 个模块及 `git diff --check` 通过。ContentEditor（821.18 KB）和 Silk（843.46 KB）仍触发既有 500 KB 分块提示；未执行真实页面业务验收。
+- **交付边界**：Android 元数据为 10.1.165 / 100265，未构建 APK；本地未提交、推送或部署。P2-1 其它大型页面和改造清单未完成项继续推进。
+
+## 2026-11-27 审计 P2-1：灵感恢复存储拆分（v10.1.164，本地阶段推进）
+
+- **范围与兼容**：将灵感投票、评论、创建操作的恢复记录及读写核验移至 `src/pages/inspirationRecoveryStorage.ts`（224 行）；`Inspirations.tsx` 从 2,017 行降至 1,840 行。沿用旧存储键和载荷，保留账号隔离、请求编号、权限及安全重试流程；未改 API、数据库或真实业务数据。
+- **验证**：新增恢复存储 7 项和页面边界 1 项合同；`npm run test:ci` 292 个文件/617 项通过，`npm run check`、版本检查、版本治理 8 项、更新日志治理 1 项、Android runtime 合同 1 项和入口核查（343 test/30 smoke/292 个 Vitest 文件/357 路径/保留 104 项人工或独立环境）通过。全仓 lint 0 errors/186 warnings，定向 ESLint 0 warning，生产构建通过（2,922 个模块），`git diff --check` 通过。ContentEditor（821.18 KB）和 Silk（843.46 KB）仍触发既有 500 KB 分块提示；未执行真实页面业务验收。
+- **交付边界**：Android 元数据为 10.1.164 / 100264，未构建 APK；本地未提交、推送或部署。P2-1 其它大型页面和改造清单未完成项继续推进。
+
+## 2026-11-27 审计 P2-1：创作版本与恢复提示拆分（v10.1.163，本地阶段推进）
+
+- **范围与兼容**：将创作版本历史、版本排序和标签整理到 `src/pages/production/productionDetailVersions.ts`（135 行）；状态/自动保存恢复提示拆至 `ProductionRecoveryAlerts.tsx`（224 行）。`ProductionDetail.tsx` 从 2,444 行降至 2,192 行；权限、版本选择、服务端核验和确认后重试仍由原页面协调。
+- **验证**：创作版本、恢复提示边界、状态恢复与自动保存恢复专项共 4 个文件/15 项通过；`npm run test:ci` 290 个文件/609 项、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口核查（343 test/30 smoke/290 个 Vitest 文件/357 路径/保留 104 项人工或独立环境）、全仓 lint（0 errors/186 warnings）、定向 ESLint（0 warning）、生产构建（2,921 个模块）及 `git diff --check` 通过。ContentEditor（821.18 KB）和 Silk（843.46 KB）仍触发既有 500 KB 分块提示；未执行 ProductionDetail 浏览器业务验收。
+- **交付边界**：未改 API、数据库或真实业务数据。Android 元数据为 10.1.163 / 100263，未构建 APK；本地未提交、推送或部署。P2-1 剩余大型页面和改造清单其他未完成项继续推进。
+
+## 2026-11-27 审计 P2-1：创作状态恢复工具拆分（v10.1.162，本地阶段推进）
+
+- **范围与兼容**：将状态变更恢复信息的账号/稿件键、合法性检查、旧键迁移、可靠保存、SHA-256 正文指纹与异常分类移至 `src/pages/production/productionTransitionRecovery.ts`（148 行）。`ProductionDetail.tsx` 从 2,562 行降至 2,444 行；页面仍按原顺序执行恢复读取、服务端状态核验和写入。旧存储键、格式、删除范围和重试语义不变。
+- **验证**：状态恢复与自动保存恢复专项 9 项通过；`npm run test:ci` 288 个文件/603 项通过，`npm run check`、版本治理 8 项、更新说明治理 1 项、Android runtime 合同、入口核查（343 test/30 smoke/288 个 Vitest 文件/357 路径/保留 104 项人工或独立环境）、全仓 lint（0 errors/186 warnings）、定向 ESLint（0 warning）、生产构建（2,919 个模块）及 `git diff --check` 通过。构建仍提示 ContentEditor（821.18 KB）和 Silk（843.46 KB）超过 500 KB；未做 ProductionDetail 浏览器业务验收。
+- **交付边界**：仅使用隔离内存存储合同，无数据库迁移或真实业务数据变化。Android 元数据为 10.1.162 / 100262，未构建 APK；本地未提交、推送或部署。P2-1 其它大型页面继续推进。
+
+## 历史版本 2026-11-27 审计 P2-1：发布页抖音关联与弹窗职责拆分（v10.1.161，本地阶段推进）
+
+- **范围与兼容**：抖音候选加载、会话恢复标记、只读核实、安全写入与全库刷新协调迁入 `usePublishingDouyinLink.ts`；抖音关联弹窗、创建/编辑窗口和恢复提示拆成独立组件。`Publishing.tsx` 从 998 行降至 445 行、页面 effect 从 4 个降至 1 个。保持 API、权限、请求载荷、sessionStorage 键与格式和不重复写入语义。
+- **验证**：完整 CI 287 个文件/598 项；发布结构合同、幂等与抖音关联专项 3 项通过。`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、Android runtime 合同、入口检查（343 test/30 smoke/287 个 Vitest 文件/357 路径/保留 104 项人工或独立环境）、全仓 lint（0 errors/186 warnings）、生产构建（2,918 个模块）及 `git diff --check` 通过。定向 ESLint 0 warning。
+- **浏览器验收**：Playwright MCP 隔离夹具中发布列表、创建窗口和抖音关联窗口正常显示并可关闭；仅读取模拟列表、选题和候选，无业务写入；控制台 0 error/0 warning。ContentEditor（821.18 KB）与 Silk（843.46 KB）仍有既有超过 500 KB 的构建提示。
+- **交付边界**：无数据库迁移或真实业务数据变化。Android 元数据为 10.1.161 / 100261，未构建 APK；仅本地修改，未提交、推送或部署。P2-1 其他超长页面继续推进。
+
+## 历史版本 2026-11-27 审计 P2-1：发布创建恢复逻辑拆分（v10.1.160，本地阶段推进）
+
+- **范围与兼容**：发布创建/更新状态核实、sessionStorage 恢复标记、只读核实、冲突处理和安全重试分别迁入 `usePublishingCreateRecovery.ts` 与 `usePublishingUpdateRecovery.ts`；删除恢复仍在独立 hook。`src/pages/Publishing.tsx` 从 1,323 行降至 998 行，effect 从 8 个降至 4 个。接口、权限、请求载荷、恢复键/格式和防重复写入行为保持不变。无数据库迁移或真实业务数据变化。
+- **验证**：完整 CI 286 个文件/597 项；创建幂等、抖音关联专项各 1 项；类型检查、版本检查、版本治理 8 项、更新说明治理 1 项、入口核查（343 test/30 smoke/357 唯一路径/104 个人工或独立环境）、`git diff --check` 均通过。全仓 lint 0 errors/186 warnings，改动文件定向 lint 0 warning；生产构建 2,914 个模块通过，ContentEditor（821.18 KB）和 Silk（843.46 KB）仍超过 500 KB 提示。
+- **浏览器验收**：Playwright MCP 隔离夹具验证创建和更新恢复标记写入失败时不会发送写入、表单保留；创建成功只发送一次并清除标记。更新响应丢失且首次只读查询失败后，刷新只读核实恢复成功；更新请求 1 次、状态读取 2 次、标记清除，控制台 0 error/0 warning。独立 Chromium 自动脚本因 macOS `bootstrap_check_in` 权限错误 1100 未进入断言。
+- **交付边界**：Android 元数据为 10.1.160 / 100260，未构建 APK；本地未提交、推送或部署。P2-1 发布抖音关联逻辑、页面展示拆分与其它大型页面及改造清单未完成项继续推进。
+
+## 2026-11-27 审计 P2-1：发布删除恢复逻辑拆分（v10.1.159，本地阶段推进）
+
+- **范围与兼容**：删除确认状态、会话恢复标记、账号切换隔离、只读核验与删除操作迁入 `src/pages/publishing/usePublishingDeleteRecovery.ts`（235 行）；`src/pages/Publishing.tsx` 从 1,475 行降至 1,323 行。未改 API、权限、请求载荷、sessionStorage 键/格式、数据库或真实业务数据。
+- **验证**：`npm run test:ci` 通过 286 个测试文件/597 项；`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、入口核查（343 test / 30 smoke / 357 个路径，保留 104 项人工/独立环境）、`git diff --check` 通过。定向 ESLint 0 warning；全仓 lint 0 errors / 186 warnings。生产构建通过（2,912 个模块），仍提示 ContentEditor（821.18 KB）和 Silk（843.46 KB）超过 500 KB。发布专项 2 个文件/2 项通过。
+- **浏览器验收**：Playwright MCP 隔离 fixture 验证恢复标记写入失败时删除请求未发送且确认框保留；损坏与跨账号标记锁定写入，清除后可重试读取。fixture 运行时控制台无应用错误/警告；关闭本地 fixture 后出现的连接拒绝来自 Vite/Socket 自动重连。仓库 Chromium 自动恢复脚本仍因 macOS `bootstrap_check_in` 权限错误 1100 无法启动，未进入断言。
+- **数据库与交付**：无 schema、migration 或数据变化。Android 元数据为 10.1.159 / 100259，未构建 APK；本地未提交、推送或部署。P2-1 的其它页面/逻辑拆分及改造清单其它未完成项继续推进。
+
+## 2026-11-27 审计 P2-1：发布管理页按职责拆分（v10.1.158，本地阶段推进）
+
+- **范围与兼容**：`src/pages/Publishing.tsx` 从 2,037 行降至 1,475 行。发布创建/更新/删除/抖音关联的恢复状态、标记校验与安全持久化移入 `src/pages/publishing/recovery.ts`（369 行）；表单初值、状态映射与日期/指标展示规则移入 `presentation.ts`（74 行）；发布搜索、空状态、表格与分页移入 `PublishingList.tsx`（244 行），通过明确回调接收当前页面的权限与操作。未改 API、权限、请求载荷、sessionStorage 键/格式、数据库或真实业务数据。
+- **修改范围**：发布页及 3 个职责模块；应用/Android 版本与最近三条 UI 更新摘要；README、根与 docs 更新日志、系统版本/更新说明、文档索引、产品改造清单及本文件。
+- **自动验证**：`npm run test:ci` 通过 286 个测试文件/597 项；`npm run check`、版本检查、版本治理 8 项、更新日志治理 1 项、入口核查（343 test / 30 smoke / 357 个路径）及 `git diff --check` 通过。发布相关单元测试 2 项通过，发布页及拆分文件定向 ESLint 0 warning。全仓 `npm run lint` 为 0 errors / 186 warnings。生产构建 2,911 个模块成功；仍提示 ContentEditor（821.18 KB）和 Silk（843.46 KB）分块超过 500 KB。
+- **浏览器验收**：使用隔离的发布恢复 fixture 和 Playwright MCP 检查了发布页身份及数据行，打开并关闭创建弹窗，搜索不存在标题后出现空态；390×844 下主要内容与表格仍在无障碍树中可见。Chrome DevTools MCP 控制台无 error/warn。仓库 Chromium 自动恢复脚本因 macOS `bootstrap_check_in` 权限错误 1100 在启动时退出，未运行断言；上述手工检查不等价于完整恢复脚本或生产服务验收。
+- **剩余与交付边界**：P2-1 尚未完成：发布页仍有 1,475 行和 10 个 effect，状态与操作协调器及其他超长页面待拆；改造清单其余未完成项继续推进。104 项人工/独立环境验收仍未执行；无 API、权限、数据库结构或数据变化。Android 元数据为 10.1.158 / 100258，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-27 审计 P2-1：选题管理页按职责拆分（v10.1.157，本地阶段完成）
+
+- **范围与兼容**：`src/pages/Topics.tsx` 从 1,167 行缩至 460 行，保留原有页面结构和 JSX。列表状态、取数、筛选、分页、实时同步、审核/删除确认与不明确结果核实逻辑移入 `src/pages/topics/useTopicsPage.tsx`（721 行）；选题状态映射、排序标签和下一步动作拆入 `src/pages/topics/presentation.ts`（83 行）。拆分时只修正相对模块导入层级，没有改 API、权限、数据库或业务操作规则。
+- **修改文件**：上述 3 个选题模块、`tests/vitest/topics-page-boundary.test.ts`；版本同步涉及 `package.json`、`package-lock.json`、Android 元数据、README、系统版本/更新说明、根与 docs 更新日志、更新摘要数据、改造清单、文档索引和本文件。
+- **验证**：页面结构合同检查路由页 ≤500 行、hook ≤800 行且 effect ≤3；选题回归 8 个文件/38 项通过；完整 CI 286 个文件/597 项通过。类型检查、版本检查、版本治理 8 项、更新说明治理、前端完整性合同通过；全仓 lint 0 errors / 186 warnings；生产构建 2,908 个模块成功。构建后本地登录页首屏加载 9 个 JS 文件，解码 412,060 字节；未请求 Silk、ContentEditor 或 Topics 路由块。
+- **浏览器限制**：静态预览页面可见，但 `/api/system-settings/public` 返回 500；未进行真实 API/业务验收，不能据此判定登录后的流程通过。
+- **剩余与交付边界**：P2-1 其他超长页面尚待拆分；104 项人工/独立环境验收仍未执行。P2-2 复核：选题主列表每页由服务端限制 15 条，看板已有虚拟列表，本轮不添加冗余虚拟化。Android 元数据 10.1.157 / 100257，未构建 APK；无数据库变化；仅本地修改，未提交、推送或部署。
+
+## 2026-11-27 审计 P1-7：数据库初始化按职责拆分（v10.1.156，本地完成）
+
+- **范围与兼容**：数据库入口 `api/database/db.ts` 从 2,225 行收敛为 40 行协调器；连接、核心/内容/社媒/日报复盘/权限工作流建表、默认数据播种、数据与时间迁移、索引分别拆成职责模块，所有模块均不超过 800 行。旧导入路径和导出、用户现有的北京时间迁移、旧表补列逻辑、初始化顺序与数据播种规则保留。
+- **结构核对**：在隔离 SQLite 中改造前后比较 `sqlite_master` 定义，174 张表与 172 个索引完全一致；角色 7、权限 66、工作流模板 1、节点 5、用户 4 的播种计数一致。备份恢复演练的完整性、核心表与迁移历史检查通过；真实业务数据库未修改。
+- **验证**：数据库模块边界 2 项、引导账号安全 1 项、旧表补列 5 项、工作流字段 5 项、北京时间合同 6 项和完整覆盖率套件 286 个文件/597 项通过；覆盖率为语句/分支/函数/行 23.76%/19.94%/22.48%/24.54%。类型检查、版本/文档/测试入口治理、全仓 lint（0 errors/186 warnings）与生产构建（2,906 个模块）通过。主入口 index 368.31 KB，ChangelogPanel 364.21 KB；ContentEditor 821.18 KB、SilkBackgroundAdapter 843.46 KB 仍有超过 500 KB 提示。
+- **P1-7 验收与交付**：workflow/db/retrospectives 入口分别为 79/40/5 行；路由清单合同通过；更新日志动态分块；主入口相较 2026-11-03 审计基线 716 KB 下降约 48.6%，P1-7 自动验收完成。104 项人工/独立环境验收未执行，本机 API 与真实浏览器验收未做。Android 元数据为 10.1.156 / 100256，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-27 审计 P1-7：复盘服务按职责拆分（v10.1.155，本地部分完成）
+
+- **范围与兼容**：原 `api/services/retrospectives.ts` 从 1,754 行收敛为 5 行兼容聚合器；共享规则、查询、变更、指标快照与导出分别移入 5 个模块，最大 `common.ts` 为 642 行。原服务公开函数继续由旧入口导出。与 HEAD 基线对照，85 个原顶层声明在新模块中内容一致；没有改动权限、幂等、事务、审计、通知或 SQL 行为。
+- **验证**：复盘相关 9 个测试文件/18 项、完整覆盖率 285 个文件/595 项通过；语句/分支/函数/行覆盖率为 23.78%/19.95%/22.42%/24.57%。类型检查、版本检查、版本治理 8 项、更新说明治理 1 项、入口检查（343 个 test、30 个 smoke、357 个唯一脚本路径；Vitest 收录 285 个文件）通过；全仓 lint 0 errors/187 warnings；生产构建 2,906 个模块成功。主入口 index 为 368.31 KB，ChangelogPanel 为 363.42 KB；ContentEditor 为 821.18 KB、SilkBackgroundAdapter 为 843.46 KB，仍触发 500 KB 提示。
+- **剩余与交付边界**：P1-7 仍未完成：`api/database/db.ts` 仍为 2,225 行，尚待拆分；`src/data/changelog.ts` 仍为 4,845 行，其 UI 数据已在独立 ChangelogPanel 分块。104 项人工/独立环境验收未执行；本地 API `127.0.0.1:3001` 未启动，未做真实浏览器验收。无数据库结构或业务数据变化；Android 元数据为 10.1.155 / 100255，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-26 审计 P1-7：工作流路由按业务拆分（v10.1.154，本地部分完成）
+
+- **范围与处理**：将原 2,925 行 `api/routes/workflow.ts` 收敛为 79 行聚合入口，并按影子日志、创作、审核批注、成片、发布、评论拆成 6 个子路由；共享校验、分页和响应辅助逻辑移入 `common.ts`。现有 40 组 HTTP 方法/路径及挂载顺序由路由清单测试固定，聚合层仍在子路由前应用 no-store 与响应标准化。子路由均使用 `createAsyncRouter`，最大子路由 762 行。
+- **回归与工程验证**：路由清单、工作流草稿和阶段 CRUD 专项 3 项通过；随后完整覆盖率套件 284 个文件/589 项通过（语句/分支/函数/行覆盖率 23.85%/20.16%/22.43%/24.63%）。类型检查、版本检查、版本治理 8 项、更新说明治理 1 项、入口检查（343 个 test、30 个 smoke、357 个唯一脚本路径；Vitest 收录 284 个文件）通过；全仓 lint 0 errors/187 warnings；生产构建 2,906 个模块成功。构建仍提示 ContentEditor 821.18 KB、SilkBackgroundAdapter 843.46 KB 大块；主包 index 368.31 KB，尚未验证 P1-7 要求的主包下降 10%。
+- **未完成与交付边界**：此轮只完成 P1-7 的工作流路由拆分。`api/database/db.ts` 仍为 2,225 行、`api/services/retrospectives.ts` 仍为 1,754 行，`src/data/changelog.ts` 仍为 4,845 行；P1-7 尚未完成。104 项人工/独立环境验收未执行；本地 API `127.0.0.1:3001` 未启动，未做真实浏览器验收。无数据库结构或业务数据变化；Android 元数据为 10.1.154 / 100254，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-26 审计 P1-3：共享北京时间日期处理（v10.1.153，本地）
+
+- **问题与处理**：审计指出 API 和界面有大量自制时区换算、日期边界与本地年月运算。共享时间模块新增北京时间年月提取和公历月长度计算，并复用严格日期键验证、星期和跨日计算。日历 42 格、日报归档 7 日窗口、月/年报初始化及统计接口均按北京时间取日期，统计接口拒绝非法月份/年份。
+- **迁移与门禁**：共享时间模块现被 api/ 与 src/ 的 65 个文件引用；原始时区偏移与本地 getFullYear/getMonth/getDate 使用点均为 0。ESLint 探针确认 api/ 中再次加入 +8 hours 字符串会被 no-restricted-syntax 阻断。
+- **回归与验证**：时间合同 6 项、创作者官方日期/迁移专项 3 个文件 5 项、Creator Analytics 北京日期窗口脚本及统计月份/年份 HTTP 错误合同通过；完整 CI 283 个文件/588 项、类型检查、全仓 lint（0 errors/189 warnings）、生产构建（2906 个模块）和版本治理通过。构建仍提示 ContentEditor 与 Silk 超过 500 KB。
+- **数据与交付**：无数据库结构或业务数据变化；Android 元数据为 10.1.153 / 100253，未构建 APK；104 项人工/独立环境验收未执行；仅本地修改，未提交、推送或部署。
+- **下一阶段**：继续按改造清单与审计报告复核下一个尚未完成的本地项目。
+
+## 2026-11-26 审计 P1-4：数据库升级错误处理（v10.1.152，本地）
+
+- **问题与处理**：Creator Agent 和日报模板旧结构升级原先吞掉所有 `ALTER TABLE` 异常。现先读取字段，仅添加缺失列；真实结构读取和 ALTER 错误向上报告。资源归档 JSON 解析保留原有安全空结果，并记录归档 ID 与错误类别，不记录正文。
+- **兼容与恢复**：保留字段定义、默认值和历史记录；重复初始化仍安全幂等。新回归覆盖 Creator Agent 与日报模板列升级故障、旧归档列表/详情损坏数据降级及脱敏日志。
+- **验证**：数据库兼容字段及归档解析专项 3 个文件/8 项、完整 CI（283 个文件/586 项）、类型检查、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境；Vitest 收录 283 个文件）、全仓 lint（0 errors/189 warnings）、生产构建（2906 个模块）与 `git diff --check` 通过。API 空 catch 检索为 0，ESLint 已把 API 空 catch 设为错误。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 构建提示；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无业务数据迁移；启动时仅按需补齐兼容列；Android 元数据为 10.1.152 / 100252，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-4：资料标签数据库故障分类（v10.1.151，本地）
+
+- **问题与处理**：标签创建之前把所有数据库异常都转成“标签已存在”。现仅将 `resource_tags.normalized_name` 的唯一约束冲突映射为明确冲突；其他异常通过安全服务器错误响应并记录错误类别。
+- **兼容与安全**：重复标签仍返回 409 和原提示；其他写入错误不泄露 SQL、参数或数据库原始消息；标签写入权限、时间戳和表结构不变。
+- **验证**：资料分类/标签 HTTP 合同 1 个文件/1 项通过；完整 CI（281 个文件/582 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境）、全仓 lint（0 errors/189 warnings）、生产构建（2906 个模块）和 `git diff --check` 通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库变化；Android 元数据为 10.1.151 / 100251，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：日报总结响应统一（v10.1.150，本地）
+
+- **改造范围**：月报、年报写入与总结归档路由改用共享成功/错误响应辅助函数；输入、权限、未找到及并发基线/请求冲突返回稳定错误代码。OpenAPI 补齐恢复冲突信封和更新目标缺失响应。
+- **兼容与恢复**：保留旧客户端读取的 `message`、原 HTTP 状态、归档操作者权限、no-store、冲突时的当前基线指纹和写入状态核实语义；前端继续读取标准 `data` 并兼容既有响应。
+- **验证**：日报总结、错误处理与 API/OpenAPI 合同专项 3 个测试文件/3 项通过；完整 CI（281 个文件/582 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境）、全仓 lint（0 errors/189 warnings）、生产构建（2906 个模块）和 `git diff --check` 通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 构建提示；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库变化；Android 元数据为 10.1.150 / 100250，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：工作流响应统一（v10.1.149，本地自动验收通过）
+
+- **改造范围**：创作、成片、发布和批注工作流 JSON 响应增加成功/失败标记与稳定错误代码；工作流路由统一设置 no-store，覆盖认证失败响应。
+- **兼容与安全**：保留旧对象字段、分页信息、业务提示与 HTTP 状态；旧数组列表由 `src/api/workflow.ts` 兼容解包；服务器错误返回固定安全提示并记录错误类别。
+- **验证**：定向 HTTP/客户端合同 7 项、完整 CI（281 个文件/582 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本引用路径、104 项人工/独立环境）、全仓 lint（0 errors/189 warnings）、生产构建（2906 个模块）和 `git diff --check` 均通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 构建提示；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库变化；Android 元数据为 10.1.149 / 100249，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：资料中心响应统一（v10.1.148，本地自动验收通过）
+
+- **改造范围**：资料中心兼容层为原有成功响应补齐成功标记和数据字段；为未携带错误码的参数/权限/缺失响应补充稳定错误码，服务器错误使用安全中文提示。
+- **兼容与安全**：保留原有顶层资料字段、列表分页、业务状态、权限检查和 no-store；不改查询、写入、数据库结构或真实数据。
+- **验证**：资料中心专项 HTTP/兼容合同、完整 CI（281 个文件/582 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本引用路径、104 项人工/独立环境）、全仓 lint（0 errors/189 warnings）、生产构建（2906 个模块）和 `git diff --check` 均通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 构建提示；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库变化；Android 元数据为 10.1.148 / 100248，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-26 抖音账号接口响应统一（v10.1.147，本地自动验收通过）
+
+- **改造范围**：账号列表改用成功信封；授权地址生成失败返回安全提示和稳定代码；账号解绑及停用同步接口使用统一错误信封。
+- **兼容与安全**：保留逐条账号权限、HTTP 状态、no-store、OAuth 回调文本响应、Webhook 验证/接收协议，以及解绑成功的 204。
+- **验证**：抖音账号 HTTP 合同 1 项、完整 CI（281 个文件/582 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境）、全仓 lint（0 errors/189 warnings）、生产构建（2906 个模块）与 `git diff --check` 均通过。ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB 构建提示；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库变化；Android 元数据为 10.1.147 / 100247，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：Creator Agent 业务接口响应统一（v10.1.146，本地自动验收）
+
+- **改造范围**：创作者状态、中心数据、抖音驾驶舱/作品/复盘/趋势/同步日志、建议反馈、绑定码创建/恢复、洞察刷新、账号授权与报告分析改用标准成功/错误信封；权限/参数/缺失资源/冲突使用稳定错误码。
+- **兼容与安全**：客户端解包标准信封且兼容旧载荷；保留原权限、操作者隔离、HTTP 状态、no-store、幂等恢复、201/204 与文件流。设备 `/bind`、`/heartbeat` 和 `/data-sync` 成功载荷保持原协议；服务器异常使用安全文案并写入脱敏日志。
+- **验证**：3 个创作者专项测试文件共 6 项、完整 CI（281 个文件/582 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）及 `git diff --check` 均通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍高于 500 KB 构建提示；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库变化；Android 元数据为 10.1.146 / 100246，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：创作者分析与报告响应收敛（v10.1.145，本地自动验收）
+
+- **改造范围**：创作者作品分析、趋势、报告读取与报告生成改用统一成功/错误响应信封；错误按权限、缺失资源、冲突和输入问题返回稳定代码，服务器异常记录仅含请求号、操作和错误类型的安全日志。
+- **兼容边界**：`src/api/creatorCenter.ts` 解包标准信封，同时兼容仍在使用的旧载荷；保留 HTTP 状态、可读提示、no-store、报告生成 201 与删除 204。Creator Agent 的心跳、数据同步、绑定及托管封面文件流成功载荷未变。
+- **验证**：创作者报告 HTTP/缓存及客户端兼容合同 3 项、完整 CI（281 个文件/582 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）与 `git diff --check` 均通过。ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB 提示阈值；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库变化；Android 元数据为 10.1.145 / 100245，未构建 APK；仅本地修改，未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：审批提交响应统一（v10.1.144，本地自动验收）
+
+- **改造范围**：选题审批提交的成功和错误改用统一响应信封；OpenAPI 增加审批输入、成功、权限拒绝、阶段冲突和发布未完成合同。
+- **兼容与安全**：保留旧调用方可读取的审批说明字段、HTTP 状态、no-store、权限检查、状态机限制、原子阶段更新及发布完成判定。
+- **验证**：审批阶段 HTTP/OpenAPI 合同 2 个文件/2 项、完整 CI（281 个文件/581 项）、类型检查、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）及 `git diff --check` 均通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示阈值；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库变化；Android 元数据为 10.1.144 / 100244，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：审批流模板写入与恢复响应统一（v10.1.143，本地自动验收）
+
+- **改造范围**：审批流模板创建、更新、删除和更新状态核实改用统一成功/错误信封；OpenAPI 补齐写操作、删除和恢复状态响应合同。
+- **兼容与恢复**：编辑器解包标准信封并兼容旧载荷；保留 HTTP 状态、可读提示、稳定冲突代码、操作者范围、幂等回执、基线比较、no-store、写后只读核实和仅显式重试。
+- **验证**：专项 HTTP/幂等/状态转换/OpenAPI 合同 5 个文件/5 项通过；完整 CI（281 个文件/581 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、生产版本同步 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）及 `git diff --check` 均通过。ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB 构建提示阈值；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库变化；Android 元数据为 10.1.143 / 100243，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：备份接口响应统一（v10.1.142，本地自动验收通过）
+
+- **改造范围**：备份创建、请求状态核实、应用备份列表、备份清单与删除使用统一成功/错误信封；下载成功继续返回文件流，下载错误使用统一错误信封。
+- **权限与运行边界**：保留 system:backup、按操作者隔离的幂等状态、no-store、备份来源白名单和下载路径检查；旧备份清理异常改为记录脱敏告警。
+- **验证**：专项备份 HTTP/客户端/OpenAPI 合同 3 个文件/3 项、完整 CI（281 个文件/581 项）、类型检查、版本检查、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）和 `git diff --check` 通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 构建提示阈值；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库结构或真实数据变化；Android 元数据为 10.1.142 / 100242，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：选题资料响应统一（v10.1.141，本地自动验收通过）
+
+- **改造范围**：选题关联资料、资产维度读取/写入/删除使用统一成功与错误信封；客户端兼容新旧载荷，读取结果继续保持原有数据形状。
+- **权限与恢复**：遵循逐条资料/选题编辑范围，保留禁止缓存、状态码、错误提示、写入后只读核实及禁止自动重放。
+- **验证**：HTTP/客户端恢复/API 合同 4 个文件/5 项、完整 CI（281 个文件/581 项）、类型检查、版本检查、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口检查（343 个 test、30 个 smoke、357 个脚本路径、104 项人工/独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）及 `git diff --check` 均通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示阈值；104 项人工/独立环境验收未执行。
+- **数据库与交付**：无数据库结构或真实数据变化；Android 元数据为 10.1.141 / 100241，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：灵感写入响应统一（v10.1.140，本地自动验收通过）
+
+- **改造范围**：灵感创建、评论、投票、删除和转选题使用统一成功信封；参数错误、冲突、未找到、无权限和内部异常返回稳定错误码及兼容 `message`。
+- **修改文件**：`api/routes/inspirations.ts`、`src/api/inspirations.ts`、`api/openapi.ts`、灵感 HTTP/客户端/OpenAPI 合同及版本说明。
+- **兼容与安全**：客户端统一解包且兼容旧载荷；保留幂等结果字段、HTTP 状态、错误提示、权限校验、广播时机和 no-store。
+- **验证**：灵感写入 HTTP/客户端/OpenAPI 合同 3 个文件/3 项、完整 CI（281 个文件/581 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口核查（343 个 test、30 个 smoke、357 个脚本引用路径、104 项人工/独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）及 `git diff --check` 通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 构建提示阈值；104 项人工/独立环境验收仍单独跟踪。
+- **数据库与交付**：无数据库结构或真实数据变化；Android 元数据为 10.1.140 / 100240，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：旧资源与归档接口响应统一（v10.1.139，本地自动验收通过）
+
+- **改造范围**：旧资源列表、归档列表/详情、分类和软删除使用统一成功信封；业务错误带稳定错误码并保留旧 `message`、HTTP 状态及弃用 successor；客户端兼容新旧载荷。
+- **修改文件**：`api/routes/resources.ts`、`src/api/resources.ts`、`api/openapi.ts`、归档 HTTP/客户端合同及版本说明。
+- **兼容与安全**：保留列表顶层分页字段、归档字段、上传者访问范围、弃用响应、no-store、软删除审计和资料中心恢复流程。
+- **验证**：归档 HTTP/客户端/OpenAPI 合同 3 个文件/6 项、完整 CI（281 个文件/581 项）、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、入口核查（343 个 test、30 个 smoke、357 个脚本引用路径、104 项人工/独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）及 `git diff --check` 通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 构建提示阈值；104 项人工/独立环境验收仍保留为独立项目。
+- **数据库与交付**：无数据库结构或真实数据变化；Android 元数据为 10.1.139 / 100239，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：创作资料草稿响应统一（v10.1.138，本地自动验收通过）
+
+- **改造范围**：创作资料草稿读取、保存和资料正文插入统一成功信封；业务错误使用兼容错误信封及稳定错误码，保留旧 `message`、原 HTTP 状态码、逐条访问范围、修订冲突、no-store 和正式稿隔离。
+- **修改文件**：`api/routes/production-resources.ts`、`api/openapi.ts`、资料草稿 HTTP/OpenAPI 合同、版本和更新说明。
+- **验证**：创作资料 HTTP/客户端/工作台/OpenAPI 合同 4 个文件/4 项、完整 CI 281 个文件/581 项、`npm run check`、版本检查、版本治理 8 项、更新说明治理 1 项、Android runtime 合同 1 项、入口核查（343 个 test、30 个 smoke、357 个脚本引用路径、104 项人工/独立环境）、全仓 lint（0 errors/189 warnings）、生产构建（2906 个模块）和 `git diff --check` 通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 构建提示阈值；104 项人工/独立环境验收未计入自动通过项。
+- **数据库与交付**：无数据库结构或真实数据变化；Android 元数据为 10.1.138 / 100238，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：灵感读取响应统一（v10.1.137，本地自动验收通过）
+
+- **改造范围**：灵感列表、详情、创建状态和投票状态的成功/错误结果统一使用响应信封；分页、原有字段、操作者隔离、no-store 与恢复语义保持不变。客户端支持新旧载荷。
+- **验证**：专项 HTTP/客户端/OpenAPI 合同 4 个文件/4 项、`npm run check`、完整 CI（280 个文件/580 项）、`npm run version:check`、版本治理（8 项）、更新说明治理（1 项）、入口核查（343 个 test、30 个 smoke、356 个脚本引用路径、104 项人工/独立环境）、全仓 lint（0 errors/189 warnings）、生产构建（2906 个模块）和 `git diff --check` 通过。104 项人工/独立环境验收未计入自动通过项；ContentEditor（821.15 KB）与 Silk（843.46 KB）仍有超过 500 KB 的构建提示。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.137 / 100237，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：创建结果核实响应统一（v10.1.136，本地自动验收通过）
+
+- **改造范围**：审批流模板创建状态核实的成功、无效参数、缺失/跨操作者、指纹冲突、已删除和服务异常结果使用统一信封；保持当前操作者隔离、HTTP 状态码、no-store 与恢复流程。
+- **验证**：隔离创建状态 HTTP/OpenAPI 合同、`npm run check`、目标 ESLint、完整 CI（280 个文件/580 项）、`npm run version:check`、版本治理（8 项）、更新说明治理（1 项）、入口核查（343 个 test、30 个 smoke、356 个脚本引用路径、104 项人工/独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）和 `git diff --check` 通过。104 项人工/独立环境验收未计入自动通过项；ContentEditor（821.15 KB）与 Silk（843.46 KB）仍有超过 500 KB 的构建提示。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.136 / 100236，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：审批记录读取响应统一（v10.1.135，本地，批次完成）
+
+- **改造范围**：选题审批记录成功、未登录、越权及选题不存在响应使用统一格式；原有逐条选题访问范围、记录字段和 no-store 行为不变。
+- **验证**：隔离 HTTP/OpenAPI 合同 2 个文件/2 项、完整 CI 280 个文件/580 项、`npm run check`、`npm run version:check`、版本治理 8 项、更新说明治理、入口核查（343 个 test、30 个 smoke、356 个脚本路径、104 项人工或独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）及 `git diff --check` 均通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示阈值。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.135 / 100235，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：审批流模板读取响应统一（v10.1.134，本地，批次完成）
+
+- **改造范围**：审批流模板列表、详情和缺失详情结果使用统一成功/错误格式；保留模板字段、访问权限、no-store 行为及编辑恢复流程。
+- **验证**：隔离 HTTP/OpenAPI/审批 CRUD 合同 3 个文件/3 项、完整 CI 280 个文件/580 项、`npm run check`、`npm run version:check`、版本治理 8 项、更新说明治理、入口核查（343 个 test、30 个 smoke、356 个脚本路径、104 项人工或独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）及 `git diff --check` 均通过。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示阈值。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.134 / 100234，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2：资料中心读取响应统一（v10.1.133，本地，批次完成）
+
+- **改造范围**：资料分类、标签、资料关联和文件清单成功响应新增统一成功字段，原 `data` 字段、内容、权限、访问范围不变。
+- **修改文件**：api/routes/resource-center.ts、资料中心隔离 HTTP 合同和版本说明。
+- **验证**：一个隔离 HTTP 合同覆盖资料分类、标签、关联和文件清单四个 GET 接口，1 个文件/1 项通过；完整 CI 279 个文件/579 项、`npm run check`、`npm run version:check`、版本治理 8 项、更新说明治理、入口核查（343 个 test、30 个 smoke、356 个脚本路径、104 项人工或独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）及 `git diff --check` 均通过。ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB 提示阈值。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.133 / 100233，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：通知目录读取缓存保护（v10.1.132，本地，批次完成）
+
+- **改造范围**：通知渠道和事件类型目录在服务端认证前设置 no-store，对应客户端 GET 也强制绕过浏览器缓存；保持原登录要求、选项内容和通知偏好恢复行为。
+- **修改文件**：api/routes/notifications.ts、src/api/notificationSettings.ts、通知设置 HTTP/客户端合同和版本说明。
+- **验证**：专项 HTTP/客户端合同 2 个文件/2 项、完整 CI 279 个文件/579 项、类型检查、版本检查、版本治理 8 项、更新说明治理、入口核查（343 个 test/30 个 smoke/356 个脚本路径/104 项人工或独立环境）通过。全仓 lint 0 errors/190 warnings；生产构建 2906 个模块成功。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示阈值；`git diff --check` 通过。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.132 / 100232，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：成员私有读取缓存保护（v10.1.131，本地，批次完成）
+
+- **改造范围**：成员列表、详情、可分配角色、操作日志及活动日志在服务端认证前设置 no-store，对应客户端 GET 也强制绕过浏览器缓存；保持原权限、搜索、分页、数据字段及错误语义。
+- **修改文件**：api/routes/users.ts、src/api/users.ts、用户列表/权限 HTTP 合同、客户端缓存合同和版本说明。
+- **验证**：专题 HTTP 与客户端缓存合同 2 个文件/2 项、完整 CI 279 个文件/579 项、类型检查、版本检查、版本治理 8 项、更新说明治理、入口核查（343 个 test/30 个 smoke/356 个脚本路径/104 项人工或独立环境）通过。全仓 lint 0 errors/190 warnings；生产构建 2906 个模块成功。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示阈值；`git diff --check` 通过。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.131 / 100231，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：选题素材维度私有读取缓存保护（v10.1.130，本地，批次完成）
+
+- **改造范围**：选题详情的城市、人物、项目维度 GET 在服务端认证前设置 no-store，客户端同步强制绕过浏览器缓存。覆盖正常读取、未登录、无权、无效 ID 和选题不存在；保留逐条选题可见范围、原始维度载荷与创建人审计信息。
+- **修改文件**：api/routes/topic-resources.ts、src/api/resourceCenter.ts、选题维度 HTTP 与客户端缓存合同、版本说明。
+- **验证**：HTTP/客户端合同 2 个文件/2 项、完整 CI 279 个文件/579 项、类型与版本检查、版本治理 8 项、更新说明治理、入口核查（343 个 test/30 个 smoke/356 个脚本路径/104 项人工或独立环境）、全仓 lint（0 errors/190 warnings）、生产构建（2906 个模块）和 `git diff --check` 通过。ContentEditor 与 Silk 仍超过 500 KB 提示阈值。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.130 / 100230，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-26 审计 P1-2/P1-4：创作者私有读取缓存保护（v10.1.129，本地，批次完成）
+
+- **改造范围**：Creator Agent 私有 GET（JSON 与托管封面图）在服务端认证前设置 no-store，浏览器请求侧同步强制绕过缓存；覆盖账号状态、抖音驾驶舱、作品/复盘/封面、趋势、同步日志、创作者中心数据和作品分析。权限、账号范围、载荷和正常错误状态保持不变。
+- **修改文件**：api/routes/creator-agent.ts、src/api/creatorCenter.ts、Creator Agent HTTP/客户端缓存合同及版本说明。
+- **验证**：HTTP/客户端缓存合同 1 个文件/2 项通过；完整 CI 279 个文件/579 项通过；类型、版本检查、版本治理 8 项、更新说明治理、入口核查（343 个 test/30 个 smoke/356 个脚本路径/104 项人工或独立环境）和 `git diff --check` 通过。全仓 lint 0 errors/190 warnings；生产构建 2906 个模块成功。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示阈值。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.129 / 100229，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-25 审计 P1-2/P1-4：成片与发布私有读取缓存保护（v10.1.128，本地，批次完成）
+
+- **改造范围**：成片制作、发布列表、两类剧本版本历史及发布记录的抖音作品候选查询在认证前设置 no-store，覆盖成功、匿名请求、选题范围拒绝、参数错误和记录不存在响应；列表字段、权限、分页与版本数据保持不变。
+- **修改文件**：api/routes/workflow.ts、隔离工作流 HTTP 缓存合同测试，以及版本与更新说明文件。
+- **验证**：成片/发布列表、两类剧本历史和抖音候选 HTTP 缓存合同 2 个文件/2 项通过；版本与更新说明治理 2 个文件/9 项通过；完整 CI 279 个文件/578 项通过。类型检查、版本检查、入口核查（343 个 test、30 个 smoke、356 个脚本路径、104 项人工/独立环境）和 git diff --check 通过；全仓 lint 0 errors/190 warnings；生产构建 2906 个模块成功。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示阈值。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.128 / 100228，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续排查创作、拍摄、发布和审阅模块剩余私有读取。
+
+## 2026-11-25 审计 P1-2/P1-4：创作列表与版本历史缓存保护（v10.1.127，本地，批次完成）
+
+- **改造范围**：创作列表和 GET /api/workflow/production/:id/history 在认证前设置 no-store，包括成功、未登录、选题权限拒绝及输入校验失败响应；创作可见性、历史正文选择、列表筛选与分页、响应字段不变。
+- **修改文件**：api/routes/workflow.ts、创作历史隔离 HTTP 合同测试，以及版本与更新说明文件。
+- **验证**：创作列表与历史缓存回归 1 个文件/1 项通过；版本与更新说明治理 2 个文件/9 项通过；完整 CI 279 个文件/578 项通过。类型检查、版本检查、入口核查（343 个 test、30 个 smoke、356 个脚本路径、104 项人工/独立环境）和 git diff --check 通过；全仓 lint 0 errors/190 warnings；生产构建 2906 个模块成功。ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示阈值。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.127 / 100227，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续检查返回私有创作/编审正文的已挂载读取路由。
+
+## 2026-11-25 审计 P1-2/P1-4：共享认证错误合同与诊断读取（v10.1.126，本地，批次完成）
+
+- **改造范围**：共享认证中间件不再将用户或会话查询的真实故障伪装为 401 登录过期，异常进入统一安全错误处理；无效令牌仍保持原认证失败行为。v1 路径的角色拒绝统一为标准嵌套错误信封，旧路径保留旧客户端所需字段；认证 rollout 状态读取在鉴权前禁用缓存；合法且通过 schema 验证的 v1 服务错误信封保留，未通过验证的异常字段仍脱敏。
+- **修改文件**：认证/角色中间件、认证 rollout 路由、错误响应工具、认证和 HTTP 错误合同测试，以及版本和更新说明文件。
+- **验证**：认证与错误响应合同 5 个文件/9 项通过；完整 CI 279 个文件/578 项通过；类型检查、版本检查、版本治理 9 项、更新说明治理 1 项、入口核查（343 个 test/30 个 smoke/356 个脚本路径/104 项人工或独立环境）和 `git diff --check` 通过。全仓 lint 0 errors/190 warnings；生产构建 2906 个模块成功，ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB 提示。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.126 / 100226，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续按审计清单复核剩余已挂载路由与客户端错误合同。
+
+## 2026-11-25 审计 P1-2/P1-4：剩余私有读取缓存保护（v10.1.125，本地，批次完成）
+
+- **改造范围**：多组已挂载私有接口在认证前设置 `no-store`，覆盖匿名、权限拒绝、成功和失败响应；系统公开设置保持原有缓存策略，权限、数据范围、业务载荷和写入语义不变。包括分析、备份、公告、日历、番茄钟、资料中心、旧资料、选题模板、灵感、复盘、抖音账号、角色/权限、系统设置、账号会话及条件启用的 v1 读取。
+- **修改文件**：私有 API 路由与模块、私有读取 HTTP 合同测试、更新说明、版本文件和 Android 元数据。
+- **验证**：专项 7 个测试文件/9 项通过；完整 CI 279 个文件/577 项通过。`npm run check`、`npm run test:entrypoints`（343 个 test/30 个 smoke、356 个唯一脚本路径、104 项人工/独立环境）、版本一致性和 `git diff --check` 通过。全仓 lint 为 0 errors/191 warnings；生产构建 2906 个模块成功，ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB 提示。首次全量 CI 出现一次 Redis Streams 双实例 presence 断言失败，Redis 专项及完整 CI 重跑均通过。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：Android 元数据为 10.1.125 / 100225，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续审计其余已挂载私有读取及共享权限错误合同。
+
+## 2026-11-23 审计 P1-2/P1-4：日常日报结果统一（v10.1.124，本地，部分完成）
+
+- **改造范围**：日报个人、团队、搜索、归档及模板路由统一成功响应；校验、权限拒绝、记录缺失、并发冲突与内部异常使用标准错误结果。继续在认证前设置 `no-store`。保留旧 `message` 提示、HTTP 状态、日报和模板权限、用户范围、审阅流程及数据载荷；客户端现有新旧信封兼容保持不变。
+- **修改文件**：`api/routes/daily-reports.ts`、`tests/daily/daily-report-permissions.test.ts`、`tests/daily/daily-report-audit-atomic.test.ts`、`src/data/latest-changelog-entry.ts`、`src/data/changelog.ts`、`src/data/changelog-recent.ts`，以及版本和更新说明文件。
+- **验证**：日报权限、提交审核原子性与全局搜索定向回归 3 个文件/4 项通过；完整 CI 279 个文件/577 项通过；类型检查、改动文件 ESLint、测试入口（343 个 test/30 个 smoke、356 个唯一引用路径）、版本治理 8 项、更新说明治理 1 项和版本一致性通过。全仓 lint 为 0 errors/191 warnings；生产构建 2906 个模块通过，ContentEditor（821.15 KB）与 Silk（843.46 KB）仍超过 500 KB。
+- **数据库变化**：无数据库结构或生产真实数据变化。
+- **风险说明**：领域冲突错误码按统一合同返回 `CONFLICT`，保留 HTTP 409 和原始提示字段；未发现仓内调用依赖旧日报领域错误码。Android 元数据为 10.1.124 / 100224，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续审计剩余私有读取路由和共享权限错误合同，按真实调用方验证缓存、可见范围和旧客户端兼容。
+
+## 2026-11-23 审计 P1-2/P1-4：日常日报接口缓存保护（v10.1.123，本地，部分完成）
+
+- **改造范围**：日常日报路由最前置 `no-store`，在认证前覆盖个人、团队、搜索、归档、错误与匿名响应；现有权限、日报数据范围、响应载荷、保存与审核流程不变。
+- **修改文件**：`api/routes/daily-reports.ts`、`tests/daily/daily-report-permissions.test.ts`，以及版本与更新说明文件。
+- **验证**：日报权限 HTTP 回归覆盖匿名及个人读取缓存头和既有草稿提交流程；完整 CI 通过 279 个文件、577 项测试；入口核查覆盖 343 个 test、30 个 smoke、279 个 Vitest 文件、356 个脚本路径和 104 项人工/独立环境。类型检查、改动文件 ESLint、版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors、191 warnings）、生产构建（2906 个模块）、版本一致性和差异检查通过。ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：缓存策略仅改变响应头。Android 元数据为 10.1.123 / 100223，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续检查日报及其它私有读取接口的标准错误结果和权限拒绝合同。
+
+## 2026-11-23 审计 P1-2/P1-4：月报与年报读取缓存保护（v10.1.122，本地，部分完成）
+
+- **改造范围**：总结路由最前置 `no-store` 并在认证前设置，覆盖月报、年报、归档、匿名请求和权限拒绝；月报/年报读取通过统一成功 helper，非法年份/月返回 `VALIDATION_ERROR`，保留旧客户端 `message` / `error` 字段。请求状态的既有 no-store、保存幂等、指纹冲突和数据归属规则保持不变。
+- **修改文件**：`api/routes/report-summaries.ts`、`tests/daily/report-summaries-contract.test.ts`，以及版本与更新说明文件。
+- **验证**：总结 HTTP 合同覆盖匿名、月报/年报缓存头和非法周期错误；完整 CI 通过 279 个文件、577 项测试；入口核查覆盖 343 个 test、30 个 smoke、279 个 Vitest 文件、356 个脚本路径和 104 项人工/独立环境。类型检查、改动文件 ESLint、版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors、192 warnings）、生产构建（2906 个模块）、版本一致性和差异检查通过。ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：P1-2 累计 24 个 API 路由文件完成标准响应迁移；其他路由仍需继续审计。Android 元数据为 10.1.122 / 100222，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续检查只读业务接口的缓存与标准结果一致性，优先对照实际调用方回归。
+
+## 2026-11-23 审计 P1-2/P1-4：选题关联资料读取统一响应（v10.1.121，本地，部分完成）
+
+- **改造范围**：`GET /api/topics/:id/resources` 成功响应改用标准信封；选题 ID 错误、无记录、不可见和内部失败使用稳定错误结果。接口保留 `no-store` 且在认证前设置，选题逐条可见检查、资料范围、排序和恢复读取行为不变。客户端使用共享解析器并兼容 `{ data: [...] }` 旧载荷。
+- **修改文件**：`api/routes/topic-resources.ts`、`src/api/topics.ts`、`tests/production/content-topic-assets.test.ts`、`tests/api-contract/recovery-status-cache-client.test.ts`，以及版本与更新说明文件。
+- **验证**：隔离 HTTP/客户端缓存合同 2 项通过；完整 CI 通过 279 个文件、577 项测试；入口核查覆盖 343 个 test、30 个 smoke、279 个 Vitest 文件、356 个脚本路径和 104 项人工/独立环境。类型检查、改动文件 ESLint、版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors、192 warnings）、生产构建（2906 个模块）、版本一致性和差异检查通过。ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：P1-2 累计 23 个 API 路由文件完成标准响应迁移；其余 legacy 路由仍待逐批治理。Android 元数据为 10.1.121 / 100221，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续审计剩余路由的只读缓存策略、权限范围和客户端新旧载荷处理。
+
+## 2026-11-23 审计 P1-2/P1-4：兼容日报接口统一响应与缓存保护（v10.1.120，本地，部分完成）
+
+- **改造范围**：弃用 `/api/reports` 的列表/详情读取改用统一成功信封；缺失日报、越权读取和停用写入返回稳定错误码，并保留旧客户端的 `message` / `error` 字段。路由最前置 `no-store`，覆盖匿名认证失败与权限拒绝；原有成员数据范围、管理员范围、弃用标记与 successor-version 链接不变，POST/PUT/DELETE 仍为 410。
+- **修改文件**：`api/routes/reports.ts`、`shared/schema/error.schema.ts`、`tests/daily/legacy-reports-read-only.test.ts`，以及版本、更新说明和清单记录。
+- **验证**：日报兼容路由隔离 HTTP 回归通过；完整 CI 通过 279 个文件、577 项测试；入口核查覆盖 343 个 test、30 个 smoke、279 个 Vitest 文件、356 个脚本路径和 104 项人工/独立环境。类型检查、改动文件 ESLint、版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors、193 warnings）、生产构建（2906 个模块）、版本一致性与差异检查通过。ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：P1-2 累计 22 个 API 路由文件完成标准响应迁移；其余 legacy 路由继续逐批治理。Android 元数据为 10.1.120 / 100220，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续盘点剩余 legacy 路由，按权限/缓存风险和调用链完整度优先选择只读接口。
+
+## 2026-11-23 审计 P1-2/P1-4：选题、分析与周报导出统一响应（v10.1.119，本地，部分完成）
+
+- **改造范围**：选题导出、数据分析导出和周报读取统一使用 `success/data` 信封；前端客户端解析标准信封并兼容原始对象。导出路由最前置 `no-store`，覆盖认证/权限拒绝；保留 `export:data`、响应数据字段、周报周期和发布指标来源统计。
+- **修改文件**：`api/routes/export.ts`、`src/api/export.ts`、`tests/analytics/publishing-metric-sources.test.ts`，以及版本和更新说明文件。
+- **验证**：三个端点 HTTP/缓存结果、匿名拒绝、`export:data` 权限拒绝、周报指标来源、客户端标准/旧格式及错误提示专项通过；类型检查和目标 ESLint 通过。完整 CI 279 个文件、577 项测试通过；`test:entrypoints` 覆盖 343 个 test、30 个 smoke、279 个 Vitest 文件、356 个脚本路径、104 项人工/独立环境。版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors、193 warnings）、生产构建（2906 个模块）、版本一致性和 `git diff --check` 通过。构建仍提示 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：P1-2 累计 21 个业务 API 路由文件完成标准响应迁移；共享认证/权限中间件已统一，其余 legacy 路由仍待逐批治理。Android 元数据为 10.1.119 / 100219，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续审计剩余 legacy API 路由的响应、缓存和客户端调用，优先迁移权限和数据口径可完整回归的只读接口。
+
+## 2026-11-23 审计 P1-2/P1-4：共享认证与权限错误统一响应（v10.1.118，本地，部分完成）
+
+- **改造范围**：legacy API 的认证、强制改密、角色拒绝和任一/全部权限拒绝统一返回 `success:false`、`error`、`message` 兼容字段与稳定错误码；保留权限拒绝的顶层 `required` 字段。v1 的嵌套错误信封、HTTP 状态、密码修改白名单、账号/角色/权限判定不变。权限查询异常使用固定安全提示并记录错误类别。
+- **修改文件**：`api/utils/response.ts`、`api/middleware/auth.ts`、`api/middleware/permissions.ts`、认证与成就权限 HTTP 合同测试，以及版本与更新说明文件。
+- **验证**：认证/角色/任一权限/全部权限、权限保护写操作、改密后和退出后会话失效、401 恢复及安全错误 HTTP 专项 4 项通过；`npm run check` 与改动文件 ESLint 通过。完整 CI 279 个文件、577 项测试通过；`test:entrypoints` 覆盖 343 个 test、30 个 smoke、279 个 Vitest 文件、356 个脚本路径、104 项人工/独立环境。版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors、193 warnings）、生产构建（2906 个模块）、版本一致性和 `git diff --check` 通过。构建仍提示 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB。
+- **数据库变化**：无数据库结构或真实数据变化。
+- **风险说明**：P1-2 累计 20 个业务路由文件已迁移；共享认证/权限错误已统一，其他 legacy 路由仍需逐批治理。Android 元数据为 10.1.118 / 100218，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续盘点剩余 legacy API 路由，优先迁移低耦合读取接口并保持权限、缓存与客户端恢复规则。
+
+## 2026-11-23 审计 P1-2/P1-4：内容生成与内容 OS 接口统一响应（v10.1.117，本地，部分完成）
+
+- **改造范围**：内容生成（摘要、标题、结构建议、优化建议）和内容 OS（上下文、洞察、状态）共 7 个只读端点改用标准成功/错误信封；两个客户端兼容新旧格式。路由组入口设置 `no-store`，覆盖认证/权限失败；保留 `analytics:view` 与原数据结构。
+- **修改文件**：`api/routes/content-generation.ts`、`api/routes/content-orchestrator.ts`、`src/api/contentGeneration.ts`、`src/api/contentOrchestrator.ts`、`tests/integrity/collaboration-dashboard-access.test.ts`，以及版本、更新说明和改造记录文件。
+- **验证**：隔离 HTTP 覆盖 7 个端点的响应、缓存和客户端新旧格式合同，共 2 项专项测试通过；`npm run check`、目标 ESLint、完整 CI（279 个文件、577 项测试）、入口检查（343 个 test、30 个 smoke、279 个 Vitest 文件、356 个唯一脚本路径、104 项人工/独立环境）、版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors、193 warnings）、生产构建、版本一致性和 `git diff --check` 均通过。构建保留 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB 的既有提示。
+- **数据库变化**：无数据库结构或生产数据变化；HTTP 测试使用临时 SQLite。
+- **风险说明**：P1-2 累计 20 个 API 路由文件完成标准响应迁移；共享认证/权限中间件仍返回旧式错误，其他路由继续逐批治理。Android 元数据为 10.1.117 / 100217，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续审计剩余 P1-2 路由及共享认证/权限错误中间件，逐批保留权限与客户端兼容。
+
+## 2026-11-23 审计 P1-2/P1-4：协作说明与故事线接口统一响应（v10.1.116，本地，部分完成）
+
+- **改造范围**：协作说明和故事线两个只读端点使用标准成功/错误信封；客户端复用协作分析共享解析器并保留旧格式兼容。路由组入口设置 `no-store`，确保认证前的失败响应也不会缓存；保留既有 `analytics:view` 权限。
+- **修改文件**：`api/routes/collaboration-ux.ts`、`tests/integrity/collaboration-dashboard-access.test.ts`，以及版本、更新说明和改造记录文件。
+- **验证**：隔离 HTTP 覆盖说明/叙事响应、缓存头和页面客户端新旧格式兼容，共 2 项专项测试通过；`npm run check`、目标 ESLint、完整 CI（279 个文件、577 项测试）、入口检查（343 个 test、30 个 smoke、279 个 Vitest 文件、356 个唯一脚本路径、104 项人工/独立环境）、版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors、193 warnings）、生产构建、版本一致性和 `git diff --check` 均通过。构建保留 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB 的既有提示。
+- **数据库变化**：无数据库结构或生产数据变化；HTTP 测试使用临时 SQLite。
+- **风险说明**：P1-2 累计 18 个 API 路由文件完成标准响应迁移；共享认证/权限中间件仍返回旧式错误，其他路由继续逐批治理。Android 元数据为 10.1.116 / 100216，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续审计 P1-2 剩余路由和共享认证/权限错误中间件，分批保留客户端兼容。
+
+## 2026-11-23 审计 P1-2/P1-4：内容智能与协作分析接口统一响应（v10.1.115，本地，部分完成）
+
+- **改造范围**：内容智能的演化、影响、质量分析及协作看板的时间轴、回放、统计共 6 个只读端点使用标准成功/错误信封；客户端改用共享解析器并兼容旧格式。全部端点设置 `no-store`；保留 `analytics:view` 权限、协作看板逐条文档可见检查和既有分析数据结构。路由异常使用固定安全提示并仅记录错误类别。
+- **修改文件**：`api/routes/content-intelligence.ts`、`api/routes/collaboration-dashboard.ts`、`src/api/contentIntelligence.ts`、`src/api/collaborationDashboard.ts`、`tests/integrity/collaboration-dashboard-access.test.ts`，以及版本、更新说明和改造记录文件。
+- **验证**：隔离 HTTP 回归覆盖六端点响应/缓存、协作文档可见/拒绝；客户端合同覆盖标准信封、旧格式兼容和安全错误，共 2 项专项测试通过。`npm run check`、目标 ESLint、完整 CI（279 个文件、577 项测试）、入口检查（343 个 test、30 个 smoke、279 个 Vitest 文件、356 个唯一脚本路径、104 项人工/独立环境）、版本治理 8 项、更新说明治理 1 项、全仓 lint（0 errors、193 warnings）、生产构建、版本一致性和 `git diff --check` 均通过。构建保留 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB 的既有提示。
+- **数据库变化**：无数据库结构或生产数据变化；HTTP 回归使用临时 SQLite。
+- **风险说明**：P1-2 累计 16 个 API 路由文件完成标准响应迁移；共享认证/权限中间件仍返回旧式错误，其他路由继续逐批处理。Android 元数据为 10.1.115 / 100215，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：完成本批完整门禁，再继续审计 P1-2 剩余路由和共享错误中间件。
+
+## 2026-11-23 审计 P1-2/P1-4：首页工作台接口统一响应（v10.1.114，本地，部分完成）
+
+- **改造范围**：`home-attention` 和 `home-activity` 使用标准成功/错误响应，客户端保留旧格式兼容。加入 `no-store`，保持人员/选题/稿件的既有权限范围、统计、排序和预览限制；服务端异常使用安全提示及错误类别日志，两个可选复盘摘要回退记录错误类别后继续提供部分工作台。
+- **修改文件**：`api/routes/home-dashboard.ts`、`src/api/homeDashboard.ts`、`tests/home/home-dashboard.test.ts`、`tests/home/home-activity-client-contract.test.ts`，以及版本、更新说明和改造记录文件。
+- **验证**：工作台范围 HTTP 回归 1 项、客户端新旧格式/失败提示契约 5 项通过；`npm run check`、改动文件 ESLint、版本检查、版本治理 8 项、更新说明治理 1 项、`test:entrypoints`（343 个 test、30 个 smoke、279 个 Vitest 文件、356 个唯一脚本路径、104 项人工/独立环境）、完整 CI（279 个文件、576 项测试）、全仓 lint（0 errors、193 warnings）、生产构建和 `git diff --check` 通过。构建仍提示 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB。
+- **数据库变化**：无数据库结构或生产数据变化；HTTP 回归使用临时 SQLite。
+- **风险说明**：P1-2 累计 14 个 API 路由文件完成标准响应迁移；其他路由与共享中间件仍待逐批核查。Android 元数据为 10.1.114 / 100214，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：运行完整 CI、版本与更新说明治理、入口检查、全仓 lint 和生产构建，再继续清单中剩余路由及未完成项。
+
+## 2026-11-23 审计 P1-2/P1-4：月报与年报保存结果核实统一响应（v10.1.113，本地，部分完成）
+
+- **改造范围**：月报/年报只读保存状态端点将 `processed`、`not_found` 与指纹冲突改用统一成功/错误结构；客户端兼容旧式回包。保留请求用户和周期隔离、恢复快照、回执指纹核验及 `no-store`。
+- **修改文件**：`api/routes/report-summaries.ts`、`src/api/dailyReports.ts`、`api/openapi.ts`、`shared/schema/error.schema.ts`、`tests/daily/report-summaries-contract.test.ts`、`tests/api-contract/recovery-status-cache-client.test.ts`，以及版本、更新说明和改造记录文件。
+- **验证**：总结状态 HTTP 合同与客户端兼容定向测试 2 个文件、2 项通过；`npm run check`、改动文件 ESLint、版本检查、版本治理 8 项、更新说明治理 1 项、`test:entrypoints`（343 个 test、30 个 smoke、279 个 Vitest 文件、356 个唯一脚本路径、104 项人工/独立环境）、完整 CI（279 个文件、574 项测试）、全仓 lint（0 errors、194 warnings）、生产构建和 `git diff --check` 通过。第一次完整 CI 因版本资料和 Android 元数据未同步有 3 项门禁失败，补齐版本历史后完整复跑全部通过。构建仍提示 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB。
+- **数据库变化**：无结构或生产数据变化；测试使用临时 SQLite。
+- **风险说明**：P1-2 累计 13 个路由文件完成标准响应迁移；本批只统一总结保存状态核实端点，不据此扩大计数。其他 API 路由和共享中间件仍待治理。Android 元数据已同步至 10.1.113 / 100213，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：复跑版本与更新说明门禁、完整 CI、生产构建；之后继续检查其他路由及清单未完成项。
+
+## 2026-11-23 审计 P1-2/P1-4：日历与统计接口统一响应（v10.1.112，本地，部分完成）
+
+- **改造范围**：`calendar.ts` 和 `analytics.ts` 路由统一成功/错误信封，客户端兼容新旧格式。日历保留个人/选题访问范围、请求幂等键、冲突代码、删除墓碑、`no-store` 恢复核实与禁止删除后重建；统计保留发布记录指标汇总、来源优先级、选题归属校验和手工补充字段事务。服务器异常返回固定安全提示并只记录错误类别。
+- **修改文件**：`api/routes/calendar.ts`、`api/routes/analytics.ts`、`src/api/calendar.ts`、`src/api/analytics.ts`、`api/utils/response.ts`、`shared/schema/error.schema.ts`、`tests/calendar/calendar-permissions.test.ts`、`tests/analytics/analytics-write-scope.test.ts`、`tests/analytics/publishing-metric-sources.test.ts`、`tests/browser/calendar-month-request-race.spec.ts`，以及版本、更新说明和改造进度文件。
+- **数据库变化**：无数据库结构或真实数据变化；测试使用临时 SQLite。
+- **验证**：日历权限/幂等与墓碑、统计来源/写入范围、API 合同专项共 4 个文件、4 项测试通过；完整 CI 279 个文件、574 项测试通过。测试入口核对 343 个 test、30 个 smoke、279 个 Vitest 文件、356 个唯一路径和 104 项人工/独立环境。`npm run check -- --pretty false`、目标 ESLint、版本治理 8 项、更新说明治理 1 项、全局 lint（0 errors、195 warnings）、生产构建和 `git diff --check` 通过。浏览器自动化因 macOS Chromium `bootstrap_check_in` 权限 1100 未进入断言；构建仍提示 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB。
+- **风险说明**：P1-2 累计迁移 13 个 API 路由文件；其他路由和共享认证/权限中间件仍待逐批治理。浏览器交互未取得本机自动化证据，页面契约由标准信封 HTTP 回归及客户端兼容测试覆盖。Android 元数据为 10.1.112 / 100212，未构建 APK；本地未提交、推送或部署。
+- **下一阶段**：继续迁移剩余 P1-2 路由并核对共享中间件错误响应，同时推进清单中其余未完成的改造项。
+
+## 2026-11-23 审计 P1-2/P1-4：系统设置与番茄钟接口统一响应（v10.1.111，本地，部分完成）
+
+- **改造范围**：系统设置公开读取、权限读取与更新，以及番茄钟开始、放弃、完成、当前状态、统计和排行榜改用标准成功/错误信封。客户端解包新响应并兼容旧格式。服务端异常改为固定安全提示与错误类别日志；设置损坏 JSON 的默认值回退、事务内分区合并、保存结果不明时只读核实均保留。番茄钟的并发开始、操作者隔离、取消/完成冲突、状态核实、排行榜姓名脱敏和丢失响应恢复均保留。
+- **验证**：系统设置与番茄钟回归 2 个文件、5 项通过；完整 CI 通过 279 个文件、574 项测试。入口检查通过 343 个 test、30 个 smoke，核对 279 个 Vitest include、356 个唯一脚本路径和 104 项人工/独立环境。`npm run check`、改动文件 ESLint、`version:check`、版本治理、更新说明治理、生产构建和差异检查通过。构建仍提示 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB。
+- **边界**：P1-2 累计 11 个路由文件完成本批或先前迁移，其他路由与共享认证/权限中间件错误格式仍需继续核对；不据此宣称全 API 契约已经收敛。无数据库结构或真实数据变化；测试仅使用临时 SQLite。Android 元数据为 10.1.111 / 100211，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-19 审计 P1-4：前端空 catch 可诊断化（v10.1.110，本地，部分完成）
+
+- **改造范围**：外观偏好恢复遇到损坏 JSON 或本地存储异常时保留当前内存配置，使用安全日志仅记录错误类别；SplitText 的两处 `revert()` 异常同样记录错误类别并继续 React 清理。API、src、shared 的 TypeScript 空 catch 检查改为 ESLint 阻断；原有有原因注释的显式回退保留。本批消除 3 处真实空 catch。
+- **验证**：目标回归 2 个文件、6 项通过；完整 CI 279 个文件、571 项通过；`test:entrypoints` 核对 343 个 test、30 个 smoke、279 个 Vitest include、356 个唯一脚本路径和 104 项人工/独立环境检查。`npm run check`、`npx eslint api src shared --quiet`、全局 lint（0 errors、197 warnings）、`version:check`、版本治理 8 项、更新说明治理 1 项、生产构建和 `git diff --check` 通过；API、src、shared 的空 catch 扫描为 0。生产构建仍提示 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB。
+- **边界**：P1-4 原审计验收条件已满足：API 空 catch 为 0，8 个注释型例外按原因为兼容密钥回退、浏览器资源关闭和畸形 Cookie 处理并逐项记录；API、Web、shared 的空 catch 由 ESLint 阻断。无数据库或 API 契约变化；未连接真实服务。Android 元数据为 10.1.110 / 100210，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P1-4：日报/年度总结迁移错误传播（v10.1.109，本地，部分完成）
+
+- **改造范围**：旧版日报/年度总结字段升级前先检查现有列，只跳过已存在字段；表缺失或其他 `ALTER TABLE` 错误继续向上抛出。删除凭据格式识别中的无效空 catch，保留派生密钥与 32 字节 Base64 密钥兼容。API 空白 catch 已清零；余下 8 个注释型 catch 已逐项登记：`credentialCrypto.ts` 1 处（兼容密钥候选失败后继续尝试）；`douyin-playwright.ts`、`douyin-playwright-v2.ts`、`douyin-playwright-v3.ts` 各 2 处（浏览器资源关闭失败不阻断任务状态落库）；`auth.v1.controller.ts` 1 处（畸形 Cookie 按缺少凭据处理）。
+- **验证**：新增临时 SQLite 回归，验证部分字段、旧数据、默认值、重复运行及真实结构错误传播；新增凭据解密回归覆盖两种密钥格式与固定安全错误。两项均进入 Vitest/CI。完整 CI 通过 279 个文件、570 项测试；入口检查通过 343 个测试命令、30 个 smoke 命令，Vitest include 279 个文件。`npm run check`、API ESLint `no-empty` 阻断检查、版本/更新说明治理、生产构建和差异检查通过。
+- **边界**：未执行生产迁移或改动任何生产数据；无 schema 变化。P1-4 的 API 空 catch 已为 0，但其他静默回退和前端/服务层错误路径仍需按审计逐批核查。Android 元数据为 10.1.109 / 100209，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P1-2/P1-4：选题模板接口统一响应（v10.1.108，本地，部分完成）
+
+- **改造范围**：模板列表、创建、更新、删除及结果核实改用标准成功/错误信封；客户端统一解包标准响应，同时兼容旧格式。保留 `system:template` 权限、基线比较、请求编号幂等、回执隔离、旧调用与无数据库变化。
+- **验证**：模板恢复 HTTP、API 合同、权限/完整性合同和类型检查通过；目标 ESLint 通过。Playwright MCP 隔离页面完成新增、编辑、删除，响应正常且控制台错误为 0。项目自动化浏览器脚本未能启动 Chromium，macOS 拒绝其进程消息端口权限。完整 CI 通过 277 个测试文件、568 项测试；测试入口、版本/更新说明治理、生产构建和差异检查通过；ContentEditor 与 Silk 仍提示超过 500 KB。
+- **边界**：P1-2 累计 9 个路由文件采用标准信封，其他路由和 P1-4 异常仍待逐批处理。Android 元数据为 10.1.108 / 100208，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P1-2/P1-4：匿名意见接口统一响应（v10.1.107，本地，部分完成）
+
+- **改造范围**：匿名意见公开/管理列表、提交、更新、删除及三类恢复状态读取统一成功/错误信封；保留旧客户端可读取的 `data` 形状和现有 HTTP 状态。内部异常返回固定安全提示并仅记录错误类别。匿名提交回执继续不自动过期，删除意见时在原子事务中清除提交回执；更新/删除仍按操作者、目标和请求编号隔离并保持幂等。
+- **验证**：提交、更新、删除恢复 HTTP 合同 3 项、匿名意见旧合同 1 项及 OpenAPI/API 合同 1 项通过；`npm run test:ci` 通过 277 个文件、568 项测试。入口检查核对 343 个 `test:*`、30 个 `smoke:*`、277 个 Vitest include 文件、356 个唯一引用路径和 104 项人工/独立环境。类型检查、改动文件 ESLint（0 errors/0 warnings）、版本一致性、版本治理 8 项、更新说明治理 1 项和差异检查通过。生产构建通过，ContentEditor（821.15 KB）和 Silk（843.46 KB）仍超过 500 KB。
+- **边界**：P1-2 累计 8 个路由文件采用标准信封，其他路由仍待迁移；P1-4 仍有其他异常路径需逐批核查。无数据库变化；Android 元数据为 10.1.107 / 100207，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P1-2/P1-4：消息与成就接口统一响应（v10.1.106，本地，部分完成）
+
+- **改造范围**：`messages.ts` 与 `achievements.ts` 统一成功/错误信封；消息和成就客户端兼容标准信封及旧格式。消息分页保留当前用户汇总、分页元数据、状态核实和幂等清空/已读结果；成就检查的并发授予、通知唯一性及播种事务不变。消息列表、未读计数和恢复状态读取均设置 `no-store`；服务端异常使用安全提示并记录错误类别，不返回内部细节。
+- **验证**：消息分页/过滤/用户隔离/缓存/幂等恢复、成就并发授予与播种回滚、客户端新旧格式合同，以及响应适配器专项共 5 个测试文件、7 项测试通过。`npm run test:ci` 通过 277 个测试文件、568 项测试；`npm run test:entrypoints` 通过，核对 343 个 `test:*`、30 个 `smoke:*` 入口、277 个 Vitest include 文件和 356 个唯一引用路径，104 项留在人工/独立环境。类型检查、版本一致性、`git diff --check` 通过；改动文件 ESLint 为 0 errors、20 warnings。生产构建通过，仍提示 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB。
+- **边界**：P1-2 已迁移用户、角色、权限、公告、通知、消息和成就共 7 个路由文件，其他 API 路由仍待逐批处理；P1-4 其他异常路径仍需继续核查。无数据库变化；Android 元数据为 10.1.106 / 100206，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P1-2/P1-4：公告与通知接口统一响应（v10.1.105，本地，部分完成）
+
+- **改造范围**：公告列表、创建状态、创建/更新/删除及通知偏好、渠道、事件和移动设备登记/注销改为统一成功/错误信封；公告与通知客户端继续兼容旧响应。移动端后台设备登记/注销失败只记录安全错误类别，不记录推送令牌。原有公告请求编号幂等、删除墓碑、权限与通知偏好事务语义不变。
+- **验证**：`test:notification-settings-load`、`test:mobile-device-registry`、`test:client-logger`、公告创建幂等 HTTP 和公告客户端合同均通过。Playwright MCP 本地隔离夹具验证公告列表/创建及通知偏好读取/保存，网络请求符合预期，控制台错误为 0；无真实数据库或业务数据写入。`npm run check -- --pretty false`、目标 ESLint、`version:check`、版本治理 8 项、更新说明治理、`npm run build` 和 `git diff --check` 通过。
+- **边界**：P1-2 已迁移用户、角色、权限、公告、通知共 5 个路由文件，其余路由仍待逐批处理；P1-4 仍需逐项检查其他静默异常。生产构建仍提示 ContentEditor（821.15 KB）和 Silk（843.46 KB）超过 500 KB。Chrome DevTools MCP 因浏览器配置正被占用而未执行；本轮页面检查使用 Playwright MCP。无数据库变化。Android 元数据为 10.1.105 / 100205，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P1-2/P1-4：用户管理接口统一响应（v10.1.104，本地，部分完成）
+
+- **改造范围**：`api/routes/users.ts` 的用户列表/详情、可分配角色、操作/活动日志、创建/更新/删除及幂等结果查询统一使用成功/错误信封；分页数组进入 `data`，页码/页长/总数进入 `pagination`。服务端 11 个空 catch 改为安全错误响应与操作分类日志，保留三个用户请求冲突代码。`src/api/users.ts` 解包新格式、将分页元数据还原为既有业务调用形状并兼容旧格式；全局搜索同步解包用户结果。
+- **验证**：用户变更和审计事务、会话撤销、列表分页与搜索、客户端新旧格式、请求结果核实及用户请求冲突测试通过；角色/权限与 API 合同回归通过。Playwright 隔离浏览器夹具使用标准响应，验证人员管理视图切换、搜索、响应式触控尺寸及表单打开关闭，零业务写入、无浏览器错误。`npm run check`、目标 ESLint、版本治理、更新说明治理和 `npm run build` 通过。
+- **边界**：P1-2 本批含用户、角色、权限 3 个路由文件，其他路由仍待迁移；P1-4 其他空 catch 仍待逐项处理。构建仍提示 ContentEditor（821.15 KB）与 Silk（843.46 KB）超过 500 KB。无数据库变化，未连接真实 API/Socket。Android 元数据为 10.1.104 / 100204，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P1-2/P1-4：角色管理接口统一响应（v10.1.103，本地，部分完成）
+
+- **改造范围**：角色列表/详情、用户角色读取/分配和角色创建/更新/删除，以及权限列表、当前用户权限、权限创建/删除全部改用标准成功/错误信封。权限客户端、`usePermission` 和角色管理页解包标准 `data`，并继续接受旧版原始数组/对象。服务端异常使用固定安全文案、错误码、操作名及错误类型日志，不序列化异常内容；验证错误返回统一失败信封。
+- **验证**：角色和权限响应形状、审计原子、RBAC 与 API 合同通过；临时 SQLite 注入权限创建异常验证固定安全响应，权限占用时拒绝删除。隔离 Playwright 的角色/权限夹具使用新响应信封，浏览器流程通过，覆盖 320/390px、角色创建/更新/删除、失败恢复和无重复提交。类型检查、目标 ESLint 与 `git diff --check` 通过。
+- **边界**：P1-2 本批迁移 2 个路由文件，其他 API 路由仍需按调用关系逐批处理。未修改数据库结构或真实数据，未连接真实 API/Socket。Android 元数据为 10.1.103 / 100203，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 B4/B8/P2-3：触控目标、角色操作审计与只读编辑器按需加载（v10.1.102，本地，部分完成）
+
+- **改造范围**：全局通知关闭按钮提供 40×40px 触控区域和明确名称；角色授予/替换及角色新增、更新、删除在现有数据库事务中写入最小化操作记录，日志失败时完整回滚角色变更；只读稿件快照不加载工具栏、批注浮栏或右键菜单，切换编辑态后再加载，并保持正文编辑器实例稳定。
+- **验证**：角色变更审计原子合同 1/1、编辑器合同 11/11 通过；隔离 Playwright/Chromium 在亮暗主题及 320、390、1440px 验证灵感列表、分类读取失败重试、空结果恢复、通知关闭控件尺寸和横向溢出。类型检查、改动文件 ESLint、版本一致性、更新说明治理、版本治理 8/8、生产构建及差异检查通过。
+- **边界**：构建仍提示 ContentEditor（821.15 KB）与 Silk（843.46 KB）功能块超过 500 KB，P2-3 继续推进；未连接真实 API/Socket。无数据库结构变化或真实业务数据写入。Android 元数据为 10.1.102 / 100202，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P1-5/P2-3：测试入口归属与编辑内容按需加载（v10.1.101，本地）
+
+- **改造范围**：P1-5 新增测试入口分类清单和门禁，精确覆盖 343 个 `test:*`、30 个 `smoke:*`，分类组按脚本名集合 SHA-256 固定；校验源文件、CI job 真实命令、Vitest include、聚合依赖和循环，以及人工项的负责人/原因/前置条件。263 个核心 Vitest 命令继续通过 `core-security-contract/test:coverage` 执行；浏览器、真实环境、Agent 包和 smoke 仍留在其实际责任范围。P2-3 将最近三条更新抽到独立模块；移动端展开更新说明时只加载这三条，完整历史仍与设置中心共用数据定义。弃用的 `RichTextEditor` 只在 `mode="legacy"` 时加载，保留 TopicDetail 兼容分支。
+- **验证**：`npm run test:entrypoints` 精确核对 343/30 个入口，277 个 Vitest include 文件，356 个唯一脚本引用路径；104 项明确保留在人工/独立环境。分类合同、编辑器合同、更新说明治理和版本治理共 4 个文件、26 项测试通过；`npm run check`、目标 ESLint、`npm run version:check`、生产构建及 `git diff --check` 通过。最近更新按需数据 651 B + 当前摘要 291 B，共 942 B；此前完整更新列表模块约 332 KB，展开时减少约 331 KB（约 99.7%）。设置中心完整历史块为 342,489 B。ContentEditor 主块从修改前 957,680 B 降至 930,771 B（减少 26,909 B）；旧版兼容编辑器独立为 29,119 B 按需块。ContentEditor（930.77 KB）和 Silk（843.46 KB）仍有构建大块提示。
+- **边界**：静态清单只核对执行归属，不代替浏览器/真实环境命令实际运行；本轮未连接真实 API、Socket 或业务账号。无权限、数据库或真实业务数据变化。Android 元数据为 10.1.101 / 100201，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P1-8：系统运行与数据库配置收敛（v10.1.100，本地）
+
+- **改造范围**：将环境、日志级别、安卓推送开关、Creator Agent 绑定密钥、实例标识、数据库路径兼容优先级及备份锁路径解析集中到 `api/config`。保留 NODE_ENV/LOG_LEVEL 默认值、精确布尔开关、`XMT_DB_PATH` > `DATABASE_PATH` > file URL 优先级，以及备份锁仅参考 `XMT_DB_PATH` 的既有行为。与 v10.1.97–10.1.99 累计迁移 42 处 `process.env.KEY` 直读；当前 API 中 `process.env` 仅存在于 `api/config/`。旧别名仍兼容，并在启动时打印目标新变量名。
+- **配置合同**：81 个 API 环境变量集中登记于 `environment-manifest.ts`，合同自动扫描 API 源文件并核对 `.env.example`，同时断言 `process.env` 配置外命中为 0。运行环境文件白名单接受现存兼容别名；测试确认四个别名均只打印变量名及对应新名称，不输出变量值。
+- **验证**：配置合同 16/16、运行环境加载器 3/3；认证 rollout、Web Auth、认证 metrics、Socket 合同、协作协调、限流及备份清单/锁/恢复共 9 个回归入口通过。`npm run build`、版本一致性和 `git diff --check` 通过；改动文件 ESLint 0 errors、5 条既有 warnings。构建仍提示 ContentEditor（957.68 KB）和 Silk（843.46 KB）动态块较大。
+- **边界**：只调整本地 API 配置读取；没有改动生产环境、生产数据库或备份文件。未提交、推送或部署；Android 仅同步版本号，未构建 APK。
+
+## 2026-11-18 审计 P1-8：抖音开放平台配置收敛（v10.1.99，本地）
+
+- **改造范围**：将抖音 Client Key/Secret、回调地址、Webhook 密钥及创作者报表模式迁入 `api/config/douyin-runtime.ts`。OAuth 配置调用和报表模式沿用原环境变量名、空凭据默认值、模式回退与每次调用读取行为。
+- **验证**：三组配置合同 8/8、既有抖音报表周期/新鲜度回归 2/2 通过；`npm run build`、版本一致性与 `git diff --check` 通过。改动文件 ESLint 0 errors、5 条既有 warnings；生产构建继续提示 ContentEditor（957.68 KB）和 Silk（843.46 KB）动态块较大。P1-8 其它 API 环境变量读取未整体迁完。
+- **边界**：无生产配置、外部平台、数据库或真实业务数据更改；本地未提交、推送或部署。Android 仅同步版本号，未构建 APK。
+
+## 2026-11-18 审计 P1-8：JWT 与社媒审核配置收敛（v10.1.98，本地）
+
+- **改造范围**：在 `api/config` 增加 JWT 与社媒审核运行配置解析器。JWT 密钥、V1 issuer/audience、浏览器用户资料目录、浏览器执行路径、CDP 地址、采集无头模式、抖音创作者中心地址、凭据密钥和采集调度开关统一集中读取；迁移 20 处直接环境变量读取，保留原变量名、默认值、空值回退、密钥原始值和开关行为。
+- **验证**：两组配置合同覆盖 JWT 默认值/密钥错误以及社媒浏览器路径/凭据/无头模式/定时任务开关；均使用注入环境，不触碰生产环境变量。P1-8 其它 API 模块仍需逐域迁移。
+- **生产清理复核**：当前没有独立 Codex/Chrome 可执行文件或运行进程；`codex` Linux 账号拥有 `/www/wwwroot/xmt` 项目文件并留有部署 sudo 规则，必须保留。XMT 配置引用的 social-review 浏览器资料保留。Snap 仅有当前活动修订，无旧包/快照；Hermes 是完整独立应用，保留其 Codex/浏览器功能文件。XMT API 健康检查返回 200，Shuike 与 Caddy 均 active。本轮无安全删除目标，未重启或改动生产服务。
+- **边界**：本地未提交、推送或部署；无数据库结构、权限或真实业务数据变化。Android 仍按专项后置，仅同步版本号，未构建 APK。
+
+## 2026-11-18 审计 P1-8：JWT 运行配置收敛（v10.1.97，本地）
+
+- **改造范围**：新增 `api/config/jwt-runtime.ts`，集中读取 `JWT_SECRET`、`JWT_V1_ISSUER`、`JWT_V1_AUDIENCE`。登录令牌服务与用户、公告写入指纹使用同一配置入口；保持 issuer/audience 默认值、空密钥错误标识、issuer/audience trim 规则与密钥原始值语义。
+- **验证范围**：新增配置合同覆盖默认值、空值、发行者/受众 trim 与缺失密钥错误；P1-8 其它直接读取环境变量的 API 模块仍需逐域迁移。
+- **生产清理复核**：当前没有独立 Codex/Chrome 可执行文件或运行进程；`codex` Linux 账号拥有 `/www/wwwroot/xmt` 项目文件并留有部署 sudo 规则，必须保留。XMT 配置引用的 social-review 浏览器资料保留。Snap 仅有当前活动修订，无旧包/快照；Hermes 是完整独立应用，保留其 Codex/浏览器功能文件。XMT API 健康检查返回 200，Shuike 与 Caddy 均 active。本轮无安全删除目标，未重启或改动生产服务。
+- **边界**：本地未提交、推送或部署；无数据库结构、权限或真实业务数据变化。Android 仍按专项后置，仅同步版本号，未构建 APK。
+
+## 2026-11-18 审计 P2-3：内容生产和选题路由依赖拆分（v10.1.96，本地，部分完成）
+
+- **改造范围**：将 AddTopic、Topics、ShootingDetail、PublishingDetail、ProductionDetail、ProductionSourceSnapshot 的工作流 API、编辑器、预览、历史、来源、协作监听、审阅/资料面板和确认窗口拆出页面静态依赖；保留原有保存恢复、权限、只读和错误处理逻辑。
+- **体积证据**：根据生产构建 manifest 递归统计 `index.html` 与路由静态 `imports`（不包含 `dynamicImports`）。6 个主要路由当前分别为 AddTopic 477,170、Topics 490,325、ShootingDetail 460,759、PublishingDetail 468,538、ProductionDetail 498,013、ProductionSourceSnapshot 410,468 字节。ProductionDetail 从 1,602,820 降至 498,013，AddTopic 从约 1,516,992 降至 477,170，ShootingDetail 从约 1,496,927 降至 460,759，PublishingDetail 从 1,452,551 降至 468,538，ProductionSourceSnapshot 从 1,448,547 降至 410,468。按 App.tsx 路由表映射 58 个入口，57 个低于 500,000 字节；唯一超预算项为 MobileProductionEditor（1,518,380 字节），留待 Android 专项。
+- **浏览器验收**：Playwright MCP 使用隔离合成 API 数据确认 AddTopic 编辑器在滚动到大纲后加载；PublishingDetail 在点击“编辑剧本”后加载编辑器；Topics 在打开看板选题时才加载 workflow API；ShootingDetail 显示稿件；ProductionSourceSnapshot 显示来源正文并移除注入的 script/onerror；ProductionDetail 显示创作记录。各流程没有业务写入或页面运行时异常。本地预览没有 API/Socket 服务，Socket.IO 请求返回 404；真实 API 与实时链路未验收。Chrome DevTools MCP 因其配置目录中已有浏览器实例而无法启动，本轮使用 Playwright MCP。
+- **边界与清理**：本轮 `npm run build`、`npx vite build --manifest`、版本一致性检查和差异检查通过；目标 ESLint 在本轮版本记录变更前通过。构建仍提示 ContentEditor（957.68 KB）与 Silk（843.46 KB）动态块较大。生产机没有独立 Codex 或 Chrome 安装、命令、运行进程、服务或计划任务；清理了 social-review 浏览器资料中可重建且未被引用的缓存，保留 XMT 配置实际引用的用户资料。Snap 没有旧修订包、缓存包或快照可删除，只保留当前运行修订；未手动改 Snap 内部状态。还保留 `/root/.hermes` 与 `/usr/local/lib/hermes-agent` 的完整 Hermes 安装，其中包含 Codex/浏览器功能；现场核查未发现 Hermes 服务、进程、计划任务或 PM2 项目引用。没有删除这套独立产品目录，以免拆坏其余功能。XMT、Shuike、Caddy 运行未受影响；未重启或部署生产 XMT 服务。本地未提交、推送或部署。
+
+## 2026-11-18 审计 P2-3：选题详情按需加载（v10.1.95，本地，部分完成）
+
+- **改造范围**：大纲编辑器仅在编辑时加载；安全 HTML 预览、关联资料与内容维度仅在接近视口时加载；页面的确认弹窗仅在打开时挂载。将只读创作恢复记录解析拆到轻量模块，创作交接逻辑及 workflow API 留在用户触发操作后加载。编辑、权限、手动保存、恢复状态和已有稿件处理语义保持不变。
+- **验证**：生产静态依赖图中 TopicDetail 从 1,573,301 字节降至 472,912 字节，减少 1,100,389 字节，低于 500,000 字节预算 27,088 字节；生产交接与 workflow API 不在静态依赖图。Playwright MCP 生产预览使用隔离合成数据确认首屏不请求编辑器、消毒预览、资料/内容维度面板、弹窗及创作交接模块；滚动后预览消毒器和面板按需加载，点击编辑后加载编辑器，只有打开未保存提示时才加载 BaseModal，只有进入已有稿件时才加载交接与 workflow 模块。恶意脚本与 onerror 属性被移除，合成已有稿件路径无业务写入、无页面运行时异常。`npm run check`、目标 ESLint（0 errors，6 条既有 warnings）、`tests/topics/topic-production-handoff.test.ts`（8 项）、`npm run build` 与路由图检查通过。
+- **边界**：真实 API/Socket 未验收；静态预览的 Socket.IO 请求返回 500。P2-3 全局仍开放，其他页面与功能块还需继续治理；生产构建仍提示 ContentEditor（958.63 KB）和 Silk（843.46 KB）动态块较大。无业务 API、权限、数据库结构或真实数据变化。Android 元数据为 10.1.95 / 100195，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-18 审计 P2-3：移动端选题与资料详情按需加载（v10.1.94，本地，部分完成）
+
+- **改造范围**：移动端选题页先加载列表，只有切换看板时才加载看板组件。资料详情页将编辑窗口与删除确认窗口改为按需加载；移除这些页面的基础组件 barrel 导入，避免提前加载弹窗依赖。业务请求、权限、确认步骤和资料保存规则不变。
+- **验证**：生产构建依赖图中，MobileTopics 静态 JavaScript 依赖由 500,266 字节降至 420,810 字节（减少 79,456 字节）；ResourceDetail 由 504,701 字节降至 486,799 字节（减少 17,902 字节），均低于 500,000 字节。390×844 Playwright MCP 合成接口页面确认列表初始不请求 TopicsBoardView，点击“看板”后加载并显示选题；资料详情初始不请求编辑/确认窗口，点击编辑与删除后分别请求对应模块并显示窗口；取消删除，未产生业务写入，页面脚本无异常。选题状态恢复、看板导航、资料更新恢复和删除恢复 4 个测试文件共 11 项通过；类型检查、改动文件 ESLint、版本治理 8 项、更新说明治理、353 个测试入口、生产构建和差异检查通过。
+- **边界**：浏览器验收仅使用合成用户及隔离 API 响应；真实 API、Socket 和 Android 原生包未验收。构建仍提示 Silk（843.46 KB）与 ContentEditor（958.51 KB）功能块超过 500 KB，P2-3 仍有其它路由待治理。无业务 API、权限、数据库结构或真实数据变化。Android 元数据为 10.1.94 / 100194，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P2-3：发布管理窗口按需加载（v10.1.93，本地，部分完成）
+
+- **改造范围**：发布管理页的创建/编辑表单容器、抖音关联窗口与删除确认窗口仅在用户触发对应操作时加载；窗口加载期间显示可读的状态提示。业务请求和权限逻辑不变。
+- **验证**：构建依赖图显示，发布管理页静态 JavaScript 依赖从 501,822 字节降至 494,723 字节，低于 500,000 字节预算。发布创建与抖音关联回归 2 个文件、2 项测试通过；生产构建（含 TypeScript 检查）、改动文件 ESLint、版本一致性、版本治理 8 项、更新说明治理、353 个测试入口和差异检查通过。Playwright MCP 隔离合成数据确认：首屏没有 BaseModal、ConfirmModal、FormModal 请求；打开新增表单后加载 FormModal/BaseModal，点击删除后加载 ConfirmModal，打开抖音关联后加载 BaseModal，三个窗口均正常显示且无页面脚本异常。只用合成账号和数据，取消删除，没有发出业务写入。构建仍提示 Silk（843.46 KB）与 ContentEditor（958.51 KB）两个功能专用块较大。
+- **边界**：本地 API 与 Socket.IO 服务未启动，Socket.IO 请求返回 500；真实 API 与实时链路验收未执行。其它路由预算继续核查。无 API、权限、数据库或业务数据变化。Android 元数据为 10.1.93 / 100193，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P2-3：复盘详情按需加载（v10.1.92，本地，部分完成）
+
+- **改造范围**：复盘详情页的确认窗口仅在触发发布、归档、替换指标快照或放弃未保存结论时加载；行动项详情抽屉仅在用户打开行动项时加载。
+- **验证**：构建依赖图显示静态 JavaScript 依赖由 500,037 字节降至 497,651 字节，低于 500,000 字节预算。复盘权限与状态恢复回归 2 个文件、6 项测试通过；类型检查、改动文件 ESLint、版本与更新说明治理、353 个测试入口检查、生产构建、版本与更新说明治理及差异检查通过。
+- **边界**：真实 API 冒烟未执行（缺少 TOKEN/API_BASE_URL）；其它非编辑路由与真实接口浏览器验收继续推进。Silk 与 ContentEditor 仍是功能专用大块，构建继续提示它们超过 500 KB。Android 原生包未验收。无业务 API、权限、数据库结构或真实数据变化；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P2-3：移动端个人页更新历史按需加载（v10.1.91，本地，部分完成）
+
+- **改造范围**：移动端“我的”页将版本历史改为首次展开时动态加载；保留 3 条最近更新，并补充加载中、失败和重试状态。
+- **验证**：P2-3 包体积优化：移动端“我的”页的更新历史改为展开后读取，首屏只加载账号与设置内容；仍保留最近 3 个版本，加载失败时提供重试。构建依赖图中，登录页 JS 为 410,526 字节，桌面首页 422,934 字节，移动首页 428,834 字节，移动“我的”页 401,366 字节，通知设置页 499,543 字节，均低于 500,000 字节。移动“我的”页首屏从 738,719 字节降至 401,366 字节，减少 337,353 字节（45.7%）；更新历史脚本仅在展开后请求。390×844 Playwright MCP 本地合成接口验收确认：登录后进入移动“我的”页，默认未请求更新历史；展开后请求历史模块并显示 3 条最近更新。类型检查、改动文件 ESLint、生产构建、版本治理、更新说明治理、353 个测试入口检查和差异检查通过。直接预览时本机 API 未运行，相关接口曾返回 500；切换到合成接口响应后完成前端验收。全程只使用合成账号和本地接口响应，不涉及真实账号或业务数据。Silk（843.46 KB）与 ContentEditor（958.52 KB）仍是功能专用大块，构建继续提示其超过 500 KB。P2-3 继续检查其它非编辑路由及真实环境请求。无业务 API、权限、数据库结构或真实数据变化。Android 元数据为 10.1.91 / 100191，未构建 APK；本地未提交、推送或部署。
+- **边界**：未连接真实后端；移动端完整业务请求和 Android 原生包未验收。P2-3 仍有其它非编辑路由及功能专用大块需继续检查。
+
+## 2026-11-17 审计 P1-5：核心回归统一由 Vitest 驱动（v10.1.90，本地，部分完成）
+
+- **改造范围**：将工作流阶段 CRUD、Redis Streams 集成和 Bootstrap 安全检查纳入 Vitest 统一入口。Redis 集成使用隔离子进程与临时 Redis；Bootstrap 保留进程级真实检查，由 Vitest 统一调度并断言结果。核心 CI 旧脚本桥接从 4 项降为 0 项。 测试使用隔离环境，执行后回收临时 Redis、子进程和目录。
+- **验证**：完整覆盖率套件通过 271 个文件、537 项测试；全局语句/分支/函数/行覆盖率为 22.30%/18.80%/20.66%/23.06%，api/routes 路由组为 50.43%/40.22%/42.63%/51.40%。入口检查 353 个文件通过；版本治理、更新说明治理、类型检查、改动文件 ESLint 与差异检查通过。
+- **边界**：核心旧脚本桥接列表为空；P2-3 仍有超预算路由待优化。生产构建通过，仍提示 Silk（843.46 KB）和 ContentEditor（958.52 KB）功能分块超过 500 KB。无业务 API、权限、数据库结构或真实数据变化。Android 元数据为 10.1.90 / 100190，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：恢复、权限与生产流程合同继续原生化（v10.1.89，本地，部分完成）
+
+- **改造范围**：将选题资料权限、生产审阅、发布创建、灵感变更原子性、用户变更审计、创作者报表缓存和复盘行动更新 7 个场景迁入 Vitest；把恢复状态的 17 项聚合入口改为一次 Vitest 运行，避免聚合脚本层层启动子测试运行器。核心 CI 旧脚本桥接从 12 项降至 4 项。测试清理敏感环境变量、使用隔离临时 SQLite 和回环 HTTP，并在失败时恢复环境、关闭服务和删除临时目录。
+- **验证**：7 项定向合同、17 项聚合回归均通过；完整 `npm run test:coverage` 通过 268 个文件、537 项测试。全局语句/分支/函数/行覆盖率为 22.25%/18.68%/20.95%/23.01%，`api/routes/**/*.ts` 为 49.03%/38.49%/44.06%/50.13%。`npm run test:entrypoints` 检查 353 个文件通过；版本治理 8 项、更新说明治理、类型检查、改动文件 ESLint 和聚合回归通过。
+- **边界**：P1-5 仍有 4 项核心桥接待迁移，P2-3 仍有超预算路由待优化。无业务 API、权限规则、数据库结构或真实数据变化。Android 元数据为 10.1.89 / 100189，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：首页、生产与会话合同继续原生化（v10.1.88，本地，部分完成）
+
+- **改造范围**：将 API 合同、工作流脚本来源、首页仪表盘、生产资料草稿（含 UI 逻辑）和用户会话撤销 5 个核心命令、6 个测试文件迁入 Vitest；核心 CI 旧脚本桥接从 17 项降至 12 项。清除测试环境敏感变量，使用隔离临时 SQLite、回环 HTTP/Socket；结束或失败时恢复环境、关闭服务和连接并删除临时目录。
+- **验证**：5 个核心命令全部通过；完整 `npm run test:coverage` 通过 261 个文件、538 项测试。全局语句/分支/函数/行覆盖率为 22.21%/18.57%/21.06%/23.01%，`api/routes/**/*.ts` 为 48.27%/37.81%/43.78%/49.60%。`npm run test:entrypoints` 检查 336 个文件通过；版本治理 8 项、更新说明治理、类型检查、改动文件 ESLint 和 `npm run build` 通过。
+- **边界**：P1-5 仍有 12 项核心桥接待迁移，P2-3 仍有超预算路由待优化；构建仍提示 Silk（843.46 KB）和 ContentEditor（958.52 KB）分块超过 500 KB。无业务 API、权限规则、数据库结构或真实数据变化。Android 元数据为 10.1.88 / 100188，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：实时协作与发布关联合同继续原生化（v10.1.87，本地，部分完成）
+
+- **改造范围**：将 Yjs runtime persistence、Creator Sync single-flight、实时同步生命周期、分布式任务租约和抖音选题关联 5 项既有合同迁入 Vitest；核心 CI 旧脚本桥接从 22 项降至 17 项。测试只写隔离 SQLite、回环服务和临时文件，并在结束或失败时清理资源。
+- **验证**：5 项定向合同通过；完整 `npm run test:coverage` 通过 255 个文件、537 项测试。全局语句/分支/函数/行覆盖率为 22.17%/18.43%/21.09%/22.98%，`api/routes/**/*.ts` 为 47.60%/36.47%/43.92%/48.95%。`npm run test:entrypoints` 检查 336 个文件通过；类型检查、改动文件 ESLint 和差异检查通过。
+- **边界**：P1-5 仍有 17 项核心桥接待迁移，P2-3 仍有超预算路由待优化。无业务 API、权限规则、数据库结构或真实数据变化。Android 元数据为 10.1.87 / 100187，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：安全、协作与数据合同继续原生化（v10.1.86，本地，部分完成）
+
+- **改造范围**：在上一批 5 项基础上，再迁移官方导出周期/并发去重、Creator Agent 绑定恢复、抖音令牌加密迁移回滚、协作 Socket.IO 授权及 Creator Sync v2.10.2 共 5 项；合计本版本新增 10 项原生合同，核心 CI 旧脚本桥接从 32 项降至 22 项。测试净化进程环境，只写隔离 SQLite、回环 HTTP/Socket 与临时文件；失败时关闭工作进程、服务器和数据库并清理目录。
+- **验证**：5 项本轮定向合同通过；全量 `npm run test:coverage` 通过 250 个文件、537 项测试。全局语句/分支/函数/行覆盖率为 22.19%/18.53%/21.16%/23.05%，`api/routes/**/*.ts` 为 47.55%/36.57%/43.49%/48.88%，均满足门槛。`npm run test:entrypoints` 检查 336 个文件通过；类型检查、改动文件 ESLint 和 `git diff --check` 通过。
+- **边界**：P1-5 仍有 22 项核心桥接待迁移，P2-3 仍有超预算路由待优化。无业务 API、权限规则、数据库结构或真实数据变化。Android 元数据为 10.1.86 / 100186，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：回归测试继续原生化（v10.1.85，本地，部分完成）
+
+- **改造范围**：将认证冻结、协作文档访问策略、消息分页/筛选/清空幂等、匿名意见旧表迁移与 API 权限 4 项既有合同迁入 Vitest；核心旧脚本桥接从 36 项降至 32 项。测试只使用独立临时 SQLite 与回环 HTTP，净化后恢复测试进程环境，并在失败时关闭服务器、数据库连接和移除临时目录。
+- **验证**：4 项定向合同通过；完整 `npm run test:coverage` 通过 240 个文件、537 项测试。全局语句/分支/函数/行覆盖率为 22.20%/18.71%/21.11%/23.03%，`api/routes/**/*.ts` 组为 47.09%/36.89%/43.20%/48.40%，均满足门槛。`npm run test:entrypoints` 检查 336 个文件通过；类型检查、改动文件 ESLint 通过。
+- **边界**：P1-5 仍有 32 项核心旧脚本桥接待迁移；P2-3 仍有超预算路由待优化。无 API、权限、数据库结构或真实数据变化。Android 元数据为 10.1.85 / 100185，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：认证、安全与权限合同迁入 Vitest（v10.1.84，本地，部分完成）
+
+- **改造范围**：将日历权限、创作者数据可见性、Web Cookie/CSRF、Auth V1 rollout 与 HTTP 错误脱敏 5 项合同迁入 Vitest；核心旧脚本桥接从 41 项降至 36 项。测试改为净化运行环境，使用隔离临时 SQLite 和回环 HTTP，并在异常时关闭服务、数据库、恢复环境和删除临时目录。
+- **验证**：5 项定向合同通过；完整 `npm run test:coverage` 通过 236 个文件、537 项测试。全局语句/分支/函数/行覆盖率为 22.17%/18.64%/21.17%/23.00%，API 路由组为 46.93%/36.74%/43.63%/48.24%，继续满足已设覆盖率门槛。`npm run test:entrypoints`（336 个文件）、版本治理（8 项）、更新说明治理、版本一致性、类型检查、改动文件 ESLint、生产构建和 `git diff --check` 均通过；构建保留 Silk（843.46 KB）和 ContentEditor（958.52 KB）既有大块警告。
+- **边界**：P1-5 尚有 36 项旧脚本桥接；P2-3 仍有超预算路由待优化。无业务 API、权限规则、数据库结构或真实数据变化。Android 元数据为 10.1.84 / 100184，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：运维与数据保护合同迁入 Vitest（v10.1.83，本地，部分完成）
+
+- **改造范围**：将备份恢复演练、迁移安全判定和回执记录盘点 3 项合同改为 Vitest 原生入口；核心旧脚本桥接从 44 项降至 41 项，保留原有 74 项断言。相关测试使用净化环境和隔离临时文件/SQLite，结束或失败时清理临时目录。
+- **验证**：3 项定向合同通过；完整 `npm run test:coverage` 通过 231 个文件、537 项测试。全局语句/分支/函数/行覆盖率为 22.21%/18.68%/21.37%/23.06%，API 路由组为 47.12%/37.08%/44.35%/48.44%。`npm run test:entrypoints`（336 个文件）、版本治理（8 项）、更新说明治理、版本一致性、类型检查、改动文件 ESLint、生产构建和 `git diff --check` 均通过；构建保留 Silk（843.46 KB）和 ContentEditor（958.52 KB）既有大块警告。
+- **边界**：P1-5 尚有 41 项旧脚本桥接；P2-3 仍有超预算路由待优化。无业务 API、权限、数据库结构或真实数据变化。Android 元数据为 10.1.83 / 100183，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：旧测试桥接继续收敛并启用子进程覆盖率门禁（v10.1.82，本地，部分完成）
+
+- **改造范围**：将 14 项日报权限/只读摘要、匿名意见恢复、复盘幂等、角色/权限、CORS 与创作者账号范围合同迁入 Vitest，核心旧脚本桥接由 58 项降至 44 项。逐文件确认原有 296 项断言均保留；测试使用净化环境、隔离临时 SQLite 和回环 HTTP，失败时仍关闭连接、数据库并清理临时目录。
+- **覆盖率与 CI**：V8 `autoAttachSubprocess` 汇总旧脚本子进程覆盖率；Node 22 的 TypeScript transform source map 已验证把覆盖映射回原始 API 文件。CI 核心安全合同 job 跑 `npm run test:coverage`，并在成功或失败时上传 HTML/JSON 报告。全局最低门槛为语句 21%、分支 17%、函数 20%、行 22%；`api/routes/**/*.ts` 组门槛为语句 45%、分支 35%、函数 42%、行 46%。完整套件实测全局 22.20%、18.67%、21.37%、23.06%；API 路由组实测 47.12%、37.08%、44.35%、48.44%。
+- **验证**：`npm run test:coverage` 通过 228 个文件、537 项测试并满足全局及 API 路由门槛；`npm run test:entrypoints` 检查 336 个文件通过；`npm run test:version-governance` 8 项、更新说明治理、版本一致性、类型检查、改动文件 ESLint、生产构建和 `git diff --check` 通过。核心路由和数据库文件均有子进程源映射覆盖记录。生产构建仍提示 Silk（843.46 KB）和 ContentEditor（958.52 KB）分块较大。
+- **边界**：P1-5 仍有 44 个旧脚本经兼容桥接，需继续原生化；P2-3 仍有超预算路由待优化。无 API、权限、数据库结构或真实业务数据变化。Android 元数据为 10.1.82 / 100182，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：核心旧脚本继续原生化（v10.1.81，本地，部分完成）
+
+- **改造范围**：再将 9 项核心回归合同改为 Vitest 原生执行，核心旧脚本桥接由 67 项降至 58 项，覆盖账号状态观测、资源归档、拍摄与成片幂等、资源中心原子写入、工作流模板创建/更新、复盘更新和创作者选题建议。原有 359 条断言按文件核对未减少；所有数据库合同仅使用隔离临时 SQLite，本机 HTTP 服务绑定回环地址，失败路径清理服务、数据库和临时目录并恢复环境变量。无 API、权限、数据库结构或真实业务数据变化。
+- **验证**：9 个迁移文件的定向合同通过（10 项测试）；完整 `npm run test:ci` 通过 214 个文件、537 项测试；`npm run test:entrypoints` 检查 337 个文件通过；版本治理 8 项、更新说明治理、类型检查、定向 ESLint、生产构建与差异检查通过。
+- **边界**：P1-5 仍有 58 个核心脚本经兼容桥接，旧子进程覆盖率汇总及门槛未完成；P2-3 仍有超预算路由待优化。Android 元数据为 10.1.81 / 100181，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：核心旧脚本继续原生化（v10.1.80，本地，部分完成）
+
+- **改造范围**：从 v10.1.79 起将 26 项核心 `tsx` 回归合同改为 Vitest 原生执行，核心旧脚本桥接由 93 项降至 67 项；覆盖认证/协作、隔离 SQLite、临时回环 HTTP、成就与内容生产。测试环境净化辅助合同显式移除敏感环境值并在测试结束后恢复；临时服务器、数据库和目录由最外层 `finally` 清理。无 API、权限、数据库结构或真实业务数据变化。
+- **验证**：本轮 16 项定向迁移合同通过；完整 `npm run test:ci` 通过 205 个文件、536 项测试；`npm run test:entrypoints` 检查 337 个文件通过，版本治理 8 项和更新说明治理通过；`npm run version:check`、`npm run check -- --pretty false`、改动文件 ESLint、`npm run build` 与 `git diff --check` 通过。生产构建仍提示 Silk（843.46 KB）和 ContentEditor（958.52 KB）分块较大。
+- **边界**：P1-5 仍有 67 个核心脚本经兼容桥接，子进程覆盖率汇总及门槛未完成；P2-3 仍有超预算路由待优化。Android 元数据为 10.1.80 / 100180，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：认证与协作回归合同继续原生化（v10.1.79，本地，部分完成）
+
+- **改造范围**：将 10 项认证、协作、恢复缓存、备份锁与官方导出队列合同从独立 `tsx` 脚本迁入 Vitest。测试不读取运行环境密钥、不启动 HTTP 服务或访问真实数据库；导出队列仅使用隔离临时 SQLite，并在失败路径也关闭队列/数据库及清理临时目录。`test:*` 命令改为直接运行 Vitest，核心旧脚本桥接从 103 项降至 93 项。
+- **验证**：完整 `npm run test:ci` 通过 178 个文件、535 项测试；`npm run test:entrypoints` 检查 337 个测试入口通过；`npm run test:version-governance` 8 项通过；`npm run version:check`、`npm run check -- --pretty false`、改动文件 ESLint、`npm run build` 和 `git diff --check` 通过。
+- **风险与边界**：P1-5 仍有 93 个核心脚本使用兼容桥接，子进程覆盖率汇总及门槛尚未完成；P2-3 仍有超预算路由待优化，构建保留 Silk（843.46 KB）和 ContentEditor（958.52 KB）大块告警。没有 API、权限、数据库结构、真实业务数据或 Android 运行逻辑变化。Android 元数据为 10.1.79 / 100179，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-17 审计 P1-5：隔离数据库迁移合同继续原生化（v10.1.78，本地，部分完成）
+
+- **改造范围**：将 21 项仅使用临时 SQLite 的数据库迁移合同和 1 项稿件版本合同从独立 `tsx` 脚本迁入 Vitest。每项测试仍创建并清理独立临时数据库；没有测试连接真实数据库、启动 HTTP 服务或修改测试进程环境。对应 `test:*` 命令改为直接运行 Vitest，核心旧脚本桥接清单从 125 项降至 103 项。
+- **验证**：`npm run test:ci` 通过 168 个文件、535 项测试；`npm run test:entrypoints` 通过 337 个测试入口；`npm run test:version-governance` 8 项通过；`npm run version:check`、`npm run check -- --pretty false`、`npm run build`、改动文件 ESLint 与 `git diff --check` 通过。构建保留已知 Silk（843.46 KB）和 ContentEditor（958.52 KB）大块告警。
+- **风险与边界**：P1-5 仍有 103 个核心脚本使用兼容桥接，子进程覆盖率仍未汇总或设门槛；P2-3 仍有超预算路由待优化。没有 API、权限、数据库结构、真实业务数据或 Android 运行逻辑变化。Android 元数据为 10.1.78 / 100178，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-12 审计 P1-5：核心 CI 旧脚本继续原生化（v10.1.77，本地，部分完成）
+
+- **改造**：`test:topics-list-notify` 拆为 11 个 Vitest 用例；`test:process-errors` 原生覆盖 HTTP 错误脱敏、异常日志、readiness 降级、SIGTERM 与强制关闭；匿名意见更新指纹合同也迁入 Vitest，并在测试后恢复进程级密钥环境变量。其后又将日历事件创建、拍摄任务创建、成片计划创建、日历幂等迁移与资料历史快照迁移 5 个旧测试入口原生化。核心桥接清单从 133 项降至 125 项，累计 18 个入口已原生化。同步补入 v10.1.76 应用内更新历史，恢复上一版与 Markdown 的版本清单一致。
+- **验证**：三项定向用例通过（选题 11 项、进程错误合同 1 项、指纹合同 1 项），另 5 个迁移测试纳入 Vitest。`npm run test:ci` 通过 146 个文件、535 项测试；`npm run test:entrypoints` 通过 337 个文件。`npm run version:check`、`npm run check -- --pretty false`、`npm run build`、改动文件 ESLint、版本治理及 `git diff --check` 通过。
+- **边界**：CI 仍有 125 个旧脚本入口由子进程桥接，覆盖率尚未汇总或设门槛。构建仍提示 Silk（843.46 KB）和 ContentEditor（958.52 KB）动态块较大，P2-3 继续开放。无 API、权限、数据库结构或业务数据变化；本地未提交、推送或部署。
+
+## 2026-11-12 审计 P1-1：SQL 时间绑定性能验收补测（本地）
+
+- **代码核验**：`api/` 中 `bindLegacyBjtNow` 搜索为 0；业务运行 SQL 不再靠查询层改写时间表达式。保留项为建表默认时间和 `db.ts` 中有迁移标记保护的一次性历史时区修正。
+- **验证**：`npm run test:time` 通过（4 项）；`npm run bench:sql-time` 在隔离临时 SQLite 上按每条路径每轮 1,000 条 SQL、预热后交替测 5 轮，旧正则改写路径中位数 47.01 ms，显式绑定路径 29.31 ms，中位耗时降低 37.66%。该微基准不代表生产请求延迟或吞吐增幅。
+- **边界**：无数据库、业务数据或运行环境写入；不提交、不推送、不部署。
+
+## 2026-11-12 审计 P1-5：核心 CI 测试统一入口（v10.1.76，本地，部分完成）
+
+- **改造**：核心安全合同 job 由 `test:ci` 执行 Vitest 聚合与旧脚本桥接，原来紧随其后的 70 条重复测试命令已移除。原 `test:integrity` 的子检查均已由桥接脚本或 Vitest 配置覆盖。新增静态合同，要求 CI 引用的测试命令及完整性子检查都包含在统一入口中。
+- **迁移与验证**：将 10 个独立测试入口原生迁入 Vitest，覆盖移动健康响应、抖音 webhook 签名、smoke 密码门禁、版本治理、Android 构建与运行合同、作品归并、官方报表模式、错误脱敏及两类草稿恢复。`npm run test:ci` 通过，138 个文件、525 个 runner 项；`npm run test:entrypoints` 检查 337 个文件通过；`npm run check`、静态覆盖合同、定向 ESLint 与 `git diff --check` 通过。测试期间使用仅监听回环地址、关闭持久化的临时 Redis，结束后已停止并删除临时目录。
+- **未完成边界**：当前仍有 133 个旧脚本由子进程兼容桥接执行，尚未全部原生化；没有汇总子进程代码覆盖率，也未设覆盖率门禁。P1-5 继续开放。本地不提交、不推送、不部署。
+
+## 2026-11-12 生产 P0-3 授权复核（令牌已迁移格式，无需重部署）
+
+- **授权目标与代码**：用户授权配置独立令牌密钥、迁移并部署 SHA `cf800fd0673c96688a8ce98c74e0cb674d28fd7b`（v10.1.74）。GitHub PR #113 已合并，该 SHA 位于 `main`；6 项检查（fast-gate、core-security-contract、collector-contract、creator-agent 两项打包合同、android-debug-apk）全部成功。服务器 `main` 与工作树 HEAD 已精确等于该 SHA且干净；PM2 运行 v10.1.74。服务器 `/usr/local/bin/xmt-safe-deploy` 与目标提交脚本 SHA-256 均为 `e721eb67f7270e4cc2128f4541dd15b90a9edd2b8534f9b98e3b8063ede7dd07`，无需重复安装。
+- **配置与令牌复核**：用户授权配置密钥、迁移与部署后，发现 `/etc/xmt/xmt.production.env` 已有唯一一个规范 Base64 编码的独立 32 字节密钥；只在服务器内存中核对其与 JWT / 抖音客户端密钥不相同，没有读取或输出密钥值。配置文件为 root 所有、权限 `0600`，已备份到 `/var/backups/xmt/xmt.production.env.pre-token-key-20261112T080002Z`，备份校验通过。`ops:runtime-env-check` 与 `ops:runtime-env-readback` 均通过。当前只读令牌 dry-run 返回 1 个账号、`encryptedTokens=0`、`alreadyEncrypted=2`，不需要写入迁移。
+- **磁盘与安全发布复核**：经用户明确授权，删除了唯一指定的 ShuiKe 旧暂存目录 `/www/wwwroot/shuike-stage-geoccbot-20261110T1320Z`（约 3.3 GB）。删除前再次确认它是普通目录、配置未引用、PM2 工作目录不在其中，且没有进程 cwd 或打开文件引用；删除后目录不存在，根盘余量为 3.4 GB、inode 使用 30%。XMT 备份保留 dry-run 无可安全删除项，未清理其他目录。
+- **当前健康与发布决策**：服务器 `main` 与目标 SHA `cf800fd0673c96688a8ce98c74e0cb674d28fd7b` 一致且干净；PM2 单实例正在运行 v10.1.74，Caddy active。本机及公网 `/api/health` 健康，SQLite `quick_check=ok`、外键检查无违规，`ops:internal-exposure-check` 检查 4 项通过。部署 runner 与目标脚本 SHA-256 一致。精确目标代码与版本已经健康运行，且无待迁移令牌；按安全发布规则本轮不重复停服、迁移或重启，也未再次调用部署 runner。代码推送/部署未发生，因为没有尚未上线的目标代码。
+
+## 2026-11-12 审计 P2-3：日历首屏及 Socket API 依赖继续收敛（v10.1.77，本地，部分完成）
+
+- **改造**：日历创建弹窗及恢复表单只在用户打开或恢复待处理请求时加载；Socket 建连后的未读数刷新从 `import('../api')` 改为直接导入 `import('../api/messages')`，避免动态拉入无关业务 API 模块。新增源码合同防止 API 汇总入口回归。
+- **日历验收**：在 Playwright MCP / Chrome DevTools MCP 的隔离生产构建夹具中，按页面标题记录偏早，故以日历网格 42 个日期按钮可见作为真实内容边界。网格在约 355 ms 出现；其前 53 个唯一 JS 响应体合计 490,924 字节。冷启动未请求 `CalendarCreateDialog`；用户点击后才加载 3,734 字节弹窗 chunk。待处理创建恢复仍只读查询状态，取消后保留“继续处理”，业务写请求为 0。
+- **全路由与优化结果**：首次稳定样本为 65 个 JS、601,553 字节，发现 Socket 连接后动态导入 API 汇总入口，将其它功能模块一并拉入。改为单模块导入后，稳定样本降至 57 个 JS、544,335 字节，减少 57,218 字节；日历网格首次内容仍为 490,924 字节。稳定总量仍高于 500,000 字节，因此 P2-3 未关闭；其他超预算路由、完整资源边界和真实生产 Socket 链路仍需逐项核验。
+- **验证与边界**：`npm run test:socket-unread-count-race`、类型检查和生产构建通过；核心 CI 最近一次通过 146 个文件、535 项。仓库浏览器脚本启动 Chromium 时受 macOS `bootstrap_check_in … Permission denied (1100)` 阻断，未进入自动断言；本次手工 MCP 验收使用本机隔离夹具和合成只读响应，不是线上服务验收。生产构建入口 366.86 KB（gzip 119.79 KB），Silk 与 ContentEditor 仍有大块警告。无 API 行为、权限、数据库结构或真实业务数据变化；Android 元数据为 10.1.77 / 100177，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-12 审计 P2-3：首屏模块按需加载续进（v10.1.76，本地，部分完成）
+
+- **改造**：延后加载命令面板、快捷键帮助、更新提示和公告；选题看板仅在打开看板时下载。设置中心完整更新历史、外观动效面板及确认弹窗只在需要时加载。Studio 指标卡与拍摄任务卡改用已有 token 化卡片样式；未启用 ReactBits 动效时按钮走原生轻量样式。Web 实时连接在首屏绘制后动态加载，Android 启动时机保持不变；增加 Socket 传输加载失败的脱敏诊断事件。
+- **构建与浏览器证据**：`npm run build` 通过，主入口 367.30 KB（gzip 119.93 KB），Silk 843.46 KB、ContentEditor 958.52 KB 仍为按需动态块。Playwright MCP 在冷缓存本地预览使用只读接口夹具测量 14 个桌面路由，13 个在主标题可见时完成采样：低于 500,000 字节的有 `/home` 481,410、`/messages` 499,087、`/analytics` 491,110、`/pomodoro` 446,327、`/resources` 465,568；仍超预算的有 `/topics` 561,957、`/production` 531,230、`/shooting` 529,570、知识库 520,054、日历 500,395、灵感池 511,233、审批流设计 543,583、设置中心 553,170。发布页夹具未呈现可见主标题，脚本总量 557,562 字节只作参考，不纳入首现验收。14 条路由没有业务写请求。
+- **交互与边界**：浏览器确认版本历史、外观面板和选题看板均在相应标签/视图被打开后加载，业务写请求为 0。Socket.IO 请求被本地夹具拦截，真实服务端实时连接尚未验收；部分模块后续下载会增加页面总 JS，故不把首现样本当作完整路由总量。P2-3 仍开放，下一步继续拆分超预算路由真正首屏不需要的模块并复测。无 API、权限、数据库结构或真实业务数据变化；Android 元数据为 10.1.76 / 100176，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-05 生产 P0-3 只读复核（未执行迁移或部署）
+
+- **目标与现状**：本轮授权目标 SHA `cf800fd0673c96688a8ce98c74e0cb674d28fd7b` 已是生产 `main` 当前提交；生产版本 `10.1.74`，单个 PM2 实例 online，`/api/health` 返回 `success=true`、数据库健康，Caddy active。生产 SQLite `quick_check` 为 `ok`，`foreign_key_check` 无违规；根分区可用 20 GB（47% 使用），inode 使用 10%。
+- **P0-3 密钥与令牌核验**：`/etc/xmt/xmt.production.env` 是非符号链接普通文件、权限 `0600`；独立密钥为规范 Base64 编码的 32 字节，且与 JWT 密钥、抖音客户端密钥均不相同，未读取或输出密钥值。只读迁移 dry-run 返回 1 个账号、`encryptedTokens=0`、`alreadyEncrypted=2`，说明当前存量已使用新密钥格式，无待迁移令牌。服务器已安装脚本与目标仓库脚本 SHA-256 一致（`e721eb67f7270e4cc2128f4541dd15b90a9edd2b8534f9b98e3b8063ede7dd07`）。
+- **结论**：目标 SHA、密钥、令牌格式、服务及数据库均已满足；因此没有再写入密钥、停止服务、创建迁移备份、执行 Apply、重启或重复部署。此项为生产只读核验，不代表本地 v10.1.75 代码已发布。
+
+## 2026-11-05 审计 P2-3：首屏资源预算复核（v10.1.75，本地，部分完成）
 
 - **现状复核**：从当前源码执行 Vite 构建并读取 Rollup 模块贡献；改造前主入口 `index` 为 650.81 KB（gzip 209.58 KB），其中 `motion/react` 页面过渡、Studio barrel 引入的 `AsyncState`/`tailwind-merge` 进入全局入口。Silk 已按需加载，编辑器和更新历史也处于动态模块。
-- **改造**：全局 `AnimatedPage` 保持组件 API 与 `data-page-transition`，页面进入动画改为 CSS，保留 opacity=1、4px Y 位移和 320ms 缓动，并在系统减少动态效果时关闭动画。`Layout` 改为直接导入 AppShell/Topbar/AnimatedPage；公告与侧栏外壳不再引入 ActionButton/class merger；公告日期格式移至共享时区模块，既有 `utils` 导出兼容保留；404 改为惰性路由。
-- **验证**：正式生产构建入口为 493.56 KB（gzip 158.05 KB），比基线减少 24.2%；入口文件低于 500 KB。Playwright MCP 的 `/login` 网络记录显示登录页面实际请求的脚本共 536,942 bytes（536.94 KB，未压缩），因此按完整首屏资源口径尚未达到 500 KB。Silk 与 ContentEditor 没有进入首屏请求。Chrome DevTools MCP 确认登录表单可见、密码显示切换生效；仅填入合成测试文本，未提交登录。静态预览未启动 API，`/api/system-settings/public` 两次 GET 返回 500，因此不把该页面当成真实登录/API 验收。没有业务写请求。
-- **结论与边界**：全局动效与减少动态效果支持已完成；入口文件降低至 493.56 KB，Silk（843.47 KB）与 ContentEditor（958.29 KB）仍为按需加载资源。但完整登录首屏脚本合计超过审计报告提出的 500 KB 上限，P2-3 仅部分完成，继续开放。无 API、权限、数据库或业务数据变化。Android 元数据为 10.1.74 / 100174，未构建 APK；本地未提交、推送或部署。
+- **改造**：登录路由与认证后布局分开加载；全局 `AnimatedPage` 保持 API 与 `data-page-transition`，页面进入动画改为 CSS，保留 opacity=1、4px Y 位移和 320ms 缓动，并尊重 `prefers-reduced-motion`。`Layout` 移除首屏静态 Socket 导入，Web 在布局就绪后延后 800ms 加载实时连接，Android 保持立即加载。首页改用 `.xmt-btn*` 与 Studio token 的轻量控件；跨模块概览、创作者指标和草稿保存状态延后加载。公告日期格式移至共享时区模块，404 改为惰性路由。
+- **验证**：正式构建主入口 367.25 KB；Chrome DevTools MCP 合成只读夹具在 `/login`、`/home`、`/pomodoro` 主内容首次出现时采到的脚本字节分别为 410,999、497,648、470,431。首页首次采样余量约 2.35 KB；延后组件和 Socket 模块载入后首页总量约 557 KB、番茄钟总量 522,391 bytes。三个页面没有业务写请求，首页无横向溢出；首页跨模块信息最终可见，番茄钟内容可用。静态预览没有 Socket 后端，延后连接返回 500；真实服务端实时链路未验收。Silk 与 ContentEditor 未进入这三页首屏请求列表。
+- **结论与边界**：登录、首页、番茄钟三个页面的主内容首次出现采样都低于 500 KB，但首页余量很小，后续延迟资源会使路由完整脚本总量超过预算，其他非编辑器路由和真实 Socket 尚未覆盖；P2-3 仍部分完成，继续开放。无 API、权限、数据库或业务数据变化。Android 元数据为 10.1.75 / 100175，未构建 APK；本地未提交、推送或部署。
+
+## 2026-11-05 审计 P2-4：依赖分类现状复核（本地，只读）
+
+- **当前证据**：本地 `package.json` 中 `playwright` 仅在 `devDependencies`，`npm ls playwright tsx xlsx --depth=0` 显示单一 Playwright 1.60.0；因此审计报告关于 Playwright 重复声明的描述已过时。`tsx` 仍在 `dependencies`，因为生产启动命令 `npm start` 使用 `tsx api/server.ts`，部署 systemd 单元也通过 `node --import tsx api/server.ts` 启动服务；备份恢复及令牌迁移操作同样由 `tsx` 执行。`xlsx` 被 `api/services/social-review/douyinExportParser.ts` 运行时导入，属于当前后端导出能力。
+- **结论**：当前报告点名的 Playwright 重复声明已不存在；Playwright 仅为开发依赖，`tsx` 与 `xlsx` 则是当前服务/后端能力的真实生产依赖。`npm ls` 解析正常且仅有一个 Playwright 版本。按现有单仓单包交付方式，P2-4 的依赖误分类问题关闭，无需改 package 或 lockfile。若未来要从生产依赖移除 `tsx`/`xlsx`，应作为独立生产包/后端拆分项目评估，不属于本审计项的直接移动操作。
 
 ## 2026-11-05 审计 P2-1：人员管理页面拆分（v10.1.73，本地，P2-1 部分完成）
 
@@ -37,7 +1456,7 @@
 - **审计依据与现状复核**：参考 `/Users/youfeifei/Projects/xmt/outputs/xmt-code-review-2026-11-03.md` 的 P2-1，按当前工作树重新测量，不沿用审计时的页面行数。拆分前 `Calendar.tsx` 为 842 行、4 个 `useEffect`；本地调整后为 469 行、页面内 2 个 `useEffect`。全量页面复测仍有 19 个 TSX 页面超过 800 行，因此 P2-1 尚未关闭。
 - **改造**：新增 `useCalendarData` 负责按月加载日程、生成 42 格日历数据和汇总；新增日历网格、近期节点和创建表单组件；会话恢复读写移至 `calendarCreateRecovery`。网格组件接管跨月/跨年后的焦点恢复。匿名意见管理的列表、加载/空态、刷新失败提示和行操作展示移至 `AdminFeedbackTable`，所有数据获取、权限判断、恢复锁与写入回调仍由页面控制。日历创建恢复存储和两页组件委派均有结构合同。
 - **代码验证**：`npm run check -- --pretty false`、相关文件 ESLint、`npm run test:integrity:frontend`、日历创建恢复 3 项 Vitest 合同、`tests/calendar/calendar-event-contrast-contract.test.ts` 均通过。最新完整 `npm run test:ci` 通过（127 个测试文件、477 项，153.25 秒）；生产构建、`npm run version:check`、更新记录治理和 `git diff --check` 通过。构建保留入口、编辑器和 Silk 分块超过 500 KB 的提示，首屏依赖治理仍开放。
-- **浏览器验收**：仓库 Playwright 日历脚本未能启动 Chromium：`bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer` 权限错误 1100，自动断言未执行。随后用 Chrome DevTools MCP 和仅绑定 `127.0.0.1` 的临时 API/Vite 夹具验收日历：桌面 1440×900、移动 390×844 均显示 42 个日期格、7 列且无横向溢出；移动日期按钮最小高度 64px。键盘从 2026-12-31 按右键可切换到 2027-01，并将焦点落到 2027-01-01；创建表单可打开/取消，关联选题下拉保留。控制台 0 error，只有启用减少动态效果时的预期 Motion 提示；业务 API 请求只有 GET，Socket.IO 握手 POST，没有业务写入。匿名意见列表本轮未单独做浏览器界面验收；临时服务器已停止，浏览器已返回空白页。
+- **浏览器验收**：仓库 Playwright 日历脚本未能启动 Chromium：`bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer` 权限错误 1100，自动断言未执行。随后用 Chrome DevTools MCP 和仅绑定 `127.0.0.1` 的临时 API/Vite 夹具验收日历：桌面 1440×900、移动390×844 均显示 42 个日期格、7 列且无横向溢出；移动日期按钮最小高度 64px。键盘从 2026-12-31 按右键可切换到 2027-01，并将焦点落到 2027-01-01；创建表单可打开/取消，关联选题下拉保留。控制台 0 error，只有启用减少动态效果时的预期 Motion 提示；业务 API 请求只有 GET，Socket.IO 握手 POST，没有业务写入。匿名意见列表本轮未单独做浏览器界面验收；临时服务器已停止，浏览器已返回空白页。
 - **构建/治理**：生产构建和版本一致性检查通过；完整核心测试聚合 127 个文件、477 项通过。没有 API、权限、数据库结构或真实业务数据变化；Android 元数据为 10.1.69 / 100169，未构建 APK。本地未提交、推送或部署。
 - **剩余**：排期日历已达到 500 行页面预算；`AnonymousFeedbackAdmin.tsx` 仍为 871 行且 5 个 `useEffect`，需要继续拆出数据/恢复逻辑并分离其他展示区域。按当前 `src/pages` 统计，仍有 19 个页面超过 800 行，P2-1 未关闭。日历跨月请求竞态的自动 Playwright 断言未运行，已改由 Chrome DevTools MCP 做键盘焦点与响应视图验收。
 
@@ -52,7 +1471,7 @@
 
 - **现状复核**：审计建议中的“全站长列表 1000 条 DOM”不完全适用于当前入口：选题列表默认每页 15 条；看板由页面请求最多 200 条，`shared/schema/topics.schema.ts` 也将接口 limit 限制为 200。看板每列有独立滚动区，当大量选题集中在一个阶段时该列仍会同时挂载所有卡片。
 - **改造**：`TopicsBoardView` 使用 `@tanstack/react-virtual` 3.14.26 对超过 32 条的单列窗口化渲染，测量动态卡片高度并预渲染滚动附近项目。较短列保留完整渲染。键盘焦点进入卡片区域会自动展开全列，同时提供手动切换，避免键盘用户被虚拟窗口限制。状态操作、权限、过滤和 200 条接口上限未改变。
-- **验证**：`npm run check -- --pretty false`、`npx eslint src/components/topics/TopicsBoardView.tsx`、`npm run build`、`npm run version:check` 与 `git diff --check` 通过。Chrome DevTools MCP 用仅含本地合成数据的隔离页面检查 200 条同阶段选题：窗口化初始渲染 10 张卡片；完整模式列子树 3,012 个 DOM 元素，窗口化为 162 个，减少 94.6%。滚动到末尾仍加载第 191–200 条；点击完整显示可见全部 200 条；重新窗口化后把键盘焦点移入首张卡片，会自动展开全列且焦点仍落在同一按钮。桌面 1400×824、移动 390×844 页面均无横向溢出；浏览器控制台错误为 0、无框架错误层。仅验证合成样例，不连接 API 或写入业务数据；未运行自动化测试。
+- **验证**：`npm run check -- --pretty false`、`npx eslint src/components/topics/TopicsBoardView.tsx`、`npm run build`、`npm run version:check` 与 `git diff --check` 通过。Chrome DevTools MCP 用仅含本地合成数据的隔离页面检查 200 条同阶段选题：窗口化初始渲染 10 张卡片；完整模式列子树 3,012 个 DOM 元素，窗口化为 162 个，减少 94.6%。滚动到末尾仍加载第 191–200 条；点击完整显示可见全部 200 条；重新窗口化后把键盘焦点移入首张卡片，会自动展开全列且焦点仍落在同一按钮。桌面 1400×824、移动390×844 页面均无横向溢出；浏览器控制台错误为 0、无框架错误层。仅验证合成样例，不连接 API 或写入业务数据；未运行自动化测试。
 - **审计边界**：当前 Topics API 的 limit 最大为 200，因此无法按审计建议提供 1000 条单列样本；以产品最大 200 条实测，DOM 元素降幅达到 94.6%，超过报告提出的 80% 目标。此处验证的是滚动到列表末尾能正确呈现最后一组条目，不等同于正式设备上的帧率/无卡顿基准。Android 元数据为 10.1.67 / 100167，未构建 APK；仅本地修改，未提交、推送或部署。浏览器截图：`/private/tmp/xmt-topics-virtualization-desktop.png`、`/private/tmp/xmt-topics-virtualization-mobile.png`。
 
 ## 2026-11-04 审计 P2-3 / P2-4 / P2-5：首屏依赖与安装来源治理（v10.1.66，本地，部分完成）
@@ -247,7 +1666,7 @@
 ## 2026-10-31 清单 B4/B5/B8：实时提示无障碍播报与触控（v10.1.48）
 
 - **改造内容**：`RealtimeToast` 现在始终保留一个 `role="status"`、`aria-live="polite"` 播报区。每条实时提示更新播报节点，因此相同文案再次到达时也能作为新提示播报；关闭按钮有包含通知标题的可访问名称，触控区域为 40×40px。`animate-slide-in` 在系统偏好为减少动态效果时关闭动画。
-- **Playwright MCP 隔离验收**：本地临时 Vite 页面只挂载真实 `RealtimeToast` 和合成提示按钮，不连接业务 API。1440×960 与 390×844 下，可访问快照显示 `status` 和“关闭通知：消息已送达”；实际关闭控件尺寸均为 40×40px，页面宽度分别等于视口宽度，手机提示未越过 16px 安全边距。启用 `prefers-reduced-motion: reduce` 后计算动画名为 `none`。提示出现时控件可见，运行时控制台无错误。组件单测另行点击逐条关闭并验证播报文本保留。
+- **Playwright MCP 隔离验收**：本地临时 Vite 页面只挂载真实 `RealtimeToast` 和合成提示按钮，不连接业务 API。1440×960 与390×844 下，可访问快照显示 `status` 和“关闭通知：消息已送达”；实际关闭控件尺寸均为 40×40px，页面宽度分别等于视口宽度，手机提示未越过 16px 安全边距。启用 `prefers-reduced-motion: reduce` 后计算动画名为 `none`。提示出现时控件可见，运行时控制台无错误。组件单测另行点击逐条关闭并验证播报文本保留。
 - **测试与工程检查**：干净依赖安装后，新增实时提示回归、通知路由与消息通知回归、`version:check`、版本/变更说明治理（726 个版本）、入口检查（319 个文件）、Android 运行态契约、部署安全契约、内网暴露门禁、`npm audit --omit=dev --audit-level=high`（0 漏洞）、`npm run check -- --pretty false`、全量 `npm run lint` 与 `npm run build` 均退出成功。全量 ESLint 为 0 errors / 283 warnings；目标文件定向 lint 为 0 errors / 1 条既有 `react-refresh/only-export-components` warning。生产构建保留大分包提示（主入口 827.83 kB、Tiptap 560.08 kB、Silk 背景适配器 843.50 kB）。
 - **部署前生产只读预检（2026-10-31）**：生产仍运行 v10.1.47；PM2 `xmt-api` online、Caddy active，公网首页 HTTP 200，API 健康响应及数据库状态正常。生产 SQLite `quick_check=ok`、外键违规 0；根分区可用 20 GB、inode 使用 11%。`/www/wwwroot/xmt/emergency-backup` 与 `/www/backup/xmt` 有可读备份；`/www/wwwroot/xmt/data/backups` 不存在。备份保留 dry-run 计划删除 0 项。该只读预检不代替发布脚本在线备份、Restore Drill 和部署后核验。
 - **范围与下一步**：仅改实时提示组件、减少动态效果样式、组件回归、CI 回归入口和版本/文档；无 API、权限、数据库、真实业务数据或 Android 原生逻辑变化。Android 元数据为 10.1.48 / 100148，未构建 APK。原始 B8 症状逐项见清单复核说明，但 B8 全量 mutation/恢复路径盘点仍开放；B4/B5 全站主题与响应式验收、G 中依赖可信口径的范围和 Android 原生专项也继续开放。
@@ -256,7 +1675,7 @@
 ## 2026-10-31 清单 B4：管理首页跨模块待办摘要与移动触控（v10.1.47）
 
 - **发现与改造**：管理首页“团队今日重点”原先重复陈述发布、消息、同步异常和稿件审核数量；“团队工作概览”跨模块摘要又重复显示首页下方独立、可操作的选题卡点区。现将摘要按钮压缩为至少 40px 高、可换行的紧凑控件；管理角色摘要保留待审选题、待审稿件、今日待发布、同步异常、待办消息五项，继续按原权限范围显示和导航。管理重点说明不再重复摘要数量。非管理角色仍保留选题卡点事项及原有重点说明口径。
-- **Chrome DevTools MCP 隔离验收**：桌面 1440×960 与手机 390×844（DPR 2）使用合成负责人账号和内存数据。桌面、手机均显示五项跨模块摘要且每项 40px 高；管理摘要没有重复选题卡点；手机 `documentElement.scrollWidth` 与 390px 视口一致。无障碍快照保留包含事项、数量和范围说明的按钮名称。只读点击“待审选题”到达 `/topics?status=pending`，审核视图选中；隔离页无控制台错误或业务写入。两种尺寸截图保存在本机临时目录供本次复核，不作为仓库资源。
+- **Chrome DevTools MCP 隔离验收**：桌面 1440×960 与手机390×844（DPR 2）使用合成负责人账号和内存数据。桌面、手机均显示五项跨模块摘要且每项 40px 高；管理摘要没有重复选题卡点；手机 `documentElement.scrollWidth` 与 390px 视口一致。无障碍快照保留包含事项、数量和范围说明的按钮名称。只读点击“待审选题”到达 `/topics?status=pending`，审核视图选中；隔离页无控制台错误或业务写入。两种尺寸截图保存在本机临时目录供本次复核，不作为仓库资源。
 - **自动回归与工程检查**：`npm run test:home-dashboard` 通过；`npm run test:home-cross-module-overview` 2/2 通过；`npm run test:version-governance`、`npm run test:changelog-governance`（725 个版本）、`npm run test:android-runtime`、`npm run version:check`、定向 ESLint、`npm run check -- --pretty false`、`npm run build` 与 `git diff --check` 通过。构建仍显示既有的部分资源块超过 500 kB 提示。`npm run test:topic-stage-record-repair-browser` 在 macOS Chromium 启动阶段遇 `bootstrap_check_in ... Permission denied (1100)`，未进入断言；Chrome DevTools MCP 手工验收不记作自动套件通过。
 - **依赖安全审计**：`npm audit --omit=dev --audit-level=moderate` 报告 0 项漏洞。全依赖安装审计报告 16 项 moderate，涉及 ESLint、Capacitor CLI、nodemon、glob/minimatch 等开发工具依赖；本版本未改依赖，部署使用的生产依赖审计结果为 0。
 - **生产只读预检**：预检时生产仍运行 v10.1.46；PM2 `xmt-api` online、Caddy active、`/api/health` 返回正常，SQLite `quick_check` 为 `ok` 且外键违规数为 0。根分区可用 21 GB、inode 使用 11%；三处备份目录可读取，最近主备份为 2026-10-31 03:00；备份保留脚本 dry-run 删除数为 0。此项预检不等同于本次部署后的验收。
@@ -380,7 +1799,7 @@
 
 - **发现**：Chrome DevTools MCP 中当前工作树登录页在 320×568 浅色视口，品牌标题“岚曜”（y=32–68）与“欢迎回来”（y=15–47）相交 15px；“记住密码”标签点击区只有 72×16px。版本更新提示关闭按钮也只有 36×36px。窄屏品牌容器使用绝对定位，表单区仍垂直居中，造成标题重叠和较小的触控目标。
 - **改造**：style1 登录页将手机品牌从绝对定位改为顺序文档流，品牌区置于登录内容之前；style1 及共用 `LoginForm` 中的记住密码标签扩大到至少 40px 高。版本更新提示关闭按钮改用 Studio ghost 按钮样式，目标为 40×40px 并补键盘焦点框。桌面仍隐藏移动品牌区并保留原双栏布局。无新增色值，继续使用 Studio 令牌。
-- **Chrome DevTools MCP 隔离核验**：登录夹具使用合成设置和内存 API，不连接业务 API；style1/2/3 的 320×568 浅色、style1 的 320px 深色与 390×844 浅色、1440×960 桌面核对。style1 在 320px 品牌区底部 y=88、“欢迎回来”顶部 y=120，间隔 32px；390px 也间隔 32px。记住密码点击区从 72×16px 增至 88×40px；style2/3 320px 下分别为 98×40px。更新提示独立隔离夹具在 320px、390px、1440px 实测关闭按钮 40×40px，点击后提示关闭；各视口无横向溢出，主区域唯一；密码显隐和复选框操作正常，控制台无错误/警告。未登录、未提交业务写入；夹具只挂载合成组件。
+- **Chrome DevTools MCP 隔离核验**：登录夹具使用合成设置和内存 API，不连接业务 API；style1/2/3 的 320×568 浅色、style1 的 320px 深色与390×844 浅色、1440×960 桌面核对。style1 在 320px 品牌区底部 y=88、“欢迎回来”顶部 y=120，间隔 32px；390px 也间隔 32px。记住密码点击区从 72×16px 增至 88×40px；style2/3 320px 下分别为 98×40px。更新提示独立隔离夹具在 320px、390px、1440px 实测关闭按钮 40×40px，点击后提示关闭；各视口无横向溢出，主区域唯一；密码显隐和复选框操作正常，控制台无错误/警告。未登录、未提交业务写入；夹具只挂载合成组件。
 - **回归与工程检查**：登录回归新增 320px、390px 品牌区与欢迎标题几何不重叠断言、宽屏隐藏移动品牌区检查，以及各布局复选框触控尺寸和视口边界断言；新增 `tests/browser/update-notification-touch-target.spec.ts` 覆盖关闭按钮 320px/390px/1440px 尺寸、视口边界和关闭动作。登录与更新提示 Playwright 自动套件均在 Chromium 启动阶段遇 macOS `bootstrap_check_in ... Permission denied (1100)` 退出，未进入断言；不能记作自动套件通过。`npm run check -- --pretty false`、定向 ESLint（0 errors / 0 warnings）、`npm run version:check`（v10.1.30）、更新说明治理（708 个版本）、`npm run test:android-runtime`、`npm run build` 和 `git diff --check` 通过。构建保留既有大分包提示：Tiptap 555.12 kB、应用入口 821.48 kB、Silk 背景适配器 843.50 kB。Chrome DevTools MCP 手动核验补充了更新提示在 320px/390px/1440px 下关闭按钮 40×40px、点击关闭与键盘焦点框行为；自动套件未进入断言，手动核验不计作自动化通过。
 - **范围与下一步**：仅登录页局部布局、回归规格、版本和说明文档变化；无 API、权限、数据库或真实登录变化。Android 元数据为 10.1.30 / 100130，未构建 APK。仅改工作树，不提交、推送或部署。继续清单 B4/B5 全站验收和 B8 写入反馈盘点；Android 原生专项仍后置。
 
@@ -403,7 +1822,7 @@
 
 - **发现**：Chrome DevTools MCP 隔离页面确认角色权限管理的“新建角色”按钮为 114×38px，编辑和删除图标操作均为 32×32px，未达到 `DESIGN.md` 的 40px 最小高度。新建/编辑弹窗在窄屏仍使用双列字段，权限选择行和弹窗关闭按钮也没有统一的 40px 命中区。
 - **改造**：新建、重新加载、角色写入结果核实、编辑、删除、弹窗关闭和表单操作统一使用 Studio `ActionButton`。角色卡片编辑/删除与弹窗关闭固定为 40×40px；模块展开、全选沿用至少 40px 控件，权限勾选行最小高度 40px。角色信息和权限列表在手机视口改为单列，宽屏仍使用双列。
-- **Chrome DevTools MCP 隔离核验**：只使用工作树内存夹具的合成管理员与角色。桌面 1440×960、移动 390×844 和 320×568 页面宽度均与视口一致；“新建角色”分别为 114×40px，编辑/删除分别为 40×40px，全部留在视口内。320px 弹窗内编码、名称、描述字段各为 262×43.6px，390px 下各为 340×43.6px；关闭、模块展开、全选、取消、创建及权限标签命中区均至少 40px。实际打开并取消弹窗，焦点返回“新建角色”，没有角色创建、修改或删除请求。深色主题删除图标悬停对比度实测约 13.8:1；浏览器控制台无应用错误，只有测试环境主动开启减少动效后的提示。
+- **Chrome DevTools MCP 隔离核验**：只使用工作树内存夹具的合成管理员与角色。桌面 1440×960、移动390×844 和 320×568 页面宽度均与视口一致；“新建角色”分别为 114×40px，编辑/删除分别为 40×40px，全部留在视口内。320px 弹窗内编码、名称、描述字段各为 262×43.6px，390px 下各为 340×43.6px；关闭、模块展开、全选、取消、创建及权限标签命中区均至少 40px。实际打开并取消弹窗，焦点返回“新建角色”，没有角色创建、修改或删除请求。深色主题删除图标悬停对比度实测约 13.8:1；浏览器控制台无应用错误，只有测试环境主动开启减少动效后的提示。
 - **回归与工程检查**：浏览器回归 `tests/browser/workflow-designer-language.spec.ts` 增加 320px/390px 角色卡片触控尺寸、窄屏字段宽度、弹窗和权限选项命中区以及取消无写入断言。`npm run test:workflow-designer-language-browser` 因 macOS Chromium 在 `bootstrap_check_in` 阶段报权限错误 1100 退出，未进入断言；DevTools 手工验收不记作自动化套件通过。`npm run check -- --pretty false`、定向 ESLint、`npm run version:check`、更新说明治理（705 个版本）、`npm run test:android-runtime`、`npm run build` 和 `git diff --check` 均通过。生产构建仍提示既有大于 500 kB 的分包，本次没有做无关调整。
 - **范围与下一步**：仅角色管理界面、该页面浏览器回归、版本和说明文档变化；无 API、授权规则、数据库或真实角色数据变化。Android 元数据为 10.1.27 / 100127，未构建 APK。只改工作树，不提交、推送或部署。继续清单 B4/B5 其他已挂载页面以及 B8 未完成恢复闭环；Android 原生专项仍后置。
 
@@ -421,7 +1840,7 @@
 - **发现**：Chrome DevTools MCP 在实际桌面首页读到侧栏展开/收起按钮仅 28×28px，低于 `DESIGN.md` 规定的 40px 最小按钮高度。
 - **改造**：侧栏控件复用 `ActionButton` 图标样式，命中区改为 40×40px，Chevron 保持 14×14px；`tests/browser/published-archives.spec.ts` 增加展开/折叠两状态尺寸断言及与主内容可操作控件不相交的检查。
 - **验收夹具**：移动首页合成夹具漏了当前首页摘要合同中的 `my_retro_actions` 字段，导致正常首页显示格式错误提示。已补齐空行动项响应；没有变更产品 API 或真实数据。
-- **Chrome DevTools MCP 核验**：隔离账号与内存 API，无生产账号或业务写入。1440×960 展开与折叠状态各实测 40×40px，图标均为 14×14px，与主内容中的可操作控件不相交；1024×768 展开状态实测 40×40px，页面宽度未溢出。320×568 与 390×844 移动首页在夹具修复后均正常显示，只有一个 main 地标、没有错误提示、无横向溢出或低于 40px 的可见操作控件。阶段预览点击后正确展开各阶段内容。
+- **Chrome DevTools MCP 核验**：隔离账号与内存 API，无生产账号或业务写入。1440×960 展开与折叠状态各实测 40×40px，图标均为 14×14px，与主内容中的可操作控件不相交；1024×768 展开状态实测 40×40px，页面宽度未溢出。320×568 与390×844 移动首页在夹具修复后均正常显示，只有一个 main 地标、没有错误提示、无横向溢出或低于 40px 的可见操作控件。阶段预览点击后正确展开各阶段内容。
 - **Lighthouse 与读屏边界**：桌面 Lighthouse Accessibility、Best Practices、SEO 均为 100；Agentic Browsing 33 分仅源自全站 `llms.txt`/`ai-catalog.json` 检查，与页面无关。用户确认 VoiceOver 明确读出“操作日志”“用户列表”的已选视图；该实际听音证据只覆盖这两个视图，不代表全站 VoiceOver 验收。
 - **工程检查**：`npm run check -- --pretty false`、目标 ESLint、`npm run version:check`、更新说明治理（703 个版本）、`npm run test:android-runtime`、`npm run build` 与 `git diff --check` 通过。生产构建仍有既有超过 500 kB 的分包提示。新增 Playwright 侧栏回归本轮未执行；本轮采用 DevTools MCP 手工交互核验，不将其记作自动化套件通过。
 - **范围与下一步**：仅侧栏控件、首页验收夹具、浏览器回归和版本文档变化；无 API、权限、数据库或真实业务数据变化。Android 元数据 10.1.25 / 100125，仅同步版本，未构建 APK。仅本地修改，不提交、推送或部署。继续 B4/B5 其他已挂载页面验收和 B8 未完成恢复闭环；Android 原生专项仍后置。
@@ -430,7 +1849,7 @@
 
 - **发现**：Chrome DevTools MCP 隔离页检查移动“成片制作”的“添加制作计划”弹窗时，Tab 能访问表单，但 Escape 无法关闭。源码显示 `BaseModal` 有 Escape 支持，`FormModal` 未启用；多个可安全取消的确认、只读详情及资料选择弹窗也没有启用。
 - **改造**：表单和确认弹窗现可用 Escape 取消；提交中、忙碌或恢复锁定时仍保持打开。选题相似提示、资料选择、分类管理、意见/月报详情、复盘弹窗、抖音作品关联及安全离开提示等按各自已有关闭保护启用 Escape。`BaseModal` 默认值不变，遇到需要明确处理的修改状态时仍保留原路径。关闭后由模态生命周期将焦点恢复至打开弹窗的按钮。组件回归覆盖普通关闭、焦点恢复和写入锁定阻止关闭。
-- **核验与边界**：Chrome DevTools MCP 隔离内存夹具在 320×568 与 390×844 下打开制作计划表单，均以 Escape 关闭并将焦点还给“添加制作计划”，文档宽度与视口一致。320px 下弹窗内容可滚动，状态字段滚到可视范围时与固定底部操作区分离。组件模态回归 4/4 通过；fixture 使用内存数据，未提交表单或触发业务写入。
+- **核验与边界**：Chrome DevTools MCP 隔离内存夹具在 320×568 与390×844 下打开制作计划表单，均以 Escape 关闭并将焦点还给“添加制作计划”，文档宽度与视口一致。320px 下弹窗内容可滚动，状态字段滚到可视范围时与固定底部操作区分离。组件模态回归 4/4 通过；fixture 使用内存数据，未提交表单或触发业务写入。
 - **移动成片详情补验**：Chrome DevTools MCP 隔离内存夹具在 320×568、390×844 核对移动拍摄详情：仅一个 main 地标，栏目为 H1、任务为 H2，所见按钮/编辑器控件至少 40px 高，文档无横向溢出；320px 长页可滚动，目标字数控件可滚到固定导航上方。删除确认框按 Escape 关闭并把焦点还给删除按钮；选题记录仍在，网络未出现删除写请求，控制台无错误或警告。未编辑或提交正文。
 - **B5 深色主题补验**：Chrome DevTools MCP 在 320×568 深色移动拍摄详情核对标题与操作渲染，所有操作按钮均至少 40px 高、文档无横向溢出、控制台无错误/警告。Lighthouse Accessibility、Best Practices、SEO 均为 100；Agentic Browsing 33 分仅来自全站 llms.txt / ai-catalog.json 建议，与页面主题无关。
 - **范围**：仅调整通用弹窗键盘交互及回归，不涉及 API、权限、数据库或真实业务数据。版本 10.1.24；Android 元数据 10.1.24 / 100124，仅同步版本号，未构建 APK。仅本地修改，不提交、推送或部署。
@@ -447,9 +1866,9 @@
 
 ## 2026-10-30 清单 B4：移动端页面标题层级统一（v10.1.22，本地未部署）
 
-- **发现**：Chrome DevTools MCP 在 390×844 的知识库隔离页面读屏树中，同时看到移动壳一级标题“资料中心”和页面一级标题“知识库”；另一个成片详情隔离页面出现移动壳 `main` 内再嵌套 `main`。源码复核确认共享页头及多处手写页头都有同类标题结构；桌面侧栏品牌名也使用了标题标签。
+- **发现**：Chrome DevTools MCP 在390×844 的知识库隔离页面读屏树中，同时看到移动壳一级标题“资料中心”和页面一级标题“知识库”；另一个成片详情隔离页面出现移动壳 `main` 内再嵌套 `main`。源码复核确认共享页头及多处手写页头都有同类标题结构；桌面侧栏品牌名也使用了标题标签。
 - **改造**：移动壳内统一把具体页面标题作为二级标题，桌面页仍使用一级标题；共享页头、手写页头和无权限状态共用同一语义组件。页面标题带稳定标记，移动路由切换焦点仍可落到具体页面标题。桌面侧栏品牌名改为普通文本。拍摄详情正文容器改为普通内容区，保留全局唯一 `main` 地标。同步更新成片制作移动验收中标题层级的既有期望。
-- **核验与边界**：变更前浏览器快照确认重复一级标题。修改后在 Chrome DevTools MCP 隔离 fixture 的 390×844 拍摄详情页确认栏目“工作”为唯一 H1、具体页标题为 H2、全页只有一个 `main`，文档宽度为 390px；Lighthouse Accessibility、Best Practices、SEO 均为 100。Agentic Browsing 33 分的两项失败是全站 `llms.txt` 与 `ai-catalog.json` 建议，与本次页面语义无关。控制台仅有 fixture WebSocket 关闭提示。`npm run check -- --pretty false`、`npm run version:check`、`npm run build` 和 `git diff --check` 通过。`npm run test:mobile-work-center-browser` 在 macOS Chromium 启动时遇 `bootstrap_check_in … Permission denied (1100)`，未进入测试断言；MCP 手工核验不记作自动套件通过。本轮未做 VoiceOver 复测。
+- **核验与边界**：变更前浏览器快照确认重复一级标题。修改后在 Chrome DevTools MCP 隔离 fixture 的390×844 拍摄详情页确认栏目“工作”为唯一 H1、具体页标题为 H2、全页只有一个 `main`，文档宽度为 390px；Lighthouse Accessibility、Best Practices、SEO 均为 100。Agentic Browsing 33 分的两项失败是全站 `llms.txt` 与 `ai-catalog.json` 建议，与本次页面语义无关。控制台仅有 fixture WebSocket 关闭提示。`npm run check -- --pretty false`、`npm run version:check`、`npm run build` 和 `git diff --check` 通过。`npm run test:mobile-work-center-browser` 在 macOS Chromium 启动时遇 `bootstrap_check_in … Permission denied (1100)`，未进入测试断言；MCP 手工核验不记作自动套件通过。本轮未做 VoiceOver 复测。
 - **范围**：无 API、权限规则、数据库或业务数据变化。版本 10.1.22；Android 元数据 10.1.22 / 100122，仅同步版本号，未构建 APK。仅本地修改，不提交、推送或部署。
 - **下一步**：继续 B4/B5 剩余页面的键盘、读屏、主题与窄屏检查；待本地浏览器 fixture 可用时补做修改后页面实测。B8 未完写入恢复继续按实际调用路径逐项收口，Android 原生专项仍后置。
 
@@ -468,9 +1887,9 @@
 
 - **改造内容**：新增只读创作来源快照页。服务端仅按精确创作记录/版本解析来源选题，访问范围需覆盖来源选题；客户端提供的选题 ID 不能扩大读取范围。来源缺失、版本重复或归属不明时不返回正文，不回退到当前稿；快照响应禁用缓存。生产归档保留跨选题来源标识，不把原选题正文复制到另一选题归档。归档页分开展示归档选题与实际来源选题，并提供受服务端权限校验的来源入口。成就排行和创作者驾驶舱失败重试入口提升到至少 40px；公告表单的类型、置顶、发布和公告删除入口扩大触控区域，番茄钟排行榜与选题内容维度重试操作至少 40px。编辑器基础富文本工具栏增加具名控件组语义；编辑器右键菜单行和颜色选项触控目标提升到至少 40px。知识库“全部分类”、类别选择和展开/收起触控目标提升到至少 40px。Lighthouse 发现来源快照错误提示标题从 H1 跳到 H3；错误状态增加可配置标题层级，该页使用 H2。移动通知偏好发送前持久化账号范围的恢复标记；结果不明时刷新仍可只读核实，不会自动重复提交。移动日报恢复信息无法清除时锁定编辑和提交，提供重试清理操作；趋势周期按钮提升到 40px，图表日期与数值明细继续支持屏幕阅读器。成片来源大纲链接、选题历史展开入口及历史重试按钮均提升到至少 40px；选题小版本/大版本保存成功后若历史读取失败，清空旧列表并提示只读重试，不将旧历史伪装为最新结果，也不重复提交版本写入，且读取失败时不显示“暂无已保存版本”。成片来源创作稿链接及成片/发布版本历史正文展开入口也统一提升至至少 40px。
 - **浏览器核验**：Chrome DevTools MCP 本地隔离页确认同选题归档可打开对应的历史正文，页面为只读且未展示当前稿；跨选题归档提示正文未复制，入口请求在只有 `production:view`、无来源选题访问范围时返回 403，响应 `Cache-Control: no-store`，正文为空。另在 390px Chrome 隔离夹具中模拟通知偏好写入提交后响应丢失、首次核实 GET 失败；刷新后自动只读核实成功，辅助树显示已保存且选中值与服务器一致，恢复标记清除，刷新网络仅含 GET、没有第二次 PUT，文档宽度为 390px。日报移动页 Playwright MCP 隔离夹具注入恢复记录清理异常后，草稿保持已保存、提交次数为 0、恢复标记阶段为 saved；刷新重开时立刻锁定编辑并显示清理入口，持续清理异常期间仍锁定，恢复后清理标记，最终只有一次草稿保存和一次提交，390px 无横向溢出。趋势页 Playwright MCP 在 390px、320px 核对三个按钮均为 40px，切换 7 天后选中状态正确，图表日期/数值表仍可访问，页面无横向溢出且运行时错误为 0。创作资料区 Playwright MCP 手动操作验证桌面拖拽将高度从 360px 调至 642px 并保存，Home/方向键复位和步进正常；390×844 下高度 min/max 为 240/633px，无资料或业务写入、无水平溢出，运行时错误为 0。用户确认 VoiceOver 能读出“操作日志”“用户列表”的已选视图；该听音证据仅覆盖这两处，不扩展到本版本新增控件。
-- **本轮 MCP 补充核验**：Chrome DevTools MCP 在 320×844 公告夹具中确认类型、置顶、发布按钮各 40px 高，删除入口为 40×40px，文档宽度为 320px。320×720 番茄钟隔离页注入排行榜 503 后，错误位于 `role=alert` 且 `aria-atomic=true`，重试按钮为 54×40px；点击后错误消失并显示空排行榜。Playwright MCP 编辑器隔离页辅助树列出“基础富文本工具栏”控件组及 8 个格式按钮。知识库类别树在 Chrome DevTools MCP 隔离页以 320×844、390×844 核验：“全部分类”、分类选择和展开/收起按钮均至少 40×40px，折叠/展开时 `aria-expanded` 与子类显示一致，页面无横向溢出。编辑器右键菜单在 Chrome DevTools MCP 隔离页以 390×844、320×844、320×568 核验：菜单操作项和文字/高亮色板选项均至少 40×40px；320px 下色板在视口内展开、无横向溢出，320×568 下菜单可滚动且键盘 End 将末项滚入视口。只操作内存夹具中的菜单/焦点，业务写入计数为 0。Chrome DevTools MCP 还在隔离内存夹具中复核角色创建、更新、删除三条 B8 恢复链路：各提交一次后模拟响应丢失和首次只读核实失败，刷新后锁仍在且没有自动重发；再次只读核实分别确认角色已创建、更新或删除（删除由 404 确认），随后清除账号范围恢复标记。网络中每条写入只有一次 POST、PUT 或 DELETE；唯一控制台错误是已删除角色的预期 404。`test:workflow-designer-language-browser` 本轮未运行；此前启动 Chromium 时遇到 macOS 权限错误 1100，MCP 手工核验不代替自动测试。对应自动浏览器断言已补充，本轮未运行。选题内容维度移除按钮已补足至少 40×40px，现有浏览器规格要求桌面和 320px 均满足此尺寸；Chrome DevTools MCP 隔离内存夹具实测桌面 1440px 和 320px 窄屏均为 40×40px，窄屏无横向溢出，未触发移除或其他业务写入；自动套件本轮未运行。新增来源大纲链接、成片来源创作稿链接及成片/发布版本历史正文入口桌面、390px、320px 触控尺寸与窄屏溢出断言；版本历史回归注入保存成功后的历史 GET 503，断言旧列表清空、错误提示和只读重试可见，重试恢复历史且不产生第二次 PUT。来源详情/成片与发布版本历史两个自动浏览器套件均在 Chromium 启动阶段被 macOS 权限错误 1100 阻断，未进入断言。Playwright MCP 随后在本地隔离 fixture 中手动复核成片与发布详情：桌面 1200px、390px、320px 下来源链接和正文展开入口均为 40px，320px 页面宽 312px 且正文可展开；仅有预期注入的首次历史 GET 503，没有额外控制台错误。Playwright MCP 在选题 940 隔离 fixture 中先保存 v1.0，再保存 v1.1 并注入版本历史 GET 503；失败态不显示 v1.1、旧 v1.0、历史原稿或“暂无已保存版本”。只读重试恢复 v1.1、v1.0 与历史原稿，清除错误提示；两次有意保存共两次 PUT，重试未增加写入。对应自动回归另加入预加载 baseline 并断言失败时旧列表和空态均隐藏；自动 suite 仍在 Chromium 启动阶段被 macOS 权限错误 1100 阻断，断言尚未执行。
+- **本轮 MCP 补充核验**：Chrome DevTools MCP 在 320×844 公告夹具中确认类型、置顶、发布按钮各 40px 高，删除入口为 40×40px，文档宽度为 320px。320×720 番茄钟隔离页注入排行榜 503 后，错误位于 `role=alert` 且 `aria-atomic=true`，重试按钮为 54×40px；点击后错误消失并显示空排行榜。Playwright MCP 编辑器隔离页辅助树列出“基础富文本工具栏”控件组及 8 个格式按钮。知识库类别树在 Chrome DevTools MCP 隔离页以 320×844、390×844 核验：“全部分类”、分类选择和展开/收起按钮均至少 40×40px，折叠/展开时 `aria-expanded` 与子类显示一致，页面无横向溢出。编辑器右键菜单在 Chrome DevTools MCP 隔离页以390×844、320×844、320×568 核验：菜单操作项和文字/高亮色板选项均至少 40×40px；320px 下色板在视口内展开、无横向溢出，320×568 下菜单可滚动且键盘 End 将末项滚入视口。只操作内存夹具中的菜单/焦点，业务写入计数为 0。Chrome DevTools MCP 还在隔离内存夹具中复核角色创建、更新、删除三条 B8 恢复链路：各提交一次后模拟响应丢失和首次只读核实失败，刷新后锁仍在且没有自动重发；再次只读核实分别确认角色已创建、更新或删除（删除由 404 确认），随后清除账号范围恢复标记。网络中每条写入只有一次 POST、PUT 或 DELETE；唯一控制台错误是已删除角色的预期 404。`test:workflow-designer-language-browser` 本轮未运行；此前启动 Chromium 时遇到 macOS 权限错误 1100，MCP 手工核验不代替自动测试。对应自动浏览器断言已补充，本轮未运行。选题内容维度移除按钮已补足至少 40×40px，现有浏览器规格要求桌面和 320px 均满足此尺寸；Chrome DevTools MCP 隔离内存夹具实测桌面 1440px 和 320px 窄屏均为 40×40px，窄屏无横向溢出，未触发移除或其他业务写入；自动套件本轮未运行。新增来源大纲链接、成片来源创作稿链接及成片/发布版本历史正文入口桌面、390px、320px 触控尺寸与窄屏溢出断言；版本历史回归注入保存成功后的历史 GET 503，断言旧列表清空、错误提示和只读重试可见，重试恢复历史且不产生第二次 PUT。来源详情/成片与发布版本历史两个自动浏览器套件均在 Chromium 启动阶段被 macOS 权限错误 1100 阻断，未进入断言。Playwright MCP 随后在本地隔离 fixture 中手动复核成片与发布详情：桌面 1200px、390px、320px 下来源链接和正文展开入口均为 40px，320px 页面宽 312px 且正文可展开；仅有预期注入的首次历史 GET 503，没有额外控制台错误。Playwright MCP 在选题 940 隔离 fixture 中先保存 v1.0，再保存 v1.1 并注入版本历史 GET 503；失败态不显示 v1.1、旧 v1.0、历史原稿或“暂无已保存版本”。只读重试恢复 v1.1、v1.0 与历史原稿，清除错误提示；两次有意保存共两次 PUT，重试未增加写入。对应自动回归另加入预加载 baseline 并断言失败时旧列表和空态均隐藏；自动 suite 仍在 Chromium 启动阶段被 macOS 权限错误 1100 阻断，断言尚未执行。
 - **Chrome 原生缩放补验**：在用户 Google Chrome 的隔离夹具中使用浏览器原生缩放（DPR 随之改变），覆盖成片 110%/125% 与发布 80%/90%/125%。来源链接和历史正文展开控件在所测级别均为 40px，展开后正文可见，页面无水平溢出；点击指向缺失 v2 的历史来源会进入不可用提示，不显示当前稿，也不提供保存操作。仅在内存夹具中各显式保存一次测试版本。此实测暴露浏览器规格仍期待旧的 `/production/303?version=v2` 路径，已改为断言当前 `/production/303/source-snapshot?version=v2` 及失败关闭状态；自动套件仍因 Chromium 启动错误 1100 未执行。
-- **自动验证**：归档快照 UI 测试 11/11、归档来源快照辅助测试 1/1、错误状态标题层级无障碍回归、通知恢复辅助测试 4/4、跨选题归档/HTTP 权限隔离测试通过；source-snapshot HTTP 回归和 `test:workflow-script-source` 通过。最新 `npm run check -- --pretty false`、目标 ESLint（0 errors；共享创作者组件 8 条既有 react-refresh 警告）、`npm run build`、`npm run version:check`、版本治理、更新说明治理（699 个版本）与 `git diff --check` 通过；构建保留现有超过 500 kB 的分包提示。日报恢复、趋势、公告、番茄钟、移动工作中心（含选题维度）、资料分类/编辑器，以及新增来源详情、成片/发布版本历史入口和选题历史恢复浏览器套件均在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，未进入断言，不计作自动测试通过。Playwright MCP / Chrome DevTools MCP 隔离页手动核验单独记录，不替代自动测试。本轮重新启动只读归档 fixture 后复验创作来源快照错误态：Chrome DevTools MCP Lighthouse 快照在桌面 1440×960、移动 390×844 的 Accessibility、Best Practices、SEO 均为 100；320×844 文档宽度与视口相同，辅助树为页面 H1 后接错误 H2。Agentic Browsing 33 的两项失败是全站 llms.txt 标题和 ai-catalog schema 建议，不属于页面标题修复范围。fixture 仅合成数据、未触发业务写入；仅有模拟 reduced-motion 的预期控制台提示。`test:error-state-accessibility` 通过。
+- **自动验证**：归档快照 UI 测试 11/11、归档来源快照辅助测试 1/1、错误状态标题层级无障碍回归、通知恢复辅助测试 4/4、跨选题归档/HTTP 权限隔离测试通过；source-snapshot HTTP 回归和 `test:workflow-script-source` 通过。最新 `npm run check -- --pretty false`、目标 ESLint（0 errors；共享创作者组件 8 条既有 react-refresh 警告）、`npm run build`、`npm run version:check`、版本治理、更新说明治理（699 个版本）与 `git diff --check` 通过；构建保留现有超过 500 kB 的分包提示。日报恢复、趋势、公告、番茄钟、移动工作中心（含选题维度）、资料分类/编辑器，以及新增来源详情、成片/发布版本历史入口和选题历史恢复浏览器套件均在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，未进入断言，不计作自动测试通过。Playwright MCP / Chrome DevTools MCP 隔离页手动核验单独记录，不替代自动测试。本轮重新启动只读归档 fixture 后复验创作来源快照错误态：Chrome DevTools MCP Lighthouse 快照在桌面 1440×960、移动390×844 的 Accessibility、Best Practices、SEO 均为 100；320×844 文档宽度与视口相同，辅助树为页面 H1 后接错误 H2。Agentic Browsing 33 的两项失败是全站 llms.txt 标题和 ai-catalog schema 建议，不属于页面标题修复范围。fixture 仅合成数据、未触发业务写入；仅有模拟 reduced-motion 的预期控制台提示。`test:error-state-accessibility` 通过。
 - **接口与数据**：新增只读来源快照 API 并登记 OpenAPI；复用现有 `production:view` 和来源选题范围检查。此版本没有新增数据库迁移或权限代码。Android 元数据为 10.1.21 / 100121，未构建 APK。本地修改，不提交、推送或部署。
 - **下一步**：继续按清单推进尚未完成的 B4/B5 页面验收与 B8 恢复/权限边界，Android 原生专项仍后置。
 
@@ -500,7 +1919,7 @@
 
 - **发现与改造**：登录页“忘记密码？”在 320px 下仅 70×20px，手机难以准确点按；其回调还只写入全局通知状态，而 `/login` 路由不挂载 `Layout` 通知容器，点击没有可见结果。现将入口命中区域加至 86×44px，并在登录表单显示 `role="status"` 管理员重置说明；输入账号/密码或提交后清除过期提示。
 - **回归保护**：`tests/browser/login-theme-contrast.spec.ts` 在 style3 的 320/390px 视口断言触控区域高度至少 44px、左右边界在视口内；点击“忘记密码？”后检查说明可见，并确认点击没有新增 API 写请求。
-- **Chrome DevTools MCP 验收**：本地合成登录页 `/login` 320×812 与 390×844 下按钮均为 86×44px，页面宽度分别等于视口宽度。320px 视口点击后读屏快照出现礼貌播报状态“当前系统未接入找回密码流程，请联系管理员重置密码。”；提示在页面内可见，390px 下提示宽 342px 且在视口内。请求列表仅有系统设置 GET；控制台无错误或警告。截图在本轮工具输出中展示；无账号提交。
+- **Chrome DevTools MCP 验收**：本地合成登录页 `/login` 320×812 与390×844 下按钮均为 86×44px，页面宽度分别等于视口宽度。320px 视口点击后读屏快照出现礼貌播报状态“当前系统未接入找回密码流程，请联系管理员重置密码。”；提示在页面内可见，390px 下提示宽 342px 且在视口内。请求列表仅有系统设置 GET；控制台无错误或警告。截图在本轮工具输出中展示；无账号提交。
 - **验证与边界**：`npm run check -- --pretty false`、目标 ESLint、`npm run version:check`、`npm run test:changelog-governance`（695 个版本）、`npm run test:android-runtime`、`npm run build` 和 `git diff --check` 均通过；构建保留既有 >500 kB 分包提示。自动 `npm run test:login-theme-contrast-browser` 在 Chromium 启动阶段遇 macOS `bootstrap_check_in … Permission denied (1100)`，未进入断言；Chrome DevTools MCP 手工隔离核验不记为自动测试通过。Android 元数据为 10.1.17 / 100117，未构建 APK；无 API、权限或数据库变化。本地不提交、推送或部署。
 - **下一步**：继续清单 P0 的 B4/B5 全站验收与 B8 全量操作反馈盘点；Android 原生专项继续后置。
 
@@ -601,7 +2020,7 @@
 - **B8 发布记录基线**：列表编辑此前将平台、链接、状态、发布时间、播放/点赞/分享/评论整份旧表单都发给服务端；两人基于相同旧值编辑不相关字段时，后提交者会覆盖先提交者的字段。现在新客户端将所发字段的打开记录值放入 `expected_baseline`；服务端在一个 write transaction 中读取当前行并比较后才写入。基线缺失或当前值已变化时返回 409，明确不更新记录。仅比较本次实际提交的字段：抖音关联记录仍只提交可编辑的链接和手工指标；平台/状态/发布时间继续由关联抖音作品决定。
 - **冲突恢复**：遇到 409 时移除这次已确定拒绝请求的恢复标记，保留屏幕内编辑表单与原基线，禁用保存且不自动替换基线。用户需明确选“放弃草稿并载入最新记录”后，页面只读获取详情；读取成功才重置表单/基线，失败时原草稿仍在。另可明确放弃草稿并关闭。旧列表编辑客户端缺少 `expected_baseline` 时 fail closed 返回 409，不会走旧式全字段覆盖；剧本版本 `expected_content` CAS 路径不变。API 合同已同步。无迁移。
 - **B4 移动 SPA 导航**：移动底部导航改变 `pathname` 后，在下一帧聚焦新主内容中的首个可见 h1；没有时聚焦顶栏跟随路由改变的 sectionLabel h1；均不存在时回退到带名称和 `tabIndex=-1` 的 main。首次默认挂载不抢焦点，客户端导航导致懒加载壳层重挂载时仍在变更的 location key 后应用焦点。保留既有 `aria-current` 和导航行为。
-- **页面验收**：Chrome DevTools MCP 的 390×844 隔离组件夹具确认初次挂载保留既有焦点；点击底部“选题”后焦点进入可见页面 h1、`aria-current=page` 跟随且文档宽度仍为 390px；切至没有页内 h1 的“工作”视图后焦点落到顶栏 sectionLabel h1。v10.1.4 编辑器上下文菜单另在真实 ContextMenu + 编辑器扩展隔离夹具核对菜单名称、键盘/禁用项、子菜单、Tab 双向退出和 Escape 焦点恢复。夹具运行于本地 Vite 页面，本地 API 未启动，登录页的代理请求因 `127.0.0.1:3001` 不可用而返回 HTTP 500；组件夹具不经过登录，无业务写入。
+- **页面验收**：Chrome DevTools MCP 的390×844 隔离组件夹具确认初次挂载保留既有焦点；点击底部“选题”后焦点进入可见页面 h1、`aria-current=page` 跟随且文档宽度仍为 390px；切至没有页内 h1 的“工作”视图后焦点落到顶栏 sectionLabel h1。v10.1.4 编辑器上下文菜单另在真实 ContextMenu + 编辑器扩展隔离夹具核对菜单名称、键盘/禁用项、子菜单、Tab 双向退出和 Escape 焦点恢复。夹具运行于本地 Vite 页面，本地 API 未启动，登录页的代理请求因 `127.0.0.1:3001` 不可用而返回 HTTP 500；组件夹具不经过登录，无业务写入。
 - **验证与边界**：全局类型检查、目标 ESLint、版本检查、`git diff --check` 和生产构建通过；构建保留既有 >500 kB 分包警告。目标 ESLint 0 错误，`api/routes/workflow.ts` 有 12 条既有告警。发布并发未做真实数据库竞态或自动回归；本轮未新增/运行测试。无数据迁移；Android 元数据为 10.1.5 / 100105，未构建 APK。本地修改，不提交、推送或部署。
 - **下一步**：继续改造清单中其他未完成 B4/B5 和 B8 写入路径；消息清空空请求体兼容分支等待新版部署并确认旧客户端退出后再收紧；G 中需业务定义的阈值/团队口径与 Android 原生专项仍未完成。
 
@@ -631,7 +2050,7 @@
 ## 2026-10-29 清单 B4：桌面侧边导航地标命名（v10.1.1，本地未部署）
 
 - **核实与改造**：桌面布局同时提供侧边导航和面包屑两个导航地标；侧边 `<nav>` 原先没有可访问名称。现为其增加稳定名称“侧边导航”，可与“面包屑”区分，现有 `aria-current="page"`、选中外观和跳转行为不变。移动网页继续使用已命名的底部“移动主导航”。
-- **页面验收**：Chrome DevTools MCP 隔离页面的无障碍树读出具名侧边导航和面包屑；移动首页行动项的 390×844 跳转检查也确认导航到所属复盘，无横向溢出。用户此前的 VoiceOver 确认只覆盖“操作日志”和“用户列表”选中播报，未扩展为本次新地标的实际语音验收。
+- **页面验收**：Chrome DevTools MCP 隔离页面的无障碍树读出具名侧边导航和面包屑；移动首页行动项的390×844 跳转检查也确认导航到所属复盘，无横向溢出。用户此前的 VoiceOver 确认只覆盖“操作日志”和“用户列表”选中播报，未扩展为本次新地标的实际语音验收。
 - **验证与边界**：类型检查、目标 ESLint、生产构建、`npm run version:check` 和 `git diff --check` 通过；构建保留既有 >500 kB 分包提示。无数据库迁移；Android 元数据为 10.1.1 / 100101，未构建 APK。本地修改，不提交、推送或部署。
 - **下一步**：继续清单 B4/B5 全站验收和其他 B8 闭环；旧客户端兼容分支需待新版部署并确认旧客户端退出后再收紧，G 中需业务定义的指标阈值/团队口径继续待定，Android 原生专项后置。
 
@@ -639,7 +2058,7 @@
 
 - **完成内容**：工作台摘要新增“我的复盘行动项”，桌面和移动首页任务区均展示本人负责且状态为待处理/进行中的任务，并显示行动项、所属复盘、状态和截止日期；点击返回对应复盘继续处理。首页说明展示完整待办总数，接口最多返回 3 条预览。
 - **权限与数据边界**：计数与列表都按当前登录用户的 `owner_id` 过滤；已完成、已取消及其他成员的行动项不进入个人任务。响应不含行动项说明、结果或复盘正文。复盘详情继续沿用现有访问/编辑规则；无数据库迁移。
-- **路由权限与页面验收**：隔离页面实测发现详情路由原先也受 `analytics:retro:view` 列表权限拦截，导致本人行动项无法从首页打开。现在列表仍要求该权限，详情路由交由服务端按单条复盘权限校验；无列表查看权的合成账号可打开本人行动项所属复盘，行动项显示在详情表格中。Chrome DevTools MCP 在 390×844 页面确认文档宽度 390px、无横向溢出；点击任务跳转 `/retrospectives/440` 成功，console 无 error/warning。截图在当前会话内核验，未写入仓库。
+- **路由权限与页面验收**：隔离页面实测发现详情路由原先也受 `analytics:retro:view` 列表权限拦截，导致本人行动项无法从首页打开。现在列表仍要求该权限，详情路由交由服务端按单条复盘权限校验；无列表查看权的合成账号可打开本人行动项所属复盘，行动项显示在详情表格中。Chrome DevTools MCP 在390×844 页面确认文档宽度 390px、无横向溢出；点击任务跳转 `/retrospectives/440` 成功，console 无 error/warning。截图在当前会话内核验，未写入仓库。
 - **回归与验证**：`npm run test:home-dashboard`、`npm run test:api-contract`、`npm run test:home-cross-module-overview` 通过；首页最终改动后重跑 `npm run check -- --pretty false`、9 个相关文件定向 ESLint、`npm run build`、`npm run version:check` 和 `git diff --check` 均通过。版本治理和更新说明唯一性（678 个版本）在本项完成时通过；构建保留既有大分包提示。
 - **验收补充**：用户确认 VoiceOver 在 Chrome 中聚焦“操作日志”和“用户列表”时明确读出已选视图；此反馈仅覆盖这两个视图。本轮复盘结论离开确认的隔离页面手工核对已看到未保存提示，选择“继续编辑”仍留在当前页面；仓库自动 Chromium 规格仍受 macOS `bootstrap_check_in` 权限错误 1100 阻断，未进入自动断言。
 - **版本与边界**：工程与 Android 元数据同步至 10.1.0 / 100100；未构建 APK、无数据库迁移。本地修改，不提交、推送或部署。
@@ -653,7 +2072,7 @@
 - **迁移与留存**：迁移只新增表、索引及一次性 baseline 复制，旧二进制忽略新表；迁移的隔离就绪判定为 GO，未应用任何真实数据库。无自动过期策略；来源批次/账号删除会按外键级联删除观测，持续同步的行数与存储占用需监测。
 - **B8 发布复盘竞态**：复盘快照计算期间若报告被另一请求发布，事务内会重新核对状态和版本并以 409 拒绝快照替换；既有快照和审计保持原样。确定性并发回归覆盖发布获胜和正常草稿快照路径。
 - **B4 命令面板语义**：无结果时不暴露空 listbox；加载/无结果状态放在 listbox 外，搜索进行中以 `aria-busy` 表达，部分搜索失败不会伪报“无结果”。浏览器规格覆盖空结果、忙碌、结果列表和键盘选择。
-- **验证**：`test:workflow-script-source`、`test:creator-daily-observations-migration`、`test:official-export-v2`、`test:creator-dashboard-freshness`、`test:retrospective-audit-atomic`、`test:global-search`、`version:check`、版本治理、更新说明唯一性（677 个版本）、测试入口（317 个文件）、迁移就绪、Android runtime 合同、全量类型检查、`git diff --check` 均通过。12 个相关 TypeScript/TSX 文件定向 ESLint 为 0 errors、12 warnings（均在既有 workflow 路由代码）；生产构建成功，保留既有大分包提示（主包 807.47 kB，Tiptap 555.12 kB，Silk 843.50 kB）。Playwright MCP 本地合成页面在 390×844 检查空结果、6 项结果、唯一选中项与方向键选择；console 无 error/warning。自动 Chromium 规格启动前因 macOS `bootstrap_check_in` 权限错误 1100 被阻断，未进入断言。
+- **验证**：`test:workflow-script-source`、`test:creator-daily-observations-migration`、`test:official-export-v2`、`test:creator-dashboard-freshness`、`test:retrospective-audit-atomic`、`test:global-search`、`version:check`、版本治理、更新说明唯一性（677 个版本）、测试入口（317 个文件）、迁移就绪、Android runtime 合同、全量类型检查、`git diff --check` 均通过。12 个相关 TypeScript/TSX 文件定向 ESLint 为 0 errors、12 warnings（均在既有 workflow 路由代码）；生产构建成功，保留既有大分包提示（主包 807.47 kB，Tiptap 555.12 kB，Silk 843.50 kB）。Playwright MCP 本地合成页面在390×844 检查空结果、6 项结果、唯一选中项与方向键选择；console 无 error/warning。自动 Chromium 规格启动前因 macOS `bootstrap_check_in` 权限错误 1100 被阻断，未进入断言。
 - **版本与边界**：数据库 schema 变化按项目规则提升主版本为 10.0.0；Android 元数据为 10.0.0 / 100000，未构建 APK。VoiceOver 用户确认只覆盖 Chrome 中“操作日志”“用户列表”已选视图播报，不扩展为新命令面板或全站听音验收。本地修改，不提交、推送或部署。
 
 ## 2026-10-29 清单 B8：创作删除审计与删除原子性（v9.6.144，本地未部署）
@@ -749,7 +2168,7 @@
 
 - **改造内容**：移动消息页筛选组由横向滚动改为自动换行，320px 下“全部/未读/工作流/协作/系统”五个按钮都在可视分组内完整显示；保留“消息筛选”组名与每项 `aria-pressed`。
 - **回归覆盖**：浏览器规格扩展至 320px、390px 明暗主题，逐项检查按钮边界、40px 触控高度、无组内横向滚动、默认/切换选中状态与筛选可操作性。
-- **浏览器验收**：Playwright MCP 与 Chrome DevTools MCP 隔离页均在 320×812 暗色验证移动布局、具名筛选组和五个按钮；各按钮落在组边界内，组宽/滚动宽均为 288px，页面宽/滚动宽均为 320px，每项高度 40px。点“系统”后辅助树显示 pressed，结果切换为“暂无消息”。Playwright MCP 在 390×844 复核五项同一行、全部位于 358px 分组内，组滚动宽与可视宽相同。两种浏览器页面标题正确、应用内容正常；交互验收期间控制台 0 错误/警告。业务 API 均为 GET，观察到的 POST 仅 Socket.IO 轮询握手和本地 fixture 释放控制，无业务写入。主动停止 fixture 后，仍打开的开发页出现 Vite HMR/Socket.IO `ERR_CONNECTION_REFUSED` 重连日志，属于本地验收服务关闭后的清理状态，不在交互检查期间。截图见本轮 QA 记录。
+- **浏览器验收**：Playwright MCP 与 Chrome DevTools MCP 隔离页均在 320×812 暗色验证移动布局、具名筛选组和五个按钮；各按钮落在组边界内，组宽/滚动宽均为 288px，页面宽/滚动宽均为 320px，每项高度 40px。点“系统”后辅助树显示 pressed，结果切换为“暂无消息”。Playwright MCP 在390×844 复核五项同一行、全部位于 358px 分组内，组滚动宽与可视宽相同。两种浏览器页面标题正确、应用内容正常；交互验收期间控制台 0 错误/警告。业务 API 均为 GET，观察到的 POST 仅 Socket.IO 轮询握手和本地 fixture 释放控制，无业务写入。主动停止 fixture 后，仍打开的开发页出现 Vite HMR/Socket.IO `ERR_CONNECTION_REFUSED` 重连日志，属于本地验收服务关闭后的清理状态，不在交互检查期间。截图见本轮 QA 记录。
 - **验证结果**：`npm run check -- --pretty false`、改动文件 ESLint、`npm run build`、`npm run version:check`、版本治理、更新说明唯一性治理（667 个版本）、Android runtime 合同（90735）、测试入口检查（313 个文件）及 `git diff --check` 通过；构建仍有既有 >500KB 分包提示。
 - **验证边界**：自动 `test:mobile-work-center-browser` 在 Chromium 启动阶段遇 macOS `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer … Permission denied (1100)`，Playwright 报浏览器/页面已关闭，未进入断言，不计通过。VoiceOver 未覆盖本次筛选组。
 - **版本状态**：Android 元数据为 9.6.135 / 90735，未构建 APK；仅本地修改，不提交、推送或部署。
@@ -757,8 +2176,8 @@
 ## 2026-10-29 清单 B4/B5：主题开关播报当前颜色（v9.6.134，本地未部署）
 
 - **改造内容**：移动端“我的”页主题开关的可访问名称增加当前浅色/深色值，并保留 `aria-pressed`；Space 或点击切换后名称、按下状态和主题偏好同步更新。
-- **回归覆盖**：扩展 `mobile-work-center-responsive.spec.ts`，覆盖 320×812 浅色和 390×844 深色下的初始主题名称、状态、Space 切换后名称与状态、点击恢复及偏好持久化。
-- **验证结果**：`npm run check -- --pretty false`、目标 ESLint、`npm run build`、版本检查/治理、更新说明治理（666 个唯一版本）、Android runtime 合同（90734）和 313 个测试入口检查通过；构建保留现有 500KB+ chunk 提示。Chrome DevTools MCP 隔离夹具在 390×844 和 320×812 确认辅助树名称分别为“主题 当前浅色/深色”；Space 切换与点击恢复后，名称、`aria-pressed` 和 `xmt_theme` 一致。320px 页面宽度与滚动宽度均为 320px，主题按钮边界在视口内；390px 下控件也在视口内。控制台无错误/警告，观察到的 XHR/fetch 业务请求为 GET；Socket.IO 有握手 POST，没有业务写入。移动 Lighthouse Accessibility、Best Practices 和 SEO 均为 100；原主题按钮名称不匹配问题已消除。
+- **回归覆盖**：扩展 `mobile-work-center-responsive.spec.ts`，覆盖 320×812 浅色和390×844 深色下的初始主题名称、状态、Space 切换后名称与状态、点击恢复及偏好持久化。
+- **验证结果**：`npm run check -- --pretty false`、目标 ESLint、`npm run build`、版本检查/治理、更新说明治理（666 个唯一版本）、Android runtime 合同（90734）和 313 个测试入口检查通过；构建保留现有 500KB+ chunk 提示。Chrome DevTools MCP 隔离夹具在390×844 和 320×812 确认辅助树名称分别为“主题 当前浅色/深色”；Space 切换与点击恢复后，名称、`aria-pressed` 和 `xmt_theme` 一致。320px 页面宽度与滚动宽度均为 320px，主题按钮边界在视口内；390px 下控件也在视口内。控制台无错误/警告，观察到的 XHR/fetch 业务请求为 GET；Socket.IO 有握手 POST，没有业务写入。移动 Lighthouse Accessibility、Best Practices 和 SEO 均为 100；原主题按钮名称不匹配问题已消除。
 - **B8 回执口径确认**：用户确认匿名意见提交回执不自动过期、关联意见删除时清除。复核迁移 066 的请求 ID 为随机值、回执不含提交人身份且无过期字段；外键与删除事务清除关联回执。提交 HTTP、migration 与 sessionStorage 测试重新通过（3 项）。规则与当前实现一致，无需改变后端行为。
 - **验证边界**：自动 `test:mobile-work-center-browser` 在 Chromium 启动阶段遇 macOS `bootstrap_check_in … Permission denied (1100)`，Playwright 报 `Target page, context or browser has been closed`，未进入断言。Lighthouse 另报 `llms-txt` 和 `ard-schema` 两项 agentic-browsing 建议未通过，不属于本次 B4/B5 改动范围。VoiceOver 没有实际听音核验本次主题按钮；此前用户确认的语音结果仅覆盖“操作日志”和“用户列表”的已选视图。
 - **版本状态**：Android 元数据为 9.6.134 / 90734，未构建 APK；仅本地修改，不提交、推送或部署。
@@ -766,8 +2185,8 @@
 ## 2026-10-29 清单 B4/B5：移动端主题切换状态播报（v9.6.133，本地未部署）
 
 - **改造内容**：移动端“我的”页主题按钮增加稳定可访问名称“主题”，并通过 `aria-pressed` 暴露深色主题是否启用；点击与 Space 键切换共用原主题逻辑并保存本机偏好。
-- **回归覆盖**：扩展 `mobile-work-center-responsive.spec.ts`，在 320×812 浅色和 390×844 深色下检查初始/切换/恢复状态，验证 Space 和点击操作、偏好持久化、14/16/18 字号具名组与至少 40×40 控件边界。
-- **验证结果**：类型检查、目标 ESLint、生产构建、版本/更新说明治理、Android runtime 合同、313 个测试入口及差异检查通过。Chrome DevTools MCP 隔离页面在 390×844 与 320×812 验证辅助树中的“主题”按钮按下状态、Space/点击切换、当前主题持久化和字体具名组；320px 文档宽度和滚动宽度均为 320px，主题按钮边界在视口内，控制台无错误。观察到的业务 API 请求均为读取；无业务写入。
+- **回归覆盖**：扩展 `mobile-work-center-responsive.spec.ts`，在 320×812 浅色和390×844 深色下检查初始/切换/恢复状态，验证 Space 和点击操作、偏好持久化、14/16/18 字号具名组与至少 40×40 控件边界。
+- **验证结果**：类型检查、目标 ESLint、生产构建、版本/更新说明治理、Android runtime 合同、313 个测试入口及差异检查通过。Chrome DevTools MCP 隔离页面在390×844 与 320×812 验证辅助树中的“主题”按钮按下状态、Space/点击切换、当前主题持久化和字体具名组；320px 文档宽度和滚动宽度均为 320px，主题按钮边界在视口内，控制台无错误。观察到的业务 API 请求均为读取；无业务写入。
 - **验证边界**：自动 `test:mobile-work-center-browser` 在 Chromium 启动阶段受 macOS `bootstrap_check_in … Permission denied (1100)` 阻断，未进入断言。VoiceOver 未实际听音核验本次主题按钮。
 - **版本状态**：Android 元数据为 9.6.133 / 90733，未构建 APK；仅本地修改，不提交、推送或部署。
 
@@ -782,8 +2201,8 @@
 ## 2026-10-29 清单 B8/B4：复盘快照结果不明恢复与创作恢复提示窄屏验收（v9.6.131，本地未部署）
 
 - **改造内容**：复盘指标快照生成前按账号与复盘 ID 写入并回读 `sessionStorage` 标记（只含随机请求编号和生成前快照 ID 集合）。提交结果不明时只读获取复盘详情；回读失败或本机标记异常时锁住重复生成。刷新后继续 GET 核验，确认服务器快照状态后才清除标记并解锁；服务器 ACL、路由和数据合同不变。创作自动保存恢复提示补齐窄屏布局及主题验收。
-- **回归覆盖**：复盘浏览器规格覆盖服务端已替换快照但返回 503、首个详情 GET 503、刷新后 GET 确认、标记清除和零重复 POST。创作正文恢复规格增加 320×812 浅色与 390×844 深色场景，检查提示文字、按钮边界/高度、无横向溢出、键盘聚焦，以及布局检查期间没有重试写入。
-- **验证结果**：`npm run check -- --pretty false`、改动文件定向 ESLint、`npm run build`、`git diff --check` 通过；构建保留既有超过 500 kB 的分包提示。Playwright MCP 本地复盘 fixture 手动验证提交后丢失响应、GET 失败、刷新后确认并清除标记；本地创作 fixture 在 320×812 浅色与 390×844 深色下确认恢复提示和重试按钮落在水平视口内，无横向溢出，按钮可聚焦；检查期间服务器保存计数维持 1。
+- **回归覆盖**：复盘浏览器规格覆盖服务端已替换快照但返回 503、首个详情 GET 503、刷新后 GET 确认、标记清除和零重复 POST。创作正文恢复规格增加 320×812 浅色与390×844 深色场景，检查提示文字、按钮边界/高度、无横向溢出、键盘聚焦，以及布局检查期间没有重试写入。
+- **验证结果**：`npm run check -- --pretty false`、改动文件定向 ESLint、`npm run build`、`git diff --check` 通过；构建保留既有超过 500 kB 的分包提示。Playwright MCP 本地复盘 fixture 手动验证提交后丢失响应、GET 失败、刷新后确认并清除标记；本地创作 fixture 在 320×812 浅色与390×844 深色下确认恢复提示和重试按钮落在水平视口内，无横向溢出，按钮可聚焦；检查期间服务器保存计数维持 1。
 - **验证边界**：`npm run test:retro-action-table-responsive-browser` 与 `npm run test:production-review-browser` 均在 Chromium 启动阶段受 macOS `bootstrap_check_in … Permission denied (1100)` 阻断，未进入断言。隔离 fixture 人为注入的一次快照 POST 503 和一次详情 GET 503 在浏览器控制台表现为预期资源失败；不包含生产账号或真实数据。VoiceOver 本次未检查新控件。
 - **版本状态**：Android 元数据为 9.6.131 / 90731，未构建 APK；仅本地修改，不提交、推送或部署。
 
@@ -850,7 +2269,7 @@
 
 - **改造内容**：移动选题审核的“通过 / 驳回”按钮新增“审核结果”具名组，保留原 `aria-pressed` 选择状态；桌面审核弹窗原本已提供同名分组。
 - **回归覆盖**：扩展 `tests/browser/topic-stage-record-repair.spec.ts`，断言移动分组名称、两个选项、默认选择、切换状态，以及收起/重新展开后决定与意见仍保留。
-- **验证结果**：Playwright MCP 本地隔离夹具在 390×844 下无障碍树读出“审核结果”组，初始“通过”按下，点击“驳回”后其状态唯一切换；页面文档宽 382px、无横向溢出，交互时控制台无错误。自动 `test:topic-stage-record-repair-browser` 在 Chromium 启动阶段遇 macOS `bootstrap_check_in … Permission denied (1100)`，未进入断言。`npm run check -- --pretty false`、目标 ESLint、`npm run build`、`npm run version:check`、`npm run test:version-governance`、更新说明治理（655 个版本）、Android runtime 合同、测试入口检查（306 个文件）及 `git diff --check` 通过；构建保留既有 >500 kB 分包警告。
+- **验证结果**：Playwright MCP 本地隔离夹具在390×844 下无障碍树读出“审核结果”组，初始“通过”按下，点击“驳回”后其状态唯一切换；页面文档宽 382px、无横向溢出，交互时控制台无错误。自动 `test:topic-stage-record-repair-browser` 在 Chromium 启动阶段遇 macOS `bootstrap_check_in … Permission denied (1100)`，未进入断言。`npm run check -- --pretty false`、目标 ESLint、`npm run build`、`npm run version:check`、`npm run test:version-governance`、更新说明治理（655 个版本）、Android runtime 合同、测试入口检查（306 个文件）及 `git diff --check` 通过；构建保留既有 >500 kB 分包警告。
 - **发布边界**：Android 元数据为 9.6.123 / 90723，未构建 APK；仅本地修改，不提交、推送或部署。
 - **下一步**：继续 B8 未闭合写入恢复路径和 B4/B5 全站辅助技术、主题、错误与空状态验收；Android 原生专项后置。
 
@@ -945,7 +2364,7 @@
 
 - **改造内容**：制作计划删除、标记完成前先保存并精确回读操作者和目标记录范围的只读核实凭证；凭证静默丢写时保留制作状态并阻止 DELETE/PUT。确认成功、明确失败或只读核实后只清理由当前记录持有的凭证。
 - **回归覆盖**：浏览器规格新增删除、完成两种恢复凭证静默丢写注入，检查未发送提示、标记缺失、零业务写请求和原状态不变。
-- **验证结果**：Chrome DevTools MCP 隔离内存夹具以 390×844 移动视口验证两条路径：删除与完成均显示“未发送”，标记为空，API 计数为零、制作状态保持 `in_progress`。`npm run check -- --pretty false`、目标 ESLint、版本检查、版本治理、更新说明治理（643 个版本）、`npm run build` 和 `git diff --check` 通过；生产构建仍显示既有 >500 kB 分包提示。`npm run test:shooting-delete-recovery-browser` 在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 失败，未进入断言。
+- **验证结果**：Chrome DevTools MCP 隔离内存夹具以390×844 移动视口验证两条路径：删除与完成均显示“未发送”，标记为空，API 计数为零、制作状态保持 `in_progress`。`npm run check -- --pretty false`、目标 ESLint、版本检查、版本治理、更新说明治理（643 个版本）、`npm run build` 和 `git diff --check` 通过；生产构建仍显示既有 >500 kB 分包提示。`npm run test:shooting-delete-recovery-browser` 在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 失败，未进入断言。
 - **发布边界**：Android 元数据为 9.6.111 / 90711，未构建 APK；本地修改，不提交、推送或部署。仅隔离内存夹具产生临时写入，无生产 API、数据库或真实业务数据变化。
 - **下一步**：继续清单 B8 剩余写入恢复路径及 B4/B5 全站辅助技术验收；Android 原生专项仍后置。
 
@@ -977,7 +2396,7 @@
 
 - **改造内容**：桌面和移动日报草稿恢复记录写入 sessionStorage 后精确回读比对；抛错或静默丢写均阻止后续日报写请求，保留用户输入。
 - **回归覆盖**：新增桌面、移动隔离浏览器故障注入，验证恢复凭证不存在时保留表单且无草稿/提交请求。
-- **验证结果**：Chrome DevTools MCP 在 1440×960 桌面与 390×844 移动隔离页模拟 sessionStorage 静默丢写，均确认未保存提示、原输入保留、恢复凭证为空且草稿/提交请求为零。类型检查、目标 ESLint、版本检查、版本治理、更新说明治理（639 个版本）、生产构建和差异检查通过；构建保留既有 >500 kB 分包提示。自动 `test:daily-report-submit-recovery-browser` 在 Chromium 启动前因 macOS `bootstrap_check_in` 权限错误 1100 失败，未进入断言；移动全量浏览器套件未运行。
+- **验证结果**：Chrome DevTools MCP 在 1440×960 桌面与390×844 移动隔离页模拟 sessionStorage 静默丢写，均确认未保存提示、原输入保留、恢复凭证为空且草稿/提交请求为零。类型检查、目标 ESLint、版本检查、版本治理、更新说明治理（639 个版本）、生产构建和差异检查通过；构建保留既有 >500 kB 分包提示。自动 `test:daily-report-submit-recovery-browser` 在 Chromium 启动前因 macOS `bootstrap_check_in` 权限错误 1100 失败，未进入断言；移动全量浏览器套件未运行。
 - **发布边界**：Android 元数据为 9.6.107 / 90707，未构建 APK；本地修改，不提交、推送或部署。无数据库、API 或真实日报数据变化。
 - **下一步**：继续清单 B8 其他写入恢复路径核验及 B4/B5 辅助技术检查；Android 原生专项仍后置。
 
@@ -985,7 +2404,7 @@
 
 - **改造内容**：日历事件创建前将待处理标记序列化后写入 sessionStorage，并精确回读比对。浏览器存储抛错或静默丢写时显示原有明确提示，保留表单且不发送创建请求。
 - **回归覆盖**：扩展日历月份隔离浏览器规格，模拟只丢弃日历恢复标记的 setItem；断言标记不存在、表单提示出现、创建 POST 为零。
-- **验证结果**：Chrome DevTools MCP 在 390×844 隔离日历页面确认静默丢写后显示“浏览器无法保存本次恢复信息，请检查会话存储后重试。”，标记为空且创建动作未提交。自动 `test:calendar-month-race-browser` 因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在页面断言前失败。类型检查、定向 ESLint、生产构建、版本检查、版本治理、更新说明治理（638 个版本）与差异检查通过；构建仍有既有 >500 kB 分包提示。
+- **验证结果**：Chrome DevTools MCP 在390×844 隔离日历页面确认静默丢写后显示“浏览器无法保存本次恢复信息，请检查会话存储后重试。”，标记为空且创建动作未提交。自动 `test:calendar-month-race-browser` 因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在页面断言前失败。类型检查、定向 ESLint、生产构建、版本检查、版本治理、更新说明治理（638 个版本）与差异检查通过；构建仍有既有 >500 kB 分包提示。
 - **发布边界**：Android 元数据为 9.6.106 / 90706，未构建 APK；本地修改，不提交、推送或部署。无 API、权限、数据库或真实日历数据变化。
 - **下一步**：继续清单 B8 其他恢复凭证写入回读，以及 B4/B5 辅助技术验收；Android 原生专项仍后置。
 
@@ -993,7 +2412,7 @@
 
 - **改造内容**：公告创建请求前保存恢复编号并精确回读，静默丢写时停止发布且零 POST。发布成功后若恢复编号删除失败，则保留该编号并锁定后续写入，明确告诉用户公告已发布；刷新后通过只读请求核实并清理，避免重复发布。公告状态核实失败仍保持锁定。
 - **回归覆盖**：公告板浏览器规格新增 sessionStorage 写入静默丢失零 POST，以及恢复编号删除静默失败、刷新后只读恢复且不重复 POST 的断言。
-- **验证结果**：Chrome DevTools MCP 在 390×844 本地隔离夹具确认预写丢失时只出现列表 GET、没有发布 POST；删除静默丢失后恢复编号保留、页面说明公告已确认发布且操作锁定；刷新后状态核实完成、编号清理、公告可见。自动 `test:announcement-board-browser` 在 Chromium 启动前因 macOS `bootstrap_check_in … Permission denied (1100)` 失败，未进入断言。类型检查、目标 ESLint、生产构建、版本检查、版本治理、更新说明治理（637 个版本）与差异检查通过。
+- **验证结果**：Chrome DevTools MCP 在390×844 本地隔离夹具确认预写丢失时只出现列表 GET、没有发布 POST；删除静默丢失后恢复编号保留、页面说明公告已确认发布且操作锁定；刷新后状态核实完成、编号清理、公告可见。自动 `test:announcement-board-browser` 在 Chromium 启动前因 macOS `bootstrap_check_in … Permission denied (1100)` 失败，未进入断言。类型检查、目标 ESLint、生产构建、版本检查、版本治理、更新说明治理（637 个版本）与差异检查通过。
 - **发布边界**：Android 元数据为 9.6.105 / 90705，未构建 APK；本地修改，不提交、推送或部署。生产数据库无变更。
 - **下一步**：继续清单 B4/B5 真实辅助技术验收与 B8 写入恢复路径盘点；Android 原生专项仍后置。
 
@@ -1018,7 +2437,7 @@
 
 - **B6 来源版本归属**：迁移 068 给 production_history 增加 nullable source_topic_id。保存新版本时记录重关联前的选题 ID；当前版本按 production.topic_id 校验，历史版本按 source_topic_id 校验。旧 null 历史只在稿件仍属于请求选题时保留旧兼容语义，重关联后 fail-closed，不猜来源。A→B 回归验证 A 仍能读取其 v1.0 历史，B 仅读取新 v1.1 当前稿；两边发布归档各自保留正确来源，旧 null 历史重关联后不可恢复正文。与迁移 067 初稿来源追踪配合，067/068 均为 SAFE_EXPAND 且不回填。
 - **B8 角色写入恢复**：角色创建、更新、删除在 POST/PUT/DELETE 前按当前账号保存并精确回读恢复快照。存储异常或静默丢写时不发业务请求；响应不明保留快照并只读核实，不自动重发。新增角色删除浏览器断言，覆盖存储静默丢写时零 DELETE。
-- **B4/B5 错误播报**：移动通知偏好首次读取失败时将标题和说明置于 alert live region，重试按钮位于告警区域外；显式重试成功后通知选项恢复。Playwright MCP 在 390×844 本地合成页面核验告警树和重试，无真实业务写入。用户另确认 VoiceOver 在 Chrome 中明确读出“操作日志”和“用户列表”的已选视图；本次确认只覆盖这两个视图。
+- **B4/B5 错误播报**：移动通知偏好首次读取失败时将标题和说明置于 alert live region，重试按钮位于告警区域外；显式重试成功后通知选项恢复。Playwright MCP 在390×844 本地合成页面核验告警树和重试，无真实业务写入。用户另确认 VoiceOver 在 Chrome 中明确读出“操作日志”和“用户列表”的已选视图；本次确认只覆盖这两个视图。
 - **验证**：workflow script source 集成、068 迁移幂等/schema/readiness、全 migration readiness、角色恢复单测 4/4、角色管理安全、用户角色分配安全、通知首读合同、类型检查、version:check、版本治理、更新说明治理（634 条）、测试入口检查（304 个文件）、Android runtime 合同、生产构建及差异检查通过。目标 ESLint 0 errors；workflow.ts 保留 12 条既有 warning。生产构建有既有大分包提示（Tiptap 555.12 kB、主入口 788.70 kB、Silk 背景适配器 843.50 kB）。
 - **浏览器限制**：test:workflow-designer-language-browser 与 test:mobile-notification-settings-browser 在断言开始前均因 macOS Chromium bootstrap_check_in Permission denied (1100) 退出。新增角色删除浏览器断言未自动执行；移动通知情景改由 Playwright MCP 对本地隔离页面手工核验。
 - **发布边界**：迁移 067/068 未应用到生产；Android 元数据为 9.6.102 / 90702，未构建 APK。本地修改，不提交、推送或部署。
@@ -1055,7 +2474,7 @@
 
 ## 2026-10-29 补充验收：发布剧本权限撤销恢复与自动保存提示可读性（v9.6.98，本地未部署）
 
-- **B8 发布详情权限撤销恢复**：修正 `tests/browser/workflow-details-responsive.spec.ts` 中隔离夹具等待响应时缺少 `async` 的处理器后，通过 Chrome DevTools MCP 在 390×844 本地夹具实测：小版本保存返回未提交的 503，随后版本和详情读取均返回 403；界面隐藏先前剧本正文和编辑器，保留同账号会话恢复标记并阻止关闭标签页，写入计数保持 1。只读重试仍被 403 拒绝时未发写请求；离开详情后标记仍在。切换至账号 92 只看到服务端原稿，无法看到账号 91 的本机稿；恢复账号 91 及读取权限后，页面恢复原草稿并清除已核实的标记，全程没有第二次 PUT。390px 页面无横向溢出。该场景只改动隔离夹具数据。
+- **B8 发布详情权限撤销恢复**：修正 `tests/browser/workflow-details-responsive.spec.ts` 中隔离夹具等待响应时缺少 `async` 的处理器后，通过 Chrome DevTools MCP 在390×844 本地夹具实测：小版本保存返回未提交的 503，随后版本和详情读取均返回 403；界面隐藏先前剧本正文和编辑器，保留同账号会话恢复标记并阻止关闭标签页，写入计数保持 1。只读重试仍被 403 拒绝时未发写请求；离开详情后标记仍在。切换至账号 92 只看到服务端原稿，无法看到账号 91 的本机稿；恢复账号 91 及读取权限后，页面恢复原草稿并清除已核实的标记，全程没有第二次 PUT。390px 页面无横向溢出。该场景只改动隔离夹具数据。
 - **B4/B5 自动保存恢复提示**：在 Chrome DevTools MCP 的桌面隔离夹具 1440×960 页面检查浅/深主题。浅色标题与说明文字对比度为 7.79:1、6.51:1，按钮白字在渐变端点及中点至少 4.79:1；深色标题与说明为 13.16:1、6.80:1，按钮白字渐变端点至少 5.01:1。键盘 Tab 可到达“确认后重试保存本机草稿”，浅色焦点环 2px，深色焦点环 2px 并外偏 2px。两种主题下提示均清楚可见。桌面提示本轮未完成窄屏复核。
 - **日志与边界**：浏览器日志中的 503 是本轮主动注入的未提交保存故障；另有系统启用减少动态效果时的提示，没有其他浏览器错误。用户另行确认 VoiceOver 在 Chrome 中能明确读出“操作日志”和“用户列表”的已选视图，仅覆盖这两处。无真实业务写入；版本仍为 9.6.98，Android 元数据 9.6.98 / 90698；本地修改，不提交、推送或部署。
 
@@ -1201,7 +2620,7 @@
 ## 2026-10-29 清单 B4：移动端选题提报字段读屏语义（v9.6.92，本地未部署）
 
 - **改造内容**：移动端提报表单的标题、平台、截止日期、项目背景、目标受众和大纲补齐稳定 `id/name`，继续使用可见标签命名输入框；标题必填状态通过原生 `required` 暴露，装饰星号排除在读屏名称之外。没有改动提报数据、权限、草稿和提交行为。
-- **回归覆盖**：扩展 `tests/browser/creator-topic-suggestions.spec.ts`，增加 390×844 移动视口检查，断言字段名称、标题 `id/name/required`、空标题提交的提示/零创建请求与页面无横向溢出。
+- **回归覆盖**：扩展 `tests/browser/creator-topic-suggestions.spec.ts`，增加390×844 移动视口检查，断言字段名称、标题 `id/name/required`、空标题提交的提示/零创建请求与页面无横向溢出。
 - **验证结果**：`npm run check -- --pretty false`、定向 ESLint、`npm run build`、版本检查、版本治理、更新说明唯一性（624 个版本）、测试入口检查（297 个文件）、Android runtime 契约检查和 `git diff --check` 通过；构建保留既有超过 500 kB 分包警告。Chrome DevTools MCP 隔离夹具在 390px 确认标题名称为“选题标题”且必填、其它字段名称完整、文档宽度等于视口且控制台无错误；点击空表单“提交选题”显示“请输入选题标题”，没有 `POST /api/topics`，仅有读取和 Socket.IO 传输请求。仓库 Playwright suite 在 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 启动阶段退出，未进入断言。用户另确认 VoiceOver 在 Chrome 中明确读出“操作日志”和“用户列表”的已选视图；语音验收范围仅限这两个视图。
 - **发布边界**：Android 元数据为 9.6.92 / 90692，未构建 APK；本地修改，不提交、推送或部署。
 - **下一步**：继续核对 B4/B5 当前挂载页面和操作反馈，收口 B8 未完成项；Android 原生专项后置。
@@ -1347,7 +2766,7 @@
 - **改造内容**：匿名意见弹窗列表读取失败时在弹窗内给出中文错误和明确重试，不再把加载失败显示成“还没有意见”；技术异常转为中文提示，可读业务拒绝原因继续保留。提交后刷新回调和提交结果只读核实的技术异常也改用中文提示。
 - **保护边界**：保留上次成功读取的意见；只有成功读取到空列表才显示空状态。不改变提交请求编号/指纹、sessionStorage 回执、匿名身份、回执保留期限、未知结果锁定、只读核实或明确的新请求流程；不改 API、权限、数据库或真实意见。
 - **验证结果**：`npm run check -- --pretty false`、`npx eslint src/components/AnonymousFeedbackModal.tsx`（0 errors/warnings）、`npm run version:check`、`npm run build` 与 `git diff --check` 通过。构建保留既有 500KB+ 分包提示；本轮未运行自动化测试套件。
-- **Chrome DevTools MCP 验收**：重启本地夹具并确认浏览器载入当前源码后，在 390×844 隔离页注入离线：匿名意见列表显示内联错误和“重新加载意见”，不显示空状态；恢复后点重试成功，夹具确认为空时才显示“还没有意见”。随后离线提交仅发起一次 POST 和一次只读状态 GET；sessionStorage 恢复标记仍在，界面显示“暂时无法核实意见提交结果”，锁定表单并提示不会自动重发。页面无横向溢出，网络/Socket 控制台记录均对应预期离线注入，没有真实意见写入。
+- **Chrome DevTools MCP 验收**：重启本地夹具并确认浏览器载入当前源码后，在390×844 隔离页注入离线：匿名意见列表显示内联错误和“重新加载意见”，不显示空状态；恢复后点重试成功，夹具确认为空时才显示“还没有意见”。随后离线提交仅发起一次 POST 和一次只读状态 GET；sessionStorage 恢复标记仍在，界面显示“暂时无法核实意见提交结果”，锁定表单并提示不会自动重发。页面无横向溢出，网络/Socket 控制台记录均对应预期离线注入，没有真实意见写入。
 - **发布状态**：Android 元数据为 9.6.75 / 90675，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续当前挂载页面的 P0/B8 反馈闭环及 B4/B5 辅助技术、跨视口余项；Android 原生专项后置。
 
@@ -1377,7 +2796,7 @@
 - **改造内容**：抖音运营概览与 Creator Center 复盘报告列表的首次读取和显式重载统一过滤网络、浏览器与不可读服务器技术错误，提供对应中文重试提示；可读的中文业务原因继续显示。创作数据、权限、报告生成/删除、只读核实与结果不明保护不变。
 - **修改范围**：`CreatorDashboard.tsx`、`CreatorReports.tsx` 复用用户可读错误转换器；Creator Dashboard/Reports 的隔离浏览器规格注入 `Internal Server Error` 并检查原始错误不展示，报告列表重试不得生成或删除报告。
 - **验证结果**：`npm run check -- --pretty false`、相关源文件和浏览器规格定向 ESLint、`test:user-facing-error`、版本治理、更新说明治理（604 个唯一版本）、测试入口（296 个）、Android runtime 合同、Studio token（38 类）、`version:check`、生产构建、`git diff --check` 均通过。构建保留既有 500KB+ 分包提示。
-- **浏览器验收**：Chrome DevTools MCP 在 390×844 浅色隔离夹具注入运营概览 dashboard GET 与复盘报告 list GET 的 503 `Internal Server Error`；页面显示“抖音数据驾驶舱暂不可用，请重试。”与“报告列表加载失败，请检查连接后重试。”，没有展示原始英文。分别点击“重新加载数据/重新加载报告”后页面恢复；报告夹具计数为 GET 2、生成 0、删除 0。两页宽度均为 390/390px；控制台无 error/warn。请求仅到本机内存夹具，没有真实业务写入。Chrome Issues 面板另提示 Creator profile 两张懒加载图片未声明尺寸，列为后续 B4 稳定性排查，不影响本项错误路径。
+- **浏览器验收**：Chrome DevTools MCP 在390×844 浅色隔离夹具注入运营概览 dashboard GET 与复盘报告 list GET 的 503 `Internal Server Error`；页面显示“抖音数据驾驶舱暂不可用，请重试。”与“报告列表加载失败，请检查连接后重试。”，没有展示原始英文。分别点击“重新加载数据/重新加载报告”后页面恢复；报告夹具计数为 GET 2、生成 0、删除 0。两页宽度均为 390/390px；控制台无 error/warn。请求仅到本机内存夹具，没有真实业务写入。Chrome Issues 面板另提示 Creator profile 两张懒加载图片未声明尺寸，列为后续 B4 稳定性排查，不影响本项错误路径。
 - **自动浏览器限制**：`test:creator-reports-browser` 和 `test:topic-stage-record-repair-browser` 均在 Playwright Chromium 启动阶段因 macOS `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer: Permission denied (1100)` 退出，测试断言未执行；报告套件同时出现一次共享 DevTools WebSocket 端口 24678 占用提示。Chrome DevTools MCP 手工验收已覆盖本次失败提示与显式恢复，自动化结果不记为通过。
 - **发布状态**：Android 元数据为 9.6.72 / 90672，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续检查日报总结读取/核实中的原始技术错误，并推进 B4/B5 多视口和表单可访问性验收；Android 原生专项后置。
@@ -1387,7 +2806,7 @@
 - **改造内容**：移动创作列表、稿件详情和编辑/核实流程遇到网络、浏览器存储或不可读服务器技术异常时显示中文操作提示；创建请求编号、只读核实、写入锁定及明确重试边界保持。
 - **修改范围**：`MobileProduction.tsx`、`MobileProductionEditor.tsx` 与 `mobile-work-center-responsive.spec.ts` 的隔离错误/恢复路径；不改 API、请求编号、写入范围或持久化数据。
 - **验证结果**：类型检查、目标 ESLint、错误文案合同、版本治理、更新说明治理（603 个唯一版本）、测试入口（296 个）、Android runtime 合同、`version:check`、Studio token（38 类）、生产构建与 `git diff --check` 均通过。构建保留既有大分包提示。
-- **浏览器验收**：Chrome DevTools MCP 在 390×844 浅色隔离内存夹具注入创作列表网络失败与稿件详情 503 `Internal Server Error`；显示对应中文提示，不泄露 `Failed to fetch`/原始英文。明确重试后列表和编辑器恢复；未自动重发或写入业务数据。视口宽度 390/390px，错误状态控制台无 error/warn/issue 消息，截图已捕获。
+- **浏览器验收**：Chrome DevTools MCP 在390×844 浅色隔离内存夹具注入创作列表网络失败与稿件详情 503 `Internal Server Error`；显示对应中文提示，不泄露 `Failed to fetch`/原始英文。明确重试后列表和编辑器恢复；未自动重发或写入业务数据。视口宽度 390/390px，错误状态控制台无 error/warn/issue 消息，截图已捕获。
 - **自动浏览器限制**：`npm run test:mobile-work-center-browser` 在 Chromium 启动阶段遇 macOS `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer: Permission denied (1100)`，未进入测试断言，不计为自动测试通过。
 - **发布状态**：Android 元数据为 9.6.71 / 90671，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续按 P0/B8 清点其他当前挂载页面的技术错误反馈，推进 B4/B5 跨视口与辅助技术验收；Android 原生专项后置。
@@ -1407,7 +2826,7 @@
 - **改造内容**：移动选题看板读取流程详情失败或审核/状态操作收到确定性拒绝时，将浏览器技术异常转换为中文操作提示；保留服务端可读业务原因及已有结果核实、防重语义。
 - **修改范围**：`MobileTopics.tsx` 的流程跳转和看板状态错误提示；`topics-list-responsive.spec.ts` 增加隔离断网与 403 拒绝场景，不改 API、权限、状态流程或真实数据。
 - **验证结果**：类型检查、目标 ESLint、`test:user-facing-error`、版本治理、更新记录治理（601 个版本）、测试入口（296 个）、Android runtime 合同、`version:check`、生产构建与 `git diff --check` 均通过。构建保留既有 500KB+ 分包警告。
-- **浏览器验收**：Chrome DevTools MCP 在 390×844 隔离内存夹具分别注入一次流程详情 GET 网络异常和审核 POST 403；显示“暂时无法打开流程详情，请检查连接后重试”与“请检查权限或当前阶段后重试”，不暴露 `Failed to fetch`/`Forbidden`。流程异常回到选题详情；审核被拒绝仅一次 POST，夹具状态保持待审核，服务端审核尝试/写入均为 0。看板首屏按钮“通过”完整位于导航上方（按钮 y=716–756，导航起点 y=779），点击命中正确操作；页面宽度 390/390px，控制台无 error/warn。发现并修正浏览器夹具的总数失真（返回 3 条却报告 31 条）；准确数据下不再渲染误导性的 200 条上限提示，也不再把按钮挤入导航覆盖区。未改产品布局。
+- **浏览器验收**：Chrome DevTools MCP 在390×844 隔离内存夹具分别注入一次流程详情 GET 网络异常和审核 POST 403；显示“暂时无法打开流程详情，请检查连接后重试”与“请检查权限或当前阶段后重试”，不暴露 `Failed to fetch`/`Forbidden`。流程异常回到选题详情；审核被拒绝仅一次 POST，夹具状态保持待审核，服务端审核尝试/写入均为 0。看板首屏按钮“通过”完整位于导航上方（按钮 y=716–756，导航起点 y=779），点击命中正确操作；页面宽度 390/390px，控制台无 error/warn。发现并修正浏览器夹具的总数失真（返回 3 条却报告 31 条）；准确数据下不再渲染误导性的 200 条上限提示，也不再把按钮挤入导航覆盖区。未改产品布局。
 - **自动浏览器限制**：`npm run test:topics-responsive-browser` 在 Playwright Chromium 启动阶段因 macOS `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer: Permission denied (1100)` 退出，未进入断言；不计作自动测试通过。隔离 Chrome DevTools MCP 手动验收已覆盖本次流程。
 - **边界与风险**：只调整客户端错误文案并补充隔离回归；无业务/API/数据库写入。Android 元数据为 9.6.69 / 90669，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续清点改造清单 P0/B8 当前挂载页面反馈缺口，并推进 B4/B5 跨视口与辅助技术验收；Android 原生专项后置。
@@ -1427,7 +2846,7 @@
 - **改造内容**：移动选题列表读取遇到浏览器网络或其他技术异常时显示中文连接提示；保留服务端可读业务原因、已缓存列表、筛选状态和显式重试。
 - **修改范围**：`MobileTopics.tsx` 的列表失败提示，以及 `topics-list-responsive.spec.ts` 中的隔离网络失败/重试回归；不改服务端/API、权限、筛选、缓存或请求语义。
 - **验证结果**：类型检查、目标 ESLint、`test:user-facing-error`、版本治理、更新记录治理（599 个版本）、测试入口（296 个）、Android runtime 合同、`version:check`、生产构建与 `git diff --check` 均通过。构建保留既有 500KB+ 分包警告。
-- **浏览器验收**：Chrome DevTools MCP 在 390×844 隔离内存夹具对选题 GET 注入一次 `Failed to fetch`，显示中文连接提示并保留上次成功的选题；明确重试后列表恢复，只有一次失败 GET 和一次重试 GET，无横向溢出（390/390px），无应用控制台错误。失败态截图已捕获并显示；夹具不写入业务数据。
+- **浏览器验收**：Chrome DevTools MCP 在390×844 隔离内存夹具对选题 GET 注入一次 `Failed to fetch`，显示中文连接提示并保留上次成功的选题；明确重试后列表恢复，只有一次失败 GET 和一次重试 GET，无横向溢出（390/390px），无应用控制台错误。失败态截图已捕获并显示；夹具不写入业务数据。
 - **自动浏览器限制**：`npm run test:topics-responsive-browser` 在 Chromium 启动阶段遇本机 macOS `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer: Permission denied (1100)`，未进入断言，不计作自动测试通过。
 - **边界与风险**：仅改客户端错误文案并补充隔离回归，没有真实选题、数据库或生产数据变更。Android 元数据为 9.6.67 / 90667，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续按改造清单排查当前挂载主流程的错误反馈与辅助技术/跨视口缺口；Android 原生专项后置。
@@ -1438,7 +2857,7 @@
 - **修改范围**：`MobileMessages.tsx` 及现有 `mobile-work-center-responsive.spec.ts` 隔离场景；不改消息权限、账号范围、请求顺序、服务端/API、写入锁和恢复记录。
 - **恢复边界**：未知单条已读结果继续锁定写入；只读状态查询失败不自动重发，确认仍未读后由用户再次点击才发送新请求。批量请求编号无法安全保存时不提交写请求。
 - **验证结果**：类型检查、定向 ESLint、`test:user-facing-error`、版本治理、更新记录治理（598 个版本）、测试入口（296 个）、Android runtime 合同、`version:check`、生产构建与 `git diff --check` 均通过；构建保留既有 500KB+ 分包体积警告。
-- **浏览器验收**：Chrome DevTools MCP 在 390×844 隔离内存夹具注入一次消息列表网络失败，页面显示中文重试提示，点“重试加载”后列表恢复；另注入单条 PUT 失败和状态 GET 网络失败，页面只显示中文核实提示且消息保持锁定，点击“只读核实”确认仍未读后，用户明确再次点击才发第二次 PUT。未显示 `Failed to fetch`，无横向溢出，无应用控制台错误；截图已在验收中捕获并显示。所有 API 数据均为内存夹具。
+- **浏览器验收**：Chrome DevTools MCP 在390×844 隔离内存夹具注入一次消息列表网络失败，页面显示中文重试提示，点“重试加载”后列表恢复；另注入单条 PUT 失败和状态 GET 网络失败，页面只显示中文核实提示且消息保持锁定，点击“只读核实”确认仍未读后，用户明确再次点击才发第二次 PUT。未显示 `Failed to fetch`，无横向溢出，无应用控制台错误；截图已在验收中捕获并显示。所有 API 数据均为内存夹具。
 - **自动浏览器限制**：本轮自动套件仍在 Chromium 启动阶段遇本机 macOS `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer: Permission denied (1100)`，未进入断言，不作为通过。
 - **边界与风险**：只收敛客户端错误提示并增加隔离回归；没有真实消息、数据库或生产数据变更。Android 元数据为 9.6.66 / 90666，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续清点清单 P0/B8 尚未覆盖的当前挂载错误/反馈闭环，并推进 B4/B5 辅助技术与跨视口剩余项；Android 原生专项后置。
@@ -1448,7 +2867,7 @@
 - **改造内容**：移动工作台“关注事项”和“最近变化”读取/刷新错误通过共享用户文案转换器；网络、HTTP 或浏览器技术异常改为中文操作提示，可读业务原因保留。
 - **修改范围**：`MobileHome.tsx` 与现有 `topic-stage-record-repair.spec.ts` 的隔离工作台失败/重试路径；不改权限、GET 请求、任务判定、旧数据保留或重试行为。
 - **验证结果**：`npm run check -- --pretty false`、目标 ESLint、`version:check`、`test:version-governance`、`test:changelog-governance`（597 条）、`test:entrypoints`（296 个入口）、`test:android-runtime`、生产构建和 `git diff --check` 均通过。构建保留既有 500KB+ 分包警告。
-- **浏览器验收**：Chrome DevTools MCP 在 390×844 隔离工作台夹具中注入 `/api/dashboard/home-attention` 与 `/api/dashboard/home-activity` 的 `Failed to fetch` 503。关注事项显示中文提示，点击“重新加载”后 GET 成功、任务数据恢复、告警清除；展开“最近变化”后显示中文提示，点击“重新加载最近变化”后 GET 成功、事件恢复、告警清除。全过程只读，无横向溢出（390/390px）、无框架错误层、无业务写入；错误态截图已捕获并显示。控制台没有应用运行时异常，仅有夹具生成的预期 503 资源错误。
+- **浏览器验收**：Chrome DevTools MCP 在390×844 隔离工作台夹具中注入 `/api/dashboard/home-attention` 与 `/api/dashboard/home-activity` 的 `Failed to fetch` 503。关注事项显示中文提示，点击“重新加载”后 GET 成功、任务数据恢复、告警清除；展开“最近变化”后显示中文提示，点击“重新加载最近变化”后 GET 成功、事件恢复、告警清除。全过程只读，无横向溢出（390/390px）、无框架错误层、无业务写入；错误态截图已捕获并显示。控制台没有应用运行时异常，仅有夹具生成的预期 503 资源错误。
 - **自动浏览器限制**：`npm run test:topic-stage-record-repair-browser` 在 Chromium 启动阶段因 macOS `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer: Permission denied (1100)` 退出，未进入自动断言；不计作自动测试通过。
 - **边界与风险**：只调整客户端错误呈现与隔离回归，不改变服务器/API、权限、数据库或数据内容。Android 元数据 9.6.65 / 90665，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续清单 P0/B8 剩余当前挂载主流程，并行推进 B4/B5 多视口与辅助技术检查；Android 原生专项后置。
@@ -1458,7 +2877,7 @@
 - **改造内容**：移动日报保存、提交、加载和只读核实错误统一通过用户可读错误转换器；网络和浏览器技术异常显示中文操作提示，可读业务原因保持。
 - **修改范围**：`MobileDaily.tsx` 和现有 `mobile-work-center-responsive.spec.ts` 日报隔离场景；不改变权限、写入顺序、请求次数、未知结果锁定或显式只读核实流程。
 - **验证结果**：`test:user-facing-error`、`npm run check -- --pretty false`、目标 ESLint、`version:check`、`test:version-governance`、`test:changelog-governance`（596 条）、`test:entrypoints`（296 个入口）、`test:android-runtime`、生产构建和 `git diff --check` 均通过。构建保留既有 500KB+ 分包警告。
-- **浏览器验收**：Chrome DevTools MCP 在 390×844 触屏隔离内存夹具中打开 `/daily-report`，初始只读 GET 成功后注入一次草稿 POST 503 和一次核实 GET 503。界面显示中文保存/核实提示，不显示 `Failed to fetch`；三项编辑框及“保存草稿”均锁定，“重新核实草稿状态”仍可用；网络记录确认恰有一次 POST 和一次只读 GET，页面无横向溢出（390/390px），无框架错误层。控制台仅有夹具注入 503 对应的两条资源失败记录，无额外警告或运行时错误。截图已在验收中捕获并显示；使用内存数据，未改真实日报。
+- **浏览器验收**：Chrome DevTools MCP 在390×844 触屏隔离内存夹具中打开 `/daily-report`，初始只读 GET 成功后注入一次草稿 POST 503 和一次核实 GET 503。界面显示中文保存/核实提示，不显示 `Failed to fetch`；三项编辑框及“保存草稿”均锁定，“重新核实草稿状态”仍可用；网络记录确认恰有一次 POST 和一次只读 GET，页面无横向溢出（390/390px），无框架错误层。控制台仅有夹具注入 503 对应的两条资源失败记录，无额外警告或运行时错误。截图已在验收中捕获并显示；使用内存数据，未改真实日报。
 - **自动浏览器限制**：`npm run test:mobile-work-center-browser` 在 Chromium 启动时因 macOS `bootstrap_check_in org.chromium.Chromium.MachPortRendezvousServer: Permission denied (1100)` 退出，未进入自动断言；不计作自动测试通过。
 - **边界与风险**：只调整错误展示与隔离回归，不改变服务器/API、权限、数据库、北京时间日期或写入保护策略。Android 元数据 9.6.64 / 90664，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续清单 P0/B8 当前挂载主流程的剩余错误边界，并行推进 B4/B5 跨视口检查；Android 原生专项后置。
@@ -1624,7 +3043,7 @@
 
 - **改造内容**：选题详情中的城市、人物与项目维度在 POST/DELETE 前，先将待确认操作保存到当前账号和选题专属的 sessionStorage。页面刷新后只读对账，不自动重放；读取失败时保留恢复标记并锁定新增/移除，用户可继续只读核实。确认成功或明确拒绝后清除标记；恢复标记无法写入时不发送业务请求。
 - **修改文件**：`src/components/topics/TopicAssetDimensionsPanel.tsx`、`src/components/topics/topicAssetDimensionRecovery.ts`、`src/pages/ContentTopicAssets.tsx`、`tests/components/topic-asset-dimensions-recovery.test.tsx` 及版本/更新文档。
-- **验证结果**：`npm run test:topic-asset-dimensions-recovery` 2/2 通过，覆盖新增与移除跨刷新、刷新后的核实失败仍保留标记和写锁、成功只读核实清除标记、存储不可用时不发 POST。Chrome DevTools MCP 390×844 深色隔离夹具先模拟新增已提交但响应丢失、首次只读 GET 503；刷新后只发 1 次 GET、展示已登记“绍兴”、清除待确认标记且没有重发 POST，页面和文档宽度均为 390px，目标页控制台无错误/警告。`npm run check -- --pretty false`、目标 ESLint、`npm run test:android-runtime`、`npm run build`、`npm run version:check`、`npm run test:changelog-governance`（577 个版本唯一）和 `git diff --check` 通过；构建保留既有 Tiptap、主包和 Silk 大分包提示。
+- **验证结果**：`npm run test:topic-asset-dimensions-recovery` 2/2 通过，覆盖新增与移除跨刷新、刷新后的核实失败仍保留标记和写锁、成功只读核实清除标记、存储不可用时不发 POST。Chrome DevTools MCP390×844 深色隔离夹具先模拟新增已提交但响应丢失、首次只读 GET 503；刷新后只发 1 次 GET、展示已登记“绍兴”、清除待确认标记且没有重发 POST，页面和文档宽度均为 390px，目标页控制台无错误/警告。`npm run check -- --pretty false`、目标 ESLint、`npm run test:android-runtime`、`npm run build`、`npm run version:check`、`npm run test:changelog-governance`（577 个版本唯一）和 `git diff --check` 通过；构建保留既有 Tiptap、主包和 Silk 大分包提示。
 - **边界与风险**：仅在浏览器 sessionStorage 保存随机性无关的操作意图（账号 ID、选题 ID、维度类型/值/维度 ID），不保存认证凭据；只调用现有 GET/POST/DELETE，不改变 API、权限、数据库或维度业务规则。浏览器用合成数据，无真实业务写入。Android 元数据同步为 9.6.45 / 90645，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续清单 B4/B5 的桌面消息首读状态与 B8 其余待闭合项；Android 原生专项后置。
 
@@ -1648,7 +3067,7 @@
 
 - **改造内容**：手动刷新移动消息列表期间，按钮显示“刷新中…”，以 `aria-busy` 报告读取状态并禁用重复刷新；与批量结果核实的“核实中…”状态区分。
 - **修改文件**：`src/pages/mobile/MobileMessages.tsx`、`tests/browser/mobile-work-center-responsive.spec.ts` 及版本/更新文档。
-- **验证结果**：Chrome DevTools MCP 在 390×844 浅色隔离页挂起已加载消息列表的第一页 GET；快照确认“刷新中…”、`aria-busy=true` 和按钮禁用，视口与文档/正文宽度均为 390px。隔离夹具网络仅含初始化读取与 Socket.IO 轮询，没有业务写入，控制台无 error/warning。浏览器回归新增延迟第一页 GET 断言；仓库自动浏览器规格未在本版本运行，同环境上一轮在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出、未进入断言。`npm run check`、目标 ESLint、`npm run version:check`、测试入口（294 个）、更新说明唯一性（574 个版本）、版本治理、Android runtime、Studio token、`npm run build` 和 `git diff --check` 均通过；构建保留既有大分包警告。
+- **验证结果**：Chrome DevTools MCP 在390×844 浅色隔离页挂起已加载消息列表的第一页 GET；快照确认“刷新中…”、`aria-busy=true` 和按钮禁用，视口与文档/正文宽度均为 390px。隔离夹具网络仅含初始化读取与 Socket.IO 轮询，没有业务写入，控制台无 error/warning。浏览器回归新增延迟第一页 GET 断言；仓库自动浏览器规格未在本版本运行，同环境上一轮在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出、未进入断言。`npm run check`、目标 ESLint、`npm run version:check`、测试入口（294 个）、更新说明唯一性（574 个版本）、版本治理、Android runtime、Studio token、`npm run build` 和 `git diff --check` 均通过；构建保留既有大分包警告。
 - **边界与风险**：不改变列表数据、写入规则/API/权限/数据库；仅用隔离夹具，无真实消息写入。Android 元数据同步为 9.6.42 / 90642，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续 B4/B5 关键状态与响应式审查，按清单推进 B8 未闭合项；Android 原生专项后置。
 
@@ -1656,7 +3075,7 @@
 
 - **改造内容**：单条消息标记已读期间，正在处理的消息卡片通过 `aria-busy` 暴露忙碌状态；请求结束后自动清除。既有防重复操作保持。
 - **修改文件**：`src/pages/mobile/MobileMessages.tsx`、`tests/browser/mobile-work-center-responsive.spec.ts` 及版本/更新文档。
-- **验证结果**：Chrome DevTools MCP 在 390×844 浅色隔离页挂起本地模拟的单条已读写入；快照确认目标消息卡片为 busy 且禁用，视口与文档/正文宽度均为 390px，写入在页面内截断、未到达夹具 API，控制台无 error/warning。浏览器回归对指定卡片断言忙碌属性，并检查失败后清除。自动浏览器套件本轮未能进入断言；同环境 Chromium 启动曾因 macOS `bootstrap_check_in … Permission denied (1100)` 退出。`npm run check`、目标 ESLint、`npm run version:check`、测试入口（294 个）、更新说明唯一性、版本治理、Android runtime、Studio token、生产构建和 `git diff --check` 通过；构建保留既有大分包警告。
+- **验证结果**：Chrome DevTools MCP 在390×844 浅色隔离页挂起本地模拟的单条已读写入；快照确认目标消息卡片为 busy 且禁用，视口与文档/正文宽度均为 390px，写入在页面内截断、未到达夹具 API，控制台无 error/warning。浏览器回归对指定卡片断言忙碌属性，并检查失败后清除。自动浏览器套件本轮未能进入断言；同环境 Chromium 启动曾因 macOS `bootstrap_check_in … Permission denied (1100)` 退出。`npm run check`、目标 ESLint、`npm run version:check`、测试入口（294 个）、更新说明唯一性、版本治理、Android runtime、Studio token、生产构建和 `git diff --check` 通过；构建保留既有大分包警告。
 - **边界与风险**：不改变消息写入规则/API/权限/数据库；仅使用隔离夹具，无真实消息写入。Android 元数据同步为 9.6.41 / 90641，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续 B4/B5 关键状态与响应式审查，按清单推进 B8 未闭合项；Android 原生专项后置。
 
@@ -1664,7 +3083,7 @@
 
 - **改造内容**：单条消息已读结果不明时，手动只读核实进行中显示“核实中…”，通过 `aria-busy` 暴露忙碌状态并禁用重复查询；状态读取结束后沿用原恢复结果。
 - **修改文件**：`src/pages/mobile/MobileMessages.tsx`、`tests/browser/mobile-work-center-responsive.spec.ts` 及版本/更新文档。
-- **验证结果**：Chrome DevTools MCP 在 390×844 浅色隔离页模拟单条 PUT 与首次状态 GET 响应失败，再挂起用户发起的状态重查；确认按钮读作“核实中…”，`aria-busy=true` 且禁用，页面/正文宽度均为 390px，状态文案保留。隔离脚本记录一次合成 PUT 尝试和两次状态查询；业务请求均由页面脚本本地截断，网络只含初始化 GET 与 Socket.IO 轮询，控制台无 error/warning。新增自动回归覆盖延迟 GET；本机同环境的 Chromium 启动会因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，无法进入断言。`npm run check`、目标 ESLint、`npm run version:check`、测试入口（294 个）、更新说明唯一性（572 个版本）、版本治理、Android runtime、Studio token、`npm run build` 与 `git diff --check` 均通过；构建保留既有大分包警告。
+- **验证结果**：Chrome DevTools MCP 在390×844 浅色隔离页模拟单条 PUT 与首次状态 GET 响应失败，再挂起用户发起的状态重查；确认按钮读作“核实中…”，`aria-busy=true` 且禁用，页面/正文宽度均为 390px，状态文案保留。隔离脚本记录一次合成 PUT 尝试和两次状态查询；业务请求均由页面脚本本地截断，网络只含初始化 GET 与 Socket.IO 轮询，控制台无 error/warning。新增自动回归覆盖延迟 GET；本机同环境的 Chromium 启动会因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，无法进入断言。`npm run check`、目标 ESLint、`npm run version:check`、测试入口（294 个）、更新说明唯一性（572 个版本）、版本治理、Android runtime、Studio token、`npm run build` 与 `git diff --check` 均通过；构建保留既有大分包警告。
 - **边界与风险**：不改变 API、权限、数据库或消息状态规则；仅使用隔离夹具，不触碰真实消息。Android 元数据同步为 9.6.40 / 90640，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续 B4/B5 关键状态与响应式审查，按清单推进 B8 未闭合项；Android 原生专项后置。
 
@@ -1672,7 +3091,7 @@
 
 - **改造内容**：移动消息批量已读状态的手动只读核实进行中时，按钮显示“核实中…”，通过 `aria-busy` 暴露忙碌状态并保持禁用；查询失败后恢复只读重试。不会自动重复业务写入。
 - **修改文件**：`src/pages/mobile/MobileMessages.tsx`、`tests/browser/mobile-work-center-responsive.spec.ts` 及版本/更新文档。
-- **验证结果**：Chrome DevTools MCP 在 390×844 浅色隔离页确认“核实中…”、`aria-busy=true`、按钮禁用和待核实凭据保留；状态读取由隔离脚本挂起，页面/正文宽度均为 390px，未发出消息写入。夹具启动时注入的一次 503 用于确认失败后恢复为“只读核实”，浏览器控制台仅有该预期 503，无页面脚本错误。`npm run test:mobile-work-center-browser` 已尝试，但 Chromium 在启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，未进入断言。`npm run check`、目标 ESLint、`npm run version:check`、`npm run test:entrypoints`（294 个文件）、更新说明唯一性（571 个版本）、版本治理、Android runtime、Studio token、`npm run build` 与 `git diff --check` 均通过；构建保留既有大分包警告。
+- **验证结果**：Chrome DevTools MCP 在390×844 浅色隔离页确认“核实中…”、`aria-busy=true`、按钮禁用和待核实凭据保留；状态读取由隔离脚本挂起，页面/正文宽度均为 390px，未发出消息写入。夹具启动时注入的一次 503 用于确认失败后恢复为“只读核实”，浏览器控制台仅有该预期 503，无页面脚本错误。`npm run test:mobile-work-center-browser` 已尝试，但 Chromium 在启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，未进入断言。`npm run check`、目标 ESLint、`npm run version:check`、`npm run test:entrypoints`（294 个文件）、更新说明唯一性（571 个版本）、版本治理、Android runtime、Studio token、`npm run build` 与 `git diff --check` 均通过；构建保留既有大分包警告。
 - **边界与风险**：不改变 API、权限、数据库或请求规则；仅使用隔离浏览器夹具，不触碰真实消息。Android 元数据同步为 9.6.39 / 90639，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续 B4/B5 状态与辅助技术审查及 B8 写入结果恢复清点；Android 原生专项按用户要求后置。
 
@@ -1680,7 +3099,7 @@
 
 - **改造内容**：移动消息中心的“全部已读”按钮在请求进行中通过 `aria-busy` 报告忙碌状态；按钮保持禁用，并继续使用已有礼貌提示播报进度。仅补足状态语义，不改变请求范围、幂等恢复或失败处理。
 - **修改文件**：`src/pages/mobile/MobileMessages.tsx`、`tests/browser/mobile-work-center-responsive.spec.ts` 及版本/更新文档。
-- **验证结果**：Chrome DevTools MCP 在 390×844 移动隔离页拦截合成写入请求，确认按钮从 `aria-busy=false` 变为 `true`、保持禁用，同时播报“正在提交批量已读请求…”。被拦截的业务写入未到达夹具 API，网络记录仅有读取和 Socket.IO 轮询，页面无横向溢出且控制台无错误/警告。`tests/browser/mobile-work-center-responsive.spec.ts` 已加入延迟写入断言；自动浏览器套件未运行，本机上一项同环境 Chromium 启动报 `bootstrap_check_in … Permission denied (1100)`，因此本条不宣称该套件通过。`npm run check`、目标 ESLint、`npm run version:check`、`npm run test:entrypoints`（294 个文件）、Android runtime 合同、Studio token 使用检查、`npm run build` 与 `git diff --check` 通过；构建仍显示既有大分包警告。
+- **验证结果**：Chrome DevTools MCP 在390×844 移动隔离页拦截合成写入请求，确认按钮从 `aria-busy=false` 变为 `true`、保持禁用，同时播报“正在提交批量已读请求…”。被拦截的业务写入未到达夹具 API，网络记录仅有读取和 Socket.IO 轮询，页面无横向溢出且控制台无错误/警告。`tests/browser/mobile-work-center-responsive.spec.ts` 已加入延迟写入断言；自动浏览器套件未运行，本机上一项同环境 Chromium 启动报 `bootstrap_check_in … Permission denied (1100)`，因此本条不宣称该套件通过。`npm run check`、目标 ESLint、`npm run version:check`、`npm run test:entrypoints`（294 个文件）、Android runtime 合同、Studio token 使用检查、`npm run build` 与 `git diff --check` 通过；构建仍显示既有大分包警告。
 - **边界与风险**：不修改服务端权限、API、数据库或数据规则；浏览器验证使用内存夹具。Android 元数据为 9.6.38 / 90638，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续 B4/B5 语义与 B8 写入结果恢复的全站清点；Android 原生专项按用户要求后置。
 
@@ -1688,7 +3107,7 @@
 
 - **改造内容**：移动端审核按钮通过 `aria-controls` 指向持续存在的审核区域，区域以标题提供可访问名称；按钮 `aria-expanded` 与 `hidden` 状态一致。折叠仅隐藏区域，不卸载审核表单，保留本地审核结论和意见。
 - **修改文件**：`src/pages/mobile/MobileTopicDetail.tsx`、`tests/browser/topic-stage-record-repair.spec.ts` 及版本/更新文档。
-- **验证结果**：Chrome DevTools MCP 在 390×844 浅色与深色合成数据隔离页面确认审核区域名称、关联 ID、Space 折叠、Enter 展开及驳回选择/意见折叠后保留；两主题页面均无横向溢出，控制台无 error/warning。网络请求为权限、选题和资料 GET 与 Socket.IO 轮询 POST，没有审核写入。仓库 `npm run test:topic-stage-record-repair-browser` 在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，未进入断言；不能记为自动化套件通过。`npm run check`、定向 ESLint、`npm run version:check`、`npm run test:entrypoints`（294 个文件）、Android runtime 合同、Studio token 使用检查、`npm run build` 与 `git diff --check` 通过；构建仍显示既有大分包警告。
+- **验证结果**：Chrome DevTools MCP 在390×844 浅色与深色合成数据隔离页面确认审核区域名称、关联 ID、Space 折叠、Enter 展开及驳回选择/意见折叠后保留；两主题页面均无横向溢出，控制台无 error/warning。网络请求为权限、选题和资料 GET 与 Socket.IO 轮询 POST，没有审核写入。仓库 `npm run test:topic-stage-record-repair-browser` 在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，未进入断言；不能记为自动化套件通过。`npm run check`、定向 ESLint、`npm run version:check`、`npm run test:entrypoints`（294 个文件）、Android runtime 合同、Studio token 使用检查、`npm run build` 与 `git diff --check` 通过；构建仍显示既有大分包警告。
 - **边界与风险**：不改变审核权限、服务端流程、API 或数据库；仅在合成审核数据中操作，没有提交审核。真实 VoiceOver 听音未覆盖此移动审核区；用户确认的“操作日志 / 用户列表”已选视图播报只适用于此前人员管理页面。Android 元数据为 9.6.37 / 90637，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续 B4/B5 全站状态与辅助技术审查，并逐项收口 B8 未完成的写入结果恢复；依赖业务规则确认的 G 项不自行推断，Android 原生专项按用户要求后置。
 
@@ -1696,7 +3115,7 @@
 
 - **改造内容**：角色权限模块折叠按钮使用 `aria-controls` 指向持续存在的权限区，`aria-expanded` 与区块可见性保持一致；折叠只隐藏控件，不卸载或重置勾选值。“全选/取消全选”改为独立的 Studio 次要按钮，不再依靠父容器事件冒泡；折叠与全选按钮操作高度均至少 40px。
 - **修改文件**：`src/pages/PermissionManagement.tsx`、`tests/browser/workflow-designer-language.spec.ts` 及版本/更新文档。
-- **验证结果**：Google Chrome 扩展隔离夹具手工核对页面身份、模态内容和截图；Chrome DevTools MCP 在 390×844 移动触控和 500×824 隔离视口验证区域关联、Space 折叠/展开、Enter 展开、选择值保留、全选后恢复及 40×40px 命中区。390px 浅/深主题均无横向溢出；“全选”文字静态对比度分别为 5.79:1 / 5.77:1，悬停时分别为 13.92:1 / 15.53:1。角色接口只有 GET，未保存真实角色更改；控制台无 error/warning。`npm run check -- --pretty false`、目标 ESLint、`npm run build` 通过，构建保留既有大分包警告。仓库 `npm run test:workflow-designer-language-browser` 尝试一次，在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，未进入断言；Playwright MCP 连接返回 `Transport closed`，故使用已授权的 Chrome DevTools MCP 隔离页面人工补验。
+- **验证结果**：Google Chrome 扩展隔离夹具手工核对页面身份、模态内容和截图；Chrome DevTools MCP 在390×844 移动触控和 500×824 隔离视口验证区域关联、Space 折叠/展开、Enter 展开、选择值保留、全选后恢复及 40×40px 命中区。390px 浅/深主题均无横向溢出；“全选”文字静态对比度分别为 5.79:1 / 5.77:1，悬停时分别为 13.92:1 / 15.53:1。角色接口只有 GET，未保存真实角色更改；控制台无 error/warning。`npm run check -- --pretty false`、目标 ESLint、`npm run build` 通过，构建保留既有大分包警告。仓库 `npm run test:workflow-designer-language-browser` 尝试一次，在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 退出，未进入断言；Playwright MCP 连接返回 `Transport closed`，故使用已授权的 Chrome DevTools MCP 隔离页面人工补验。
 - **边界与风险**：未改变角色权限值、权限规则、API 或数据库；手工的取消全选/全选只改隔离页面内存状态并已恢复，未提交角色更新。本次未对该新权限区做独立 VoiceOver 听音；用户确认的“操作日志 / 用户列表”已选视图播报仍仅适用于已部署 v9.6.21。Android 元数据为 9.6.36 / 90636，未构建 APK；本地修改，未提交、推送或部署。
 - **下一步**：继续 B4/B5 全站响应式、主题与辅助技术审查，并逐项收口 B8 结果不明的写入；G 中依赖业务确认的口径不自行推断，Android 原生专项后置。
 
@@ -1821,7 +3240,7 @@
 - **改造内容**：日报页“我的日报 / 团队日报 / 总结归档”、移动消息“全部 / 未读 / 工作流 / 协作 / 系统”筛选，以及创作详情侧栏当前/历史版本按钮，均通过 `aria-pressed` 暴露当前选择；回归覆盖默认值、筛选切换和历史版本链接状态。
 - **修改文件**：`src/pages/DailyReportPage.tsx`、`src/pages/ProductionDetail.tsx`、`src/pages/mobile/MobileMessages.tsx`、对应隔离浏览器回归与版本/改造记录。
 - **用户验收口径**：用户确认听到了此前新增的加载提示；这不代表已确认本批日报视图选中状态的实际语音读出。匿名意见提交回执继续不自动过期，并在对应意见删除时清除；已有随机回执实现符合此规则。
-- **验证结果**：`npm run check -- --pretty false`、改动文件定向 ESLint、`npm run version:check`、版本治理、更新说明治理（554 个版本）、Android runtime 合同（未构建 APK）、测试入口检查（294 个文件）、共用加载状态语义测试、生产构建与 `git diff --check` 均通过。构建保留既有大分包提示（主包约 755 kB、Tiptap 555 kB、Silk 背景适配器 844 kB）。自动 `npm run test:daily-report-submit-recovery-browser`、`npm run test:production-review-browser` 与 `npm run test:mobile-work-center-browser` 均在 Chromium 启动阶段被 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试断言。Playwright MCP 与 Chrome DevTools MCP 在本地隔离夹具切换实测通过：默认“我的日报”、移动消息“全部”以及创作详情 v1.0 历史预览均正确暴露选中状态；归档/未读与版本切换后状态正确。控制台无错误。日报在 1440×960 与 390×844 完成视口检查，390px 下文档宽 382px、无水平溢出；创作详情在 1440×960 和 390×844 检查，移动消息 390px 页面宽度 390px、无水平溢出。截图保存在本地 `.playwright-mcp/`。
+- **验证结果**：`npm run check -- --pretty false`、改动文件定向 ESLint、`npm run version:check`、版本治理、更新说明治理（554 个版本）、Android runtime 合同（未构建 APK）、测试入口检查（294 个文件）、共用加载状态语义测试、生产构建与 `git diff --check` 均通过。构建保留既有大分包提示（主包约 755 kB、Tiptap 555 kB、Silk 背景适配器 844 kB）。自动 `npm run test:daily-report-submit-recovery-browser`、`npm run test:production-review-browser` 与 `npm run test:mobile-work-center-browser` 均在 Chromium 启动阶段被 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试断言。Playwright MCP 与 Chrome DevTools MCP 在本地隔离夹具切换实测通过：默认“我的日报”、移动消息“全部”以及创作详情 v1.0 历史预览均正确暴露选中状态；归档/未读与版本切换后状态正确。控制台无错误。日报在 1440×960 与390×844 完成视口检查，390px 下文档宽 382px、无水平溢出；创作详情在 1440×960 和390×844 检查，移动消息 390px 页面宽度 390px、无水平溢出。截图保存在本地 `.playwright-mcp/`。
 - **发布状态与下一步**：工程版本 9.6.22，Android 元数据 9.6.22 / 90622，未构建 APK；当前仅本地修改，不提交、推送或部署。无 API、权限定义或数据库变化。继续 B4/B5 全站状态语义与实际辅助技术验收、B8 其它写入结果路径及 G 未闭合项；Android 原生专项按用户要求后置。
 
 ## 2026-10-28 清单 B4/B5：管理与归档视图选中状态（v9.6.21，已部署）
@@ -1922,7 +3341,7 @@
 
 - **改造内容**：工作台应用壳层、灵感/创作列表与详情、成就、权限核验、看板、选题/拍摄/发布详情、通知偏好、备份列表和灵感转盘的初始读取从孤立 spinner 改为具体礼貌状态；首页、选题列表、创作详情、公告区骨架加载提供读屏提示。Studio 卡片/表格/列表骨架统一标记为装饰并扩充语义合同测试。无 API、权限、数据库或业务数据变化。
 - **验证结果**：`npm run check -- --pretty false`、全仓 `npm run lint`（0 错误、280 条警告）、`npm run test:common-loading-state`、`npm run version:check`、版本治理、更新说明治理（541 个版本）、测试入口治理（293 个文件）、Android runtime、Studio token 使用检查、`npm run build` 和 `git diff --check` 均通过。构建保留 >500 kB 分包提示（Tiptap 555.12 kB、主包 750.80 kB、Silk 843.50 kB）。新增语义合同确认三类 Studio 骨架都从辅助树隐藏。
-- **追加浏览器验收**：Playwright MCP 在本机隔离夹具挂起创作列表首读，1440px 页面辅助树显示 `role=status` / “正在加载创作稿件…”，释放 GET 后合成选题出现且加载状态消失。创作详情在挂起读取期间也显示相同状态，放行后正文和详情操作可用。1366px、1440px、1920px 桌面宽度下列表无水平溢出，查看/编辑操作各为 40×40px 且可见；详情在 1440px 和 390×844 下无水平溢出。浅/深主题均可显示合成行，深色列表及详情控制台错误为 0。390×844 下 `/production` 选择移动工作中心，页面无水平溢出；此结果不代表移动稿件列表验收。只使用本地合成账号与记录，没有业务写入。用户确认已听到这些加载提示，此确认仅覆盖已听提示。页面截图见 `.playwright-mcp/production-list-loaded-v969-1440.png`、`.playwright-mcp/production-list-dark-v969-1920.png`、`.playwright-mcp/production-detail-loaded-v969-1440.png` 和 `.playwright-mcp/mobile-work-center-v969-390.png`。
+- **追加浏览器验收**：Playwright MCP 在本机隔离夹具挂起创作列表首读，1440px 页面辅助树显示 `role=status` / “正在加载创作稿件…”，释放 GET 后合成选题出现且加载状态消失。创作详情在挂起读取期间也显示相同状态，放行后正文和详情操作可用。1366px、1440px、1920px 桌面宽度下列表无水平溢出，查看/编辑操作各为 40×40px 且可见；详情在 1440px 和390×844 下无水平溢出。浅/深主题均可显示合成行，深色列表及详情控制台错误为 0。390×844 下 `/production` 选择移动工作中心，页面无水平溢出；此结果不代表移动稿件列表验收。只使用本地合成账号与记录，没有业务写入。用户确认已听到这些加载提示，此确认仅覆盖已听提示。页面截图见 `.playwright-mcp/production-list-loaded-v969-1440.png`、`.playwright-mcp/production-list-dark-v969-1920.png`、`.playwright-mcp/production-detail-loaded-v969-1440.png` 和 `.playwright-mcp/mobile-work-center-v969-390.png`。
 - **B8 回执口径复核**：用户确认匿名意见提交回执不自动过期，并在对应意见删除时清除。服务端回执表没有过期字段，外键配置 `ON DELETE CASCADE`，删除事务也显式清除关联回执；提交恢复 HTTP、存储和 migration 三项隔离测试均通过。当前标签页的随机请求令牌支持刷新后找回，且不保存提交人身份。
 - **未覆盖与发布边界**：以上是创作管理页与移动工作中心的局部浏览器验收；未完成其它页面、缩放级别与全站实际 VoiceOver 验收。工程版本 9.6.9，Android 元数据 9.6.9 / 90609，未构建 APK；本地修改，未提交、推送或部署。
 - **下一阶段**：继续盘点 B4/B5 页面状态、主题、键盘和响应式缺口，并继续 B8 写入结果核实；Android 原生专项按用户要求后置。
@@ -2011,7 +3430,7 @@
 - **主题徽标与颜色透明度修复**：同轮深色看板核验发现共用 `StatusPill` 的 `bg-studio-…/12` 未生成 Tailwind 背景声明，导致状态徽标透明。六种语义徽标背景现改用 Studio `*-soft` 主题令牌，浅色与深色均由中央令牌调整；保留原有语义边框、文字和状态行为。随后对全站 124 个 Studio 颜色透明度类与生产 CSS 做逐项比对，发现其中 19 个无对应样式声明（透明度 8/12/14/16/18/22/72/76/78/82）。补齐 Tailwind 透明度刻度；生产构建后 124/124 类均存在。另修复番茄钟一处无法与普通 CSS 变量颜色配合的 `/50` 透明度写法，改用等值 Studio surface-soft 颜色；令牌门禁阻止这类不可解析的 `theme-*` 透明度类，并检查源码中的 Studio 颜色透明度均能解析到 Tailwind 刻度，避免后续写入无效样式。契约测试断言徽标使用正确令牌和明暗主题对比度，浏览器回归断言看板徽标背景非透明并满足 4.5:1。
 - **修改文件**：`shared/schema/topics.schema.ts`、`api/modules/topics/*`、`api/openapi.ts`（共享查询 Schema）、`src/api/topics.ts`、`src/hooks/useTopics.ts`、`src/pages/mobile/MobileTopics.tsx`、选题 API/Schema/浏览器回归、API 合同、版本与更新说明。
 - **数据库/权限影响**：无迁移或表结构变化；没有扩展 ACL，也未改变默认查看范围和逐条编辑规则。
-- **Google Chrome 手工验收**：Chrome DevTools MCP 打开隔离内存 fixture，在 390×844 模拟视口验证“我的”返回 21 条，第一页 20 条、第二页 1 条，总数保持 21；网络实际请求分别携带 `topic_filter=mine&page=1` 与 `topic_filter=mine&page=2`。“进行中”返回 14 条，内容只包含已通过、创作中、拍摄中、发布中。390px 和 320px 下文档宽度分别等于视口宽度；页面控制台无 warning/error。使用合成数据，没有真实账号、后端业务库或写入操作。
+- **Google Chrome 手工验收**：Chrome DevTools MCP 打开隔离内存 fixture，在390×844 模拟视口验证“我的”返回 21 条，第一页 20 条、第二页 1 条，总数保持 21；网络实际请求分别携带 `topic_filter=mine&page=1` 与 `topic_filter=mine&page=2`。“进行中”返回 14 条，内容只包含已通过、创作中、拍摄中、发布中。390px 和 320px 下文档宽度分别等于视口宽度；页面控制台无 warning/error。使用合成数据，没有真实账号、后端业务库或写入操作。
 - **状态徽标 Chrome 复核**：重新启动当前工作区的隔离 fixture，以实际选题看板浅/深主题复核真实徽标计算样式。浅色待审核/创作中背景分别为 `rgba(120, 53, 15, 0.08)`、`rgba(61, 90, 254, 0.08)`，文字对比度 7.10:1、8.30:1；深色背景分别为 `rgba(245, 200, 107, 0.14)`、`rgba(107, 140, 255, 0.14)`，对比度 10.58:1、9.36:1。深色 320×844 文档宽度等于视口宽度，徽标背景均非透明。此页使用隔离 fixture，不触发业务写入。
 - **自动化与验证**：发布候选基于含 PR #91 的当前 `main`。`npm run check -- --pretty false`、目标 ESLint、`npm run test:topics`、`npm run test:topics-list-notify`、`npm run test:studio-token-usage`（38 类 Studio 颜色工具及透明度刻度）、日历对比度契约、`npm run version:check`、更新说明治理（530 个版本）、测试入口治理（292 个文件）、`npm run test:android-runtime` 和 `npm run build` 均通过；生产构建保留既有 Silk 843.50 kB 大分包提示。`npm run test:topics-responsive-browser` 与 `npm run test:mobile-work-center-browser` 在 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 阶段退出，均未进入断言，不计浏览器自动化通过。Chrome DevTools MCP 隔离页另外手工验证了移动选题“我的”分页与“进行中”结果、明暗主题徽标对比度、320/390px 边界和个人资料未保存草稿的取消/放弃路径；这些是人工证据，不替代仓库 suite。VoiceOver 实际语音方面，用户确认听到首页今日任务、灵感数量和关注事项加载提示；该确认仅覆盖首页，不代表本次新增的选题播报或全站 VoiceOver 验收。Android 元数据为 v9.4.15 / 90415，未构建 APK。
 - **部署状态与下一步**：仅本地修改，未提交、推送或部署。B5 其他页面主题/徽标/辅助技术审查与 B8 未完成路径继续；Android 原生专项按用户要求后置。
@@ -2019,7 +3438,7 @@
 ## 2026-10-28 清单 B5：Creator Center 读取恢复与移动返回路径（v9.4.14，本地未部署）
 
 - **改造内容**：作品库下一页 GET 失败时，错误提示从“列表刷新失败”改为说明“下一页作品暂时无法读取”，并保留当前已加载数量；下一页重试仍沿用失败游标，不影响已加载作品。首读失败、整表刷新失败和作品详情失败保留各自的错误/恢复入口。新增回归断言，防止下一页错误提示与操作不符。
-- **Chrome 手工验收**：使用 Chrome DevTools MCP 打开仅含内存数据的本地隔离夹具。作品库首读 503 显示“暂不可用”而非空库，点击重试后恢复；整表刷新 503 保留作品并可重新读取；下一页 503 保留首条作品，明确提示下一页无法读取，重试后第二页加载成功；作品详情读取 503 提供“返回作品库”和“重试读取”，重试成功。验证没有使用真实账号或业务数据。登录安全页在 320×900 CSS px 下“重新检查”按钮为 44×44px、无水平溢出；点击新增一条状态 GET。移动通知设置在 390×844 下无水平溢出，修改通知后返回会询问，取消保留修改、明确放弃才离开，过程没有偏好 PUT。移动稿件编辑器 390×844 下返回按钮为 114×44px、页面无水平溢出；输入临时本机草稿后，取消离页保留正文，明确选择“离开并稍后续写”后返回创作列表。请求记录只有认证/权限/列表 GET 与 Socket.IO 轮询，没有稿件业务写入。
+- **Chrome 手工验收**：使用 Chrome DevTools MCP 打开仅含内存数据的本地隔离夹具。作品库首读 503 显示“暂不可用”而非空库，点击重试后恢复；整表刷新 503 保留作品并可重新读取；下一页 503 保留首条作品，明确提示下一页无法读取，重试后第二页加载成功；作品详情读取 503 提供“返回作品库”和“重试读取”，重试成功。验证没有使用真实账号或业务数据。登录安全页在 320×900 CSS px 下“重新检查”按钮为 44×44px、无水平溢出；点击新增一条状态 GET。移动通知设置在390×844 下无水平溢出，修改通知后返回会询问，取消保留修改、明确放弃才离开，过程没有偏好 PUT。移动稿件编辑器390×844 下返回按钮为 114×44px、页面无水平溢出；输入临时本机草稿后，取消离页保留正文，明确选择“离开并稍后续写”后返回创作列表。请求记录只有认证/权限/列表 GET 与 Socket.IO 轮询，没有稿件业务写入。
 - **自动化边界**：Chrome DevTools MCP 的实际浏览器手工验收不记作仓库自动浏览器套件通过。新增的下一页提示断言已写入 `tests/browser/creator-works-read-recovery.spec.ts`。执行 `npm run test:creator-works-browser` 时，macOS Chromium 在 `bootstrap_check_in … Permission denied (1100)` 阶段退出，未进入任何测试断言；手工 Chrome 证据单独记录。
 - **验证结果**：`npm run check -- --pretty false`、CreatorWorks 与浏览器回归文件定向 ESLint、临时输出目录的生产构建、`npm run version:check`、更新说明治理（529 个版本）、测试入口检查（291 个文件）及 `git diff --check` 通过。生产构建保留既有 Silk 843.50 kB 大分包提示。版本为 v9.4.14 / Android 元数据 90414；未构建 APK。没有 API、权限、数据库或生产数据变化。
 - **部署状态与后续**：仅本地修改，未提交、推送或部署。B5 全站主题/徽标/辅助技术、移动选题筛选分页及其它未验收页面，和 B8 剩余路径仍需继续；Android 原生专项按用户要求后置。
@@ -2036,7 +3455,7 @@
 ## 2026-10-27 清单 B5：移动与桌面操作及卡片悬停反馈（v9.4.12，本地未部署）
 
 - **改造内容**：移动工作中心、选题列表与成片列表卡片采用共享卡片悬停状态；工作入口、选题提报本机草稿/提交、选题详情保存、开始审核、审核确认及创作阶段推进等主要操作统一使用 Studio 主/次按钮状态。选题详情资料重试和大纲历史入口补齐按钮基础样式。桌面选题创建结果恢复、内容动态“查看”、创作者趋势周期切换和创作者工作台“查看完整趋势”也采用共享按钮状态。新增减少动态效果规则，在用户启用系统减少动态效果时抑制 `.xmt-btn` 与 `.xmt-card` 的悬停/按压位移，同时保留颜色反馈。操作处理器、权限和写入行为不变。浏览器隔离夹具增加 `mode=no-create` 参数，便于检查没有提报权限时的 403 恢复按钮。
-- **浏览器核验**：Google Chrome 经 Playwright MCP 与 Chrome DevTools MCP 在隔离夹具中仅悬停，不点击提交、保存、审核或导航按钮。390×844 下核验移动工作中心卡片、选题卡片、成片卡片、移动主操作与资料重试；卡片尺寸保持不变，hover 边框/阴影变化。移动提报、选题保存、审核入口、工作中心和列表主要按钮均呈现主题反馈。Creator Trends 的 7/30/90 周期按钮，以及 Creator Dashboard“查看完整趋势”在浅/深主题下反馈正常。1440×900 桌面夹具核验选题创建 `not_found` 的主/次恢复按钮及内容动态“查看”按钮。320×844 下文档宽度 312px、无横向溢出。新增减少动态效果规则后，在 390×844 深色视口启用 `prefers-reduced-motion: reduce` 并悬停移动资料重试按钮：主题背景/边框仍变化、`transform: none`，页面无横向溢出。公告发布、404 返回工作台和 403 返回首页按钮作为对照也有主题反馈。悬停交互期间未触发业务写入；唯一 POST 是 Socket.IO polling 握手。控制台唯一错误是夹具注入资源读取 503 所产生的预期失败，没有额外运行错误。以上为 MCP 手工证据，不计作仓库 Playwright suite 通过。
+- **浏览器核验**：Google Chrome 经 Playwright MCP 与 Chrome DevTools MCP 在隔离夹具中仅悬停，不点击提交、保存、审核或导航按钮。390×844 下核验移动工作中心卡片、选题卡片、成片卡片、移动主操作与资料重试；卡片尺寸保持不变，hover 边框/阴影变化。移动提报、选题保存、审核入口、工作中心和列表主要按钮均呈现主题反馈。Creator Trends 的 7/30/90 周期按钮，以及 Creator Dashboard“查看完整趋势”在浅/深主题下反馈正常。1440×900 桌面夹具核验选题创建 `not_found` 的主/次恢复按钮及内容动态“查看”按钮。320×844 下文档宽度 312px、无横向溢出。新增减少动态效果规则后，在390×844 深色视口启用 `prefers-reduced-motion: reduce` 并悬停移动资料重试按钮：主题背景/边框仍变化、`transform: none`，页面无横向溢出。公告发布、404 返回工作台和 403 返回首页按钮作为对照也有主题反馈。悬停交互期间未触发业务写入；唯一 POST 是 Socket.IO polling 握手。控制台唯一错误是夹具注入资源读取 503 所产生的预期失败，没有额外运行错误。以上为 MCP 手工证据，不计作仓库 Playwright suite 通过。
 - **修改文件**：`src/index.css`、`src/pages/creator-center/CreatorDashboard.tsx`、`src/pages/creator-center/CreatorTrends.tsx`、`src/pages/mobile/MobileAddTopic.tsx`、`src/pages/mobile/MobileTopicDetail.tsx`、`src/pages/mobile/MobileWorkHub.tsx`、`src/pages/mobile/MobileProduction.tsx`、`src/pages/mobile/MobileTopics.tsx`、`src/pages/AddTopic.tsx`、`src/pages/ContentTimelineView.tsx`、`tests/browser/creator-topic-suggestions.spec.ts` 及版本、更新说明和改造记录。
 - **影响边界**：无 API、权限、数据库或业务数据变化；只使用本机隔离内存 fixture，没有真实账号/数据库访问。版本为 v9.4.12 / Android 元数据 90412；没有构建 Android 安装包。依用户此前要求，本轮不提交、不推送、不部署。
 - **验证结果**：`npm run check -- --pretty false`、本批变更 TypeScript 文件定向 ESLint（0 errors）、`npm run build`、`npm run version:check`、版本/更新说明治理（527 个版本）、测试入口检查（291 个文件）与 `git diff --check` 通过。构建保留既有 Silk 843.50 kB 大分包提示。仓库 Chromium 自动套件未运行；本轮通过 Playwright MCP 与 Chrome DevTools MCP 在 Google Chrome 手工悬停核验，结果不冒充自动 suite 通过。
@@ -2054,7 +3473,7 @@
 ## 2026-10-27 清单 B4/B5：站内确认弹窗统一与辅助技术复核（v9.4.10，随 v9.4.11 合并部署）
 
 - **改造内容**：模板、本机选题草稿、选题批量删除和灵感删除，以及复盘快照/摘要替换、复盘发布/归档、发布剧本和移动端编辑器离开未保存内容的站内确认统一使用 Studio `ConfirmModal`。取消保留当前数据或页面，确认后执行既有操作；既有权限、服务端结果恢复、删除语义和本地草稿范围保持不变。浏览器刷新/关闭页面时的原生 `beforeunload` 提示仍由浏览器控制。全仓源码检索未发现 `confirm()` 调用。
-- **浏览器核验**：Playwright MCP 隔离夹具覆盖复盘快照替换、发布、归档、本地摘要恢复、编辑器离开；选题批量删除与灵感删除的取消无业务写入，明确确认才调用原操作；发布详情离开取消保留路由和脚本，确认后才离开。模板和本机草稿确认/取消此前已在隔离夹具复核。补充在 390×844 Android 模拟视口（先设窄屏再加载，使应用初始化为移动布局）手工核验移动选题与制作编辑器：取消离开分别保留 `/topics/933` 的本机标题草稿及 `/production/content/new` 的正文草稿；确认后才离开；新建稿件离开后通过“开始写稿”恢复正文。Chrome DevTools MCP 截图确认制作页弹窗在窄屏可读、按钮可操作；两条流程仅有 GET 读取、无业务写入，视口无横向溢出，控制台无错误/警告。仓库自动 Chromium suite 本轮未运行；既往启动受 macOS `bootstrap_check_in … Permission denied (1100)` 阻断、未进入断言。
+- **浏览器核验**：Playwright MCP 隔离夹具覆盖复盘快照替换、发布、归档、本地摘要恢复、编辑器离开；选题批量删除与灵感删除的取消无业务写入，明确确认才调用原操作；发布详情离开取消保留路由和脚本，确认后才离开。模板和本机草稿确认/取消此前已在隔离夹具复核。补充在390×844 Android 模拟视口（先设窄屏再加载，使应用初始化为移动布局）手工核验移动选题与制作编辑器：取消离开分别保留 `/topics/933` 的本机标题草稿及 `/production/content/new` 的正文草稿；确认后才离开；新建稿件离开后通过“开始写稿”恢复正文。Chrome DevTools MCP 截图确认制作页弹窗在窄屏可读、按钮可操作；两条流程仅有 GET 读取、无业务写入，视口无横向溢出，控制台无错误/警告。仓库自动 Chromium suite 本轮未运行；既往启动受 macOS `bootstrap_check_in … Permission denied (1100)` 阻断、未进入断言。
 - **验证结果**：`npm run check`、`npm run build`、`npm run version:check`、`npm run test:changelog-governance`（525 个版本）、`npm run test:entrypoints`（291 个文件）、本批产品代码和浏览器用例的定向 ESLint、最终 `git diff --check` 均通过；生产构建保留既有 843.50 kB Silk 分包提示。
 - **VoiceOver**：按授权临时开启 VoiceOver 后，用户确认听到了首页今日任务、灵感数量和关注事项的加载提示；随后已恢复关闭。该真实语音证据仅覆盖首页这三条提示，不代表全站语音验收完成。
 - **匿名意见边界复核**：用户确认首次提交恢复回执不自动过期，仅在对应意见被删除时清除；v9.4.8 现有实现/迁移与文档记录遵循此口径。本条是已确认规则，不表示本批次新增改动或生产数据操作。
@@ -2348,7 +3767,7 @@
 - 移动创作列表改用既有 `getProduction({ page, limit })` 分页接口，每页 20 条，显示总数和页码，避免一次读取全部稿件。账号切换时清空旧账号列表并回到第一页；请求序号会丢弃切换前的迟到响应。当前页读取失败保留上次成功页并标出实际显示页，允许重试目标页；若列表总数缩减导致当前页越界，会在同一读取流程内重新读取最后有效页，只有新页成功后才同步页码和内容，失败则保留匹配的上次成功页，避免旧内容与新页码错配或重复读取。服务端权限范围、稿件写入和 API 均未改变。
 - 新增回归覆盖 41 条合成稿件的首次分页、第二页失败与同页重试、末页只剩 1 条、总数缩减后修正页失败/重试、账号切换迟到响应及新账号请求等待期间清空旧账号内容。隔离浏览器使用本地内存 mock，不访问真实账号、API 或业务数据。
 - 通过：`npm run check -- --pretty false`、定向 ESLint（0 warnings）、`npm run test:production-list-update`、`npm run version:check`、`npm run test:version-governance`、`npm run test:changelog-governance`（496 个版本）、`npm run test:entrypoints`（263 个文件）、`npm run test:android-runtime`、`npm run build` 与 `git diff --check`。生产构建保留既有大分包提示：Tiptap 555.12 kB、主入口 716.71 kB、Silk 背景适配器 843.50 kB。
-- 仓库浏览器套件 `npm run test:mobile-work-center-browser` 在 Chromium `bootstrap_check_in … Permission denied (1100)` 启动错误处退出，未进入断言，不计自动化通过。Chrome DevTools MCP 独立上下文手测 320×844：合成列表 page1 首次仅返回 20/41 条；page2 首次注入 503 后保留 page1 且标明真实显示页，显式重试后 page2 返回 20 条，page3 返回最后 1 条并禁用“下一页”；请求序列为 page 1、page 2、page 2、page 3，均为只读 GET。另延迟账号甲 page2 响应并切换账号乙，乙的 page1 和页码仍保持，迟到的甲数据不显示。补充 390×844 隔离手测：末页总数从 41 缩至 20 后先读取 page 3、再校正 page 1；校正页 503 时继续显示旧 page 3 和原总数，重试成功后显示 20 条新 page 1；请求序列为 page 1、2、3、3、1、3、1，没有重复 GET；页面宽度等于 390px 视口，控制台无错误。两次 MCP 手测均不替代仓库 Playwright suite。
+- 仓库浏览器套件 `npm run test:mobile-work-center-browser` 在 Chromium `bootstrap_check_in … Permission denied (1100)` 启动错误处退出，未进入断言，不计自动化通过。Chrome DevTools MCP 独立上下文手测 320×844：合成列表 page1 首次仅返回 20/41 条；page2 首次注入 503 后保留 page1 且标明真实显示页，显式重试后 page2 返回 20 条，page3 返回最后 1 条并禁用“下一页”；请求序列为 page 1、page 2、page 2、page 3，均为只读 GET。另延迟账号甲 page2 响应并切换账号乙，乙的 page1 和页码仍保持，迟到的甲数据不显示。补充390×844 隔离手测：末页总数从 41 缩至 20 后先读取 page 3、再校正 page 1；校正页 503 时继续显示旧 page 3 和原总数，重试成功后显示 20 条新 page 1；请求序列为 page 1、2、3、3、1、3、1，没有重复 GET；页面宽度等于 390px 视口，控制台无错误。两次 MCP 手测均不替代仓库 Playwright suite。
 - 修改文件：`src/pages/mobile/MobileProduction.tsx`、`tests/browser/mobile-work-center-responsive.spec.ts` 和版本/更新说明文件；无数据库变化。Android 仅同步 Gradle 版本元数据至 9.3.52/90352，未构建 APK。保持本地修改，不提交、推送或部署。
 - 下一步：继续清单 B8 尚未完成的写入结果恢复边界，并推进 B4/B5 全站响应式与主题验收；安卓原生仍留待专项。
 
@@ -2643,14 +4062,14 @@
 ## 2026-10-22 清单 B4/B5：移动个人页与选题资料恢复触控尺寸（v9.3.18）
 
 - 手机“我的”页三档字号按钮及移动选题详情“重新加载资料”提升至至少 40×40px；浏览器回归覆盖 320px 浅色、390px 深色、字号切换后布局、资源读取失败后的只读重试，并新增选题详情返回、编辑保存、审核展开/选择/确认的 40px 尺寸断言。偏好、权限和业务数据规则不变。
-- Playwright MCP / Chrome DevTools MCP 隔离夹具已实测字号按钮尺寸、18px 偏好保存与窄屏布局；320px 资源 503 后重试按钮为至少 40px，点击仅重发 GET 并成功恢复。通知偏好页在 390×844 浅色、320×844 深色测得返回/开关/保存目标分别为 44×44、64px 高和 44px 高，无横向溢出；控制台 0 error/warning，网络只有偏好/渠道/事件三条 GET。未访问或写入真实业务数据。仓库浏览器自动化在 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 启动阶段失败，未进入测试体，不计自动化通过。
+- Playwright MCP / Chrome DevTools MCP 隔离夹具已实测字号按钮尺寸、18px 偏好保存与窄屏布局；320px 资源 503 后重试按钮为至少 40px，点击仅重发 GET 并成功恢复。通知偏好页在390×844 浅色、320×844 深色测得返回/开关/保存目标分别为 44×44、64px 高和 44px 高，无横向溢出；控制台 0 error/warning，网络只有偏好/渠道/事件三条 GET。未访问或写入真实业务数据。仓库浏览器自动化在 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 启动阶段失败，未进入测试体，不计自动化通过。
 - 按用户确认复核官方数据窗口：统一北京时间，近 7/30 天包含当天，昨天为前一自然日；`tests/creator/official-daily-calculation.test.ts` 3/3 通过。复核抖音批量关联遵循逐条编辑范围：普通编辑者只影响本人创建、负责或作为发布参与者的记录，范围外不写入、不计入汇总；旧格式与标准协议自动同步均使用账号所属用户范围，全局编辑者仍可处理剩余记录。`npm run test:publishing-douyin-link` 通过，均使用隔离数据库。
 - `npm run check -- --pretty false`、目标 ESLint、`npm run test:mobile-layout`、版本/更新说明治理、Studio token 门禁、`git diff --check` 与 `npm run build` 通过；生产构建保留既有大分包提示（Tiptap 555.12 kB、主入口 698.32 kB、SilkBackgroundAdapter 843.50 kB）。Android 仅同步 Gradle 元数据至 9.3.18/90318，未构建 APK。本地不提交、推送或部署。
 
 ## 2026-10-22 清单 B4/B5：工作流列表与灵感卡片触控尺寸（v9.3.17）
 
 - 发布管理表格的抖音关联、编辑、打开链接与删除操作，创作管理列表的查看/编辑，以及灵感卡片的投票、评论、转选题和删除操作，统一提升至至少 40×40px；图标按钮复用 Studio `ActionButton`，外链遵循 `.xmt-btn`。发布操作区桌面同排、窄屏可换行；创作列表在不加宽 104px sticky 操作列的前提下收紧间距，双按钮同排；灵感卡片窄屏主操作自动换行。状态核实入口同样达到 40px。回归增加亮/暗主题 320px 下目标尺寸、可视范围、固定列和桌面同行检查。
-- Playwright MCP 隔离夹具实测发布列表 320px 亮/暗主题四个入口均为 40×40px、视口内可达且页面无横向溢出；固定操作列仍为 sticky，选题标题可读宽度 118px。1440px 亮色下四项同排。创作列表隔离夹具实测 320×568 浅色与 390×844 深色页面无横向溢出；查看/编辑均 40×40px、sticky 操作列可达且深色背景匹配令牌。灵感卡片在 320×900 浅色、390×844 深色及 1440×900 深色下四个主操作均至少 40×40px、视口内可达，页面无横向溢出。Chrome DevTools MCP 独立复核创作列表 320×568 深色标题可读宽度 150px、1440px 深色双按钮同排；发布列表 320×844 深色四项可达、标题宽 126px，1440px 亮/暗同排；灵感卡片 320×900 深色下标题区域宽 312px，1440×900 下操作目标尺寸达标。三个隔离页面控制台均无 error/warning。
+- Playwright MCP 隔离夹具实测发布列表 320px 亮/暗主题四个入口均为 40×40px、视口内可达且页面无横向溢出；固定操作列仍为 sticky，选题标题可读宽度 118px。1440px 亮色下四项同排。创作列表隔离夹具实测 320×568 浅色与390×844 深色页面无横向溢出；查看/编辑均 40×40px、sticky 操作列可达且深色背景匹配令牌。灵感卡片在 320×900 浅色、390×844 深色及 1440×900 深色下四个主操作均至少 40×40px、视口内可达，页面无横向溢出。Chrome DevTools MCP 独立复核创作列表 320×568 深色标题可读宽度 150px、1440px 深色双按钮同排；发布列表 320×844 深色四项可达、标题宽 126px，1440px 亮/暗同排；灵感卡片 320×900 深色下标题区域宽 312px，1440×900 下操作目标尺寸达标。三个隔离页面控制台均无 error/warning。
 - `npm run check -- --pretty false`、目标 ESLint、抖音关联范围、创作列表更新合同、灵感 topic-link/atomicity 回归、版本检查/治理、更新说明唯一性（461 个版本）、Studio token 门禁、`git diff --check` 和最终生产构建通过；构建保留既有大分包提示（Tiptap 555.12 kB、主入口 697.98 kB、SilkBackgroundAdapter 843.50 kB）。三项仓库浏览器自动化均在 Chromium 启动前受 macOS `bootstrap_check_in … Permission denied (1100)` 阻断，未进入测试体，不计自动化通过。无 API、权限或数据库变化，未触发业务写入。Android 仅同步 Gradle 元数据至 9.3.17/90317，未构建 APK。本地不提交、推送或部署。
 
 ## 2026-10-22 清单 B4/B5：选题表格操作区命中尺寸与响应式可达性（v9.3.16）
@@ -2743,7 +4162,7 @@
 
 - `src/platform/mobile-layout.ts`、`src/components/mobile/MobileShell.tsx`：移动端从资料中心打开资料库子页后，默认返回目标为资料中心总览；移动应用栏显示“资料中心”。有效的一次性移动返回目标继续优先，不改变桌面导航。
 - `tests/mobile/mobile-layout.test.ts` 与 `tests/browser/asset-center-partial-read.spec.ts`：覆盖资料中心子路由回退目标；320/390px 隔离浏览器逐一打开项目、内容档案、知识库和素材归档，再通过顶栏返回总览，断言标题、路由、移动壳层与无横向溢出。
-- Playwright MCP 四条入口/返回路径人工复核通过；Chrome DevTools MCP 390×844 浅色复核项目资料库页面与“资料中心”顶栏。合成账号/数据，全程无业务写入，页面只有夹具初次故意注入的 503 错误，无警告。
+- Playwright MCP 四条入口/返回路径人工复核通过；Chrome DevTools MCP390×844 浅色复核项目资料库页面与“资料中心”顶栏。合成账号/数据，全程无业务写入，页面只有夹具初次故意注入的 503 错误，无警告。
 - 通过：`npm run test:mobile-layout`、`npm run check`、目标 ESLint、`npm run version:check`（v9.3.11）、版本/更新说明治理、Android runtime 合同与 `git diff --check`。`npm run test:asset-center-partial-read-browser` 在本机 Chromium 启动阶段因 `bootstrap_check_in … Permission denied (1100)` 失败，未进入测试体；不计自动化套件通过。此轮没有改 API、权限、数据库或真实业务数据。
 - Android 仅同步 Gradle 元数据至 9.3.11/90311，未运行 Capacitor sync、未构建 APK；本地不提交、推送或部署。B4/B5 全站验收及其他 G/B8 项继续。
 
@@ -2825,8 +4244,8 @@
 - `src/components/ContentEditor.tsx`：协作连接但无人正在输入时显示“当前没有协作者正在编辑正文”，不再将空闲态说成系统正在同步；亮暗主题对比度回归同时检查这一状态文案。
 - `src/components/studio/EmptyState.tsx` 与 `src/pages/Topics.tsx`：共享空态保留默认三级标题，只让选题管理的空结果/读取失败标题使用二级标题，修复页面一级标题后直接跳三级的语义缺口。
 - `tests/browser/topics-list-responsive.spec.ts`：在隔离删除夹具最终呈现空选题列表时断言标题为二级标题。
-- Chrome DevTools MCP 隔离合成页在深色 1440×900 桌面验证 Escape、关闭按钮和 Meta+F 三条焦点路径，在深色 390×844 移动视口验证 Escape；合成正文保持原样、保存计数为 0、页面宽度分别为 1440/390px。工具栏与查找面板在移动端正常换行，所有可操作控件均有读屏名称；选题页空态在桌面与手机均无横向溢出。编辑器桌面/手机和选题页 Lighthouse 的可访问性、最佳实践和 SEO 均 100；Agentic Browsing 的 `llms.txt` 格式建议与本次 UI 范围无关，未改动。
-- Chrome DevTools MCP 在本地隔离选题夹具中通过实际 UI 删除合成选题后确认空态标题为二级标题、列表宽度无溢出；该页 Lighthouse 可访问性/最佳实践/SEO 均 100，Agentic Browsing 50 的唯一提示是既有 `llms.txt` 格式建议。正文编辑器深色 1440×900 与浅色 390×844 页的 Lighthouse 可访问性、最佳实践及 SEO 也均为 100。
+- Chrome DevTools MCP 隔离合成页在深色 1440×900 桌面验证 Escape、关闭按钮和 Meta+F 三条焦点路径，在深色390×844 移动视口验证 Escape；合成正文保持原样、保存计数为 0、页面宽度分别为 1440/390px。工具栏与查找面板在移动端正常换行，所有可操作控件均有读屏名称；选题页空态在桌面与手机均无横向溢出。编辑器桌面/手机和选题页 Lighthouse 的可访问性、最佳实践和 SEO 均 100；Agentic Browsing 的 `llms.txt` 格式建议与本次 UI 范围无关，未改动。
+- Chrome DevTools MCP 在本地隔离选题夹具中通过实际 UI 删除合成选题后确认空态标题为二级标题、列表宽度无溢出；该页 Lighthouse 可访问性/最佳实践/SEO 均 100，Agentic Browsing 50 的唯一提示是既有 `llms.txt` 格式建议。正文编辑器深色 1440×900 与浅色390×844 页的 Lighthouse 可访问性、最佳实践及 SEO 也均为 100。
 - 通过：`npm run check`、目标 ESLint、`npm run version:check`（v9.3.4）、`npm run test:version-governance`、`npm run test:android-runtime`、`git diff --check` 与 `npm run build`。构建保留既有 >500 kB 分包提醒。`npm run test:production-review-browser` 和选题响应式浏览器套件在测试体前均因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 无法启动，不计自动化套件通过；Playwright MCP 为 `Transport closed`，Chrome DevTools MCP 手动隔离交互不替代自动化套件。
 - 无 API 路由、权限、数据库或真实业务数据变化；Android 仅同步 Gradle 版本元数据至 9.3.4/90304，未重生成 assets、未运行 Capacitor sync、未构建 APK。本地不提交、推送或部署。B4/B5 全站验收仍开放，下一项继续检查编辑器工具栏与其余选题页面状态。
 
@@ -2834,7 +4253,7 @@
 
 - `src/pages/mobile/MobileHome.tsx`：今日任务组装不再提前对关注选题 `slice(0, 3)`。复用既有角色优先级与 6 项总上限，首页默认仍显示前三条；任务数不足时，展开可看到后续关注选题，8 条服务端预览不会挤出既有其他分类的优先任务。
 - `tests/browser/topic-stage-record-repair.spec.ts`：增加 8 条合成关注事项且无其他任务分类的隔离场景，断言默认显示 3 条、展开后显示 6 条、第 4–6 条可见并且第 7 条仍不超出移动端 6 项上限。
-- Chrome DevTools MCP 在隔离上下文以 390×844 点验：默认前三项可见，点击“查看剩余 3 项”后列出第 4–6 项；页面 scrollWidth 与 viewport 均为 390px，控制台无错误或警告；仅使用合成数据且网络只有摘要只读 GET，无写请求。
+- Chrome DevTools MCP 在隔离上下文以390×844 点验：默认前三项可见，点击“查看剩余 3 项”后列出第 4–6 项；页面 scrollWidth 与 viewport 均为 390px，控制台无错误或警告；仅使用合成数据且网络只有摘要只读 GET，无写请求。
 - 通过：类型检查、目标 ESLint、`npm run test:home-dashboard`、`npm run version:check`（v9.3.3）、版本治理、更新说明治理（447 个唯一版本）、测试入口（246 个）、Android runtime 合同、`git diff --check` 与 `npm run build`。构建保留既有大分包提醒（主入口 692.67 kB、Tiptap 555.12 kB、Silk 843.50 kB）。`npm run test:topic-stage-record-repair-browser` 在测试体前启动失败：macOS Chromium `bootstrap_check_in … Permission denied (1100)`，不计自动化通过；MCP 手动交互核对不替代自动化套件。本项无 API 路由、权限、数据库或真实业务数据变化；Android 仅同步 Gradle 版本元数据至 9.3.3/90303，未重生成 assets、未运行 Capacitor sync、未构建 APK。本地不提交、推送或部署。
 
 ## v9.3.2 清单 B8：移动端选题内容保存结果安全恢复
@@ -2843,7 +4262,7 @@
 - `src/pages/mobile/mobileTopicEditRecovery.ts`：新增账号/选题隔离的恢复标记校验与清理；恢复信息在写入前落入本机存储，无法保存恢复标记时不会发送 PUT。
 - `src/api/topics.ts`：选题更新错误保留 HTTP 状态，用于区分明确拒绝和结果不明；没有改 API 路由、权限或数据库。
 - `tests/browser/topic-stage-record-repair.spec.ts`：新增响应丢失、基线未变化时只允许显式重试、读回失败后刷新只读恢复、服务端并发变化并要求用户选择四类隔离场景，按 PUT/GET/实际写入次数与草稿状态断言安全边界。
-- Chrome DevTools MCP 隔离夹具在 390×844 复核：已提交但响应 503 后顺序为一次 PUT 与只读 GET，并确认成功；确认基线未变后没有自动 PUT，第二次 PUT 仅在再次点击后发生；首次 GET 也 503 时保存/流程操作锁定，刷新只发 GET 并确认，不多发 PUT；并发冲突显示服务端标题/说明，保留本地表单并阻止覆盖，用户显式选择继续本地编辑后解除冲突锁。只使用合成选题。
+- Chrome DevTools MCP 隔离夹具在390×844 复核：已提交但响应 503 后顺序为一次 PUT 与只读 GET，并确认成功；确认基线未变后没有自动 PUT，第二次 PUT 仅在再次点击后发生；首次 GET 也 503 时保存/流程操作锁定，刷新只发 GET 并确认，不多发 PUT；并发冲突显示服务端标题/说明，保留本地表单并阻止覆盖，用户显式选择继续本地编辑后解除冲突锁。只使用合成选题。
 - 通过：`npm run check -- --pretty false`、目标 ESLint（0 错误/警告）、`npm run test:topics`、`npm run test:topic-production-handoff`、`npm run test:publishing-douyin-link`、`npm run version:check`（v9.3.2）、版本治理、更新说明治理（446 个唯一版本）、测试入口检查（246 个）、Android runtime 合同、`git diff --check` 与 `npm run build`。构建保留既有大分包提醒（Tiptap 555.12 kB、入口 692.32 kB、Silk 843.50 kB）。仓库 `npm run test:topic-stage-record-repair-browser` 因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在测试体前无法启动，不计自动化通过；Playwright MCP 返回 `Transport closed`，不计通过，使用 Chrome DevTools MCP 完成手动隔离交互核对。无真实账号/业务数据读写；Android 仅同步 Gradle 版本元数据至 9.3.2/90302，未重生成 assets、未运行 Capacitor sync、未构建 APK。本地不提交、推送或部署。
 - 用户确认的日期合同为北京时间自然日并包含当天（昨天为前一自然日；近 7/30 天含今天）；抖音批量刷新遵循逐条编辑范围。复核现有官方导出合同与抖音链接权限测试均通过，本项未扩大权限或改变数据口径。
 
@@ -3025,36 +4444,36 @@
 - `src/pages/mobile/MobileHome.tsx`：摘要读取失败时仍展示“复盘”阶段及未知数量；阶段预览明确说明无法确认是否有记录，并提供单独的只读重试。成功后恢复摘要数量和预览；正常空列表仍显示真实空状态。
 - `api/routes/workflow.ts`、`src/api/workflow.ts`、`src/pages/Publishing.tsx`：抖音关联事务完成但归档同步失败时返回待同步数量并显示明确的部分完成提示；保留详情页已有重试，避免用户误以为关联未完成而重复操作。
 - `tests/browser/topic-stage-record-repair.spec.ts`、`tests/publishing/publishing-douyin-link.test.ts`、`tests/browser/publishing-hover-contrast.spec.ts`：分别覆盖移动首页复盘失败恢复、数据库注入归档失败后状态提示/显式补齐，以及发布页部分完成反馈。
-- `npm run check -- --pretty false`、首页和抖音关联 API 测试、目标 ESLint、版本检查/治理、更新说明治理（422 个版本）、239 个测试入口、Android runtime 合同、`git diff --check` 与生产构建通过；构建保留既有 >500 kB 分包提示。Playwright MCP 与 Chrome DevTools MCP 在 390×844 实测首页失败提示→只读重试→预览恢复；Playwright MCP 在 1200px 发布页实测归档部分失败提示。重试为 GET、页面无横向溢出且控制台无错误。仓库 Playwright 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试体。无数据库/API 路由/权限变化；Android 仅同步版本元数据至 9.2.78/90278，未构建 APK。本地不提交、推送或部署。
+- `npm run check -- --pretty false`、首页和抖音关联 API 测试、目标 ESLint、版本检查/治理、更新说明治理（422 个版本）、239 个测试入口、Android runtime 合同、`git diff --check` 与生产构建通过；构建保留既有 >500 kB 分包提示。Playwright MCP 与 Chrome DevTools MCP 在390×844 实测首页失败提示→只读重试→预览恢复；Playwright MCP 在 1200px 发布页实测归档部分失败提示。重试为 GET、页面无横向溢出且控制台无错误。仓库 Playwright 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试体。无数据库/API 路由/权限变化；Android 仅同步版本元数据至 9.2.78/90278，未构建 APK。本地不提交、推送或部署。
 
 ## v9.2.77 清单 B8：抖音关联异常结果核实
 
 - `src/api/workflow.ts`：新增发布详情关联状态只读核实，并保留 PUT HTTP 状态码以区分确定拒绝与结果不明；无新路由/迁移。
 - `src/pages/Publishing.tsx`：关联或解除结果不明时保存账号/记录限定的标签会话状态；服务端已应用则只刷新、不重发，原状态仍在则恢复给用户手动重试，其他变化按服务器现状刷新。读回失败后暂停发布页写入、关闭选择框并提供只读核实入口；刷新后自动恢复。
-- `tests/browser/publishing-hover-contrast.spec.ts`：覆盖提交后 PUT 与首次详情 GET 均异常、刷新恢复不重复写入，以及未提交后仅显式重试的分支。Chrome DevTools MCP 隔离 390×844 视口两支实测通过；仓库 Chromium 自动化受 macOS 启动权限阻挡，未进入测试体。
-- `npm run check -- --pretty false`、目标 ESLint、发布抖音关联 API 测试、版本检查/治理、更新说明治理（421 个版本）、239 个测试入口、Android runtime 合同、只读迁移检查（GO）、`git diff --check` 与生产构建均通过；构建保留 >500 kB 分包提示（Tiptap 555.12 kB、主入口 681.83 kB、Silk 843.50 kB）。Chrome DevTools MCP 隔离 390×844 手动验证已提交但 PUT/首次 GET 均异常后刷新只读恢复、无重复 PUT，以及未提交后明确手动重试。仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试体。Android 仅同步元数据至 9.2.77/90277，不构建 APK。本地修改，不提交、推送或部署。
+- `tests/browser/publishing-hover-contrast.spec.ts`：覆盖提交后 PUT 与首次详情 GET 均异常、刷新恢复不重复写入，以及未提交后仅显式重试的分支。Chrome DevTools MCP 隔离390×844 视口两支实测通过；仓库 Chromium 自动化受 macOS 启动权限阻挡，未进入测试体。
+- `npm run check -- --pretty false`、目标 ESLint、发布抖音关联 API 测试、版本检查/治理、更新说明治理（421 个版本）、239 个测试入口、Android runtime 合同、只读迁移检查（GO）、`git diff --check` 与生产构建均通过；构建保留 >500 kB 分包提示（Tiptap 555.12 kB、主入口 681.83 kB、Silk 843.50 kB）。Chrome DevTools MCP 隔离390×844 手动验证已提交但 PUT/首次 GET 均异常后刷新只读恢复、无重复 PUT，以及未提交后明确手动重试。仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试体。Android 仅同步元数据至 9.2.77/90277，不构建 APK。本地修改，不提交、推送或部署。
 
 ## v9.2.76 清单 B8：发布详情剧本保存异常恢复
 
 - `src/pages/PublishingDetail.tsx`：保存发布剧本及显式小/大版本前保存账号和发布记录限定的最小会话快照。响应不明时只读获取当前剧本及版本历史；成功版本仅确认一次，不重发；确认原状态不变时恢复编辑草稿并等待用户手动重试；发现其他变化时保留服务器现状与用户草稿。
 - 状态读取失败时继续锁定剧本编辑、保存、归档同步和离开；刷新后自动 GET 恢复，仍失败则提供只读核实入口。版本操作在发送前读取基线版本 ID，验证新版本确实在本次后产生，避免相同内容或重复提交时误建版本。
-- `tests/browser/workflow-details-responsive.spec.ts`：补充已提交但 PUT/首个详情 GET 异常后的刷新只读恢复、版本单条/不重复 PUT，以及未提交后保留草稿并由用户手动重试的分支。Chrome DevTools MCP 隔离页在 390×844 手验两种恢复分支通过；仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试体。
-- `npm run check -- --pretty false`、目标 ESLint、剧本来源集成/迁移测试、官方日期窗口（3 项）与统一报告、版本检查/治理、更新说明治理（420 个版本）、239 个测试入口、Android runtime 合同、迁移就绪检查（只读 GO）、`git diff --check` 和生产构建通过。官方日期窗口按北京时间且包含当天复验通过。构建保留 >500 kB 分包提示（Tiptap 555.12 kB、主入口 681.33 kB、Silk 843.50 kB）。Chrome DevTools MCP 390×844 隔离页手动恢复验证通过；仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻挡，未进入测试体。Android 仅同步版本元数据至 9.2.76/90276，不构建 APK。本地修改，不提交、推送或部署。
+- `tests/browser/workflow-details-responsive.spec.ts`：补充已提交但 PUT/首个详情 GET 异常后的刷新只读恢复、版本单条/不重复 PUT，以及未提交后保留草稿并由用户手动重试的分支。Chrome DevTools MCP 隔离页在390×844 手验两种恢复分支通过；仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试体。
+- `npm run check -- --pretty false`、目标 ESLint、剧本来源集成/迁移测试、官方日期窗口（3 项）与统一报告、版本检查/治理、更新说明治理（420 个版本）、239 个测试入口、Android runtime 合同、迁移就绪检查（只读 GO）、`git diff --check` 和生产构建通过。官方日期窗口按北京时间且包含当天复验通过。构建保留 >500 kB 分包提示（Tiptap 555.12 kB、主入口 681.33 kB、Silk 843.50 kB）。Chrome DevTools MCP390×844 隔离页手动恢复验证通过；仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻挡，未进入测试体。Android 仅同步版本元数据至 9.2.76/90276，不构建 APK。本地修改，不提交、推送或部署。
 
 ## v9.2.75 清单 B8：发布记录更新结果核实与日期恢复
 
 - `src/api/workflow.ts`：增加发布记录更新状态只读核实，按拟提交值与写入前原值区分已更新、未更新和服务器另有变化；保留 HTTP 状态以区分确定拒绝和结果不明。
 - `src/pages/Publishing.tsx`：更新结果不明确时先 GET 核实；结果读取失败则将当前账号的最小恢复快照放在标签会话并暂停本页写入，刷新后继续 GET。确认已应用后刷新列表、不再 PUT；确认未应用时恢复原编辑草稿但只允许用户手动重试；若服务器状态已变化则同时保留最新服务端值和用户草稿。
 - 日期控件从发布记录时间戳读取 `YYYY-MM-DD` 自然日，不再将完整时间戳直接写入 `type=date` 导致日期变空。用户明确官方周期口径为北京时间且近 7/30 天包含当天；既有日期计算与跨日边界回归复验通过，本项未改周期算法。
-- Chrome DevTools MCP 390×844 合成数据验证：服务端已更新但 PUT 与首个 GET 均失败，刷新只发 GET 后确认成功且没有重复 PUT；未提交的更新恢复编辑内容/日期，只有明确手动操作才重发。仓库 Playwright 自动化受 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 阻挡，未进入测试体。
-- `npm run check -- --pretty false`、目标 ESLint、发布创建幂等/迁移、发布关联/指标、官方日期窗口/统一报告、版本检查与治理、更新说明治理（419 个版本）、239 个测试入口、Android runtime 合同、迁移就绪检查（GO）、`git diff --check` 和 `npm run build` 均通过。构建保留既有 >500 kB 分包提示（Tiptap 555.12 kB、主入口 680.79 kB、Silk 843.50 kB）。Chrome DevTools MCP 390×844 隔离页面恢复实测通过；仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试体。Android 仅同步版本元数据至 9.2.75/90275，不构建 APK。本地修改，不提交、推送或部署。
+- Chrome DevTools MCP390×844 合成数据验证：服务端已更新但 PUT 与首个 GET 均失败，刷新只发 GET 后确认成功且没有重复 PUT；未提交的更新恢复编辑内容/日期，只有明确手动操作才重发。仓库 Playwright 自动化受 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 阻挡，未进入测试体。
+- `npm run check -- --pretty false`、目标 ESLint、发布创建幂等/迁移、发布关联/指标、官方日期窗口/统一报告、版本检查与治理、更新说明治理（419 个版本）、239 个测试入口、Android runtime 合同、迁移就绪检查（GO）、`git diff --check` 和 `npm run build` 均通过。构建保留既有 >500 kB 分包提示（Tiptap 555.12 kB、主入口 680.79 kB、Silk 843.50 kB）。Chrome DevTools MCP390×844 隔离页面恢复实测通过；仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻止，未进入测试体。Android 仅同步版本元数据至 9.2.75/90275，不构建 APK。本地修改，不提交、推送或部署。
 
 ## v9.2.74 清单 B8：发布记录创建幂等与异常恢复
 
 - `api/database/migrations/035_publishing_create_idempotency.ts`：新增 `SAFE_EXPAND` 请求账本，原子记录客户端请求编号、创建者、发布记录与规范化载荷指纹；保留墓碑，不因发布记录删除而丢失幂等状态。
 - `api/routes/workflow.ts`：创建请求在同一编号、同一账号、同一载荷下回放原发布记录；跨账号或载荷不一致返回冲突，已删除记录返回 410；新增只读创建状态查询。既有不带编号客户端保持兼容。
 - `src/pages/Publishing.tsx`：创建响应不明时先只读核实；读回也失败则把原请求编号和载荷保存在当前标签会话并暂停本页写入，刷新后继续 GET。确认尚未创建时仅允许用原编号安全重试，不自动重发；已删除请求不会复活。
-- `tests/publishing/publishing-create-idempotency.test.ts`、迁移测试及浏览器回归覆盖原子回放、跨账号/载荷冲突、墓碑和 POST/GET 响应不明后的刷新恢复。Chrome DevTools MCP 合成页面在 390×844 验证服务端已提交、POST 与首次 GET 均失败后刷新只 GET 即找回记录，单次 POST、无横向溢出。仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻挡，未进入测试体。
+- `tests/publishing/publishing-create-idempotency.test.ts`、迁移测试及浏览器回归覆盖原子回放、跨账号/载荷冲突、墓碑和 POST/GET 响应不明后的刷新恢复。Chrome DevTools MCP 合成页面在390×844 验证服务端已提交、POST 与首次 GET 均失败后刷新只 GET 即找回记录，单次 POST、无横向溢出。仓库 Chromium 自动化受 macOS `bootstrap_check_in … Permission denied (1100)` 阻挡，未进入测试体。
 - `npm run check -- --pretty false`、定向 ESLint（0 错误，`workflow.ts` 保留 12 条既有警告）、创建幂等/迁移/发布关联/指标测试、版本检查/治理、更新说明治理（418 个版本）、239 个测试入口、Android runtime 合同、`npm run migration:check`（GO）、`git diff --check` 和 `npm run build` 均通过；构建保留既有 >500 kB 分包警告。
 - 日期窗口继续按用户确认的北京时间且包含当天，本项不改日期算法；Android 仅同步版本元数据至 9.2.74/90274，不构建 APK。本地修改，不提交、推送或部署。
 
@@ -3063,7 +4482,7 @@
 - `src/api/workflow.ts`：新增发布记录按 ID 查询删除状态的只读方法；删除 API 错误保留 HTTP 状态以区分确定拒绝与结果不明。
 - `src/pages/Publishing.tsx`：删除结果不明时关闭旧确认框并按 ID 核实；记录仍存在时不自动重删，提示用户检查后再明确确认；读回失败时将账号、记录 ID 与原页码保存在当前标签会话，刷新后继续 GET 核实。待核实期间禁用发布列表的新增、编辑、关联、删除和记录详情入口。
 - `tests/browser/publishing-hover-contrast.spec.ts`：覆盖服务端仍有记录时的手动二次确认，以及 DELETE 已提交但响应与首次 GET 均失败后刷新只读 404 恢复；验证恢复期间控件锁、无第二次 DELETE 和清除会话标记。
-- Playwright MCP 390×844 合成数据实测两条恢复分支通过；版本同步至 9.2.73/90273，未改数据库/API 路由/权限/真实数据，Android 只同步元数据，不构建 APK。类型检查、目标 ESLint、版本检查/治理、更新说明治理（417 个版本）、237 个测试入口、Android runtime 合同、差异检查和生产构建通过。仓库 Chromium 自动化受 `bootstrap_check_in … Permission denied (1100)` 阻挡，未进入测试体。本地不提交、推送或部署。
+- Playwright MCP390×844 合成数据实测两条恢复分支通过；版本同步至 9.2.73/90273，未改数据库/API 路由/权限/真实数据，Android 只同步元数据，不构建 APK。类型检查、目标 ESLint、版本检查/治理、更新说明治理（417 个版本）、237 个测试入口、Android runtime 合同、差异检查和生产构建通过。仓库 Chromium 自动化受 `bootstrap_check_in … Permission denied (1100)` 阻挡，未进入测试体。本地不提交、推送或部署。
 - 日期规则按用户确认的北京时间且包含当天，本项不涉及日期算法。B8 其它写入闭环、B4/B5 全站验收和 G 未闭合范围继续推进；Android 原生专项后置。
 
 ## v9.2.72 清单 B4/B5/G：移动首页全宽按钮验收
@@ -3071,14 +4490,14 @@
 - `src/features/reactbits-appearance/ReactBitsButtonSlot.tsx`：动效/外观包装按按钮解析后的宽度类继承 `w-full` 或 `w-fit`，避免 Magnet、ClickSpark、GlareHover、BorderGlow 和 ElectricBorder 的包裹尺寸覆盖按钮本身的布局要求；StarBorder 仍直接使用按钮尺寸类。
 - `src/pages/mobile/MobileHome.tsx` 与 `tests/browser/topic-stage-record-repair.spec.ts`：为首页快捷操作补 390px/320px 宽度与无横向溢出回归，验证布局结果而非只验证类名。
 - 本项不改 API、权限、数据或 Android 原生界面；Android 仅同步版本元数据至 9.2.72/90272，不构建 APK。后续仍继续 B8 其余写入路径、B4/B5 全站主题/响应式验收以及 G 未闭合项。
-- `npm run check -- --pretty false`、目标 ESLint、`npm run test:home-dashboard`、`npm run version:check`、版本/更新说明治理（416 个版本）、237 个测试入口、Android runtime 合同、`git diff --check` 和 `npm run build` 通过；构建保留既有 >500 kB 分包警告。Chrome DevTools MCP 合成账号在 390×844 和 320×844 暗色视口验证首页四个快捷操作分别填满 173px/138px 两列单元、无横向溢出，展开最近变化和进入灵感池成功且未写入数据。仓库 Playwright 在 Chromium 启动时因 `bootstrap_check_in … Permission denied (1100)` 未进入测试体；隔离页控制台连接错误由未启动的 Socket.IO 后端产生。未提交、推送或部署。
+- `npm run check -- --pretty false`、目标 ESLint、`npm run test:home-dashboard`、`npm run version:check`、版本/更新说明治理（416 个版本）、237 个测试入口、Android runtime 合同、`git diff --check` 和 `npm run build` 通过；构建保留既有 >500 kB 分包警告。Chrome DevTools MCP 合成账号在390×844 和 320×844 暗色视口验证首页四个快捷操作分别填满 173px/138px 两列单元、无横向溢出，展开最近变化和进入灵感池成功且未写入数据。仓库 Playwright 在 Chromium 启动时因 `bootstrap_check_in … Permission denied (1100)` 未进入测试体；隔离页控制台连接错误由未启动的 Socket.IO 后端产生。未提交、推送或部署。
 
 ## v9.2.71 清单 B8：角色创建/删除异常结果只读核实
 
 - `src/pages/PermissionManagement.tsx`：角色创建网络异常、408/425/429 或 5xx 后保存原表单最小快照并暂停所有角色写入；以角色编码只读读取服务端列表，按名称、描述、权限集合比对。读回失败或发现同编码资料不一致时继续锁定；刷新后恢复待核实状态；确认已创建则清理恢复凭据并关闭表单；确认缺失时只恢复原表单，由用户明确点击创建，不自动重发。角色删除结果不明时按角色编号只读读取详情，404 即确认删除，仍存在时必须由用户明确重新发起；读取失败维持写入锁定。数据库已有角色编码唯一约束，无迁移/API/权限变化。
 - `tests/browser/workflow-designer-language.spec.ts`：覆盖创建确定未写入后的人工恢复与重试、服务端已提交但 POST 与首次读回失败后的刷新恢复（不重复 POST），以及删除已提交但 DELETE 与首次读回失败后的刷新确认（不重复 DELETE）；也覆盖删除确定未完成时明确接受当前服务器状态后再手动发起。
 - 日期规则使用用户确认的北京时间自然日，近 7/30 天包含当天；本项不调整日期逻辑。Android 仅同步元数据至 9.2.71/90271，不构建 APK。
-- 类型检查、目标 ESLint、版本检查/治理、更新说明唯一性（415 个版本）、237 个测试入口、Android runtime 合同、`git diff --check` 及生产构建通过，保留既有 >500 kB 分包提示。Chrome DevTools MCP 本地隔离页面在 390×844 实测创建和删除读回、刷新恢复及显式重试；页面无横向溢出。仓库 Chromium 自动化仍因 macOS `bootstrap_check_in … Permission denied (1100)` 未进入测试体；隔离前端无 Socket.IO 服务，控制台记录测试环境连接错误。未提交、推送或部署。
+- 类型检查、目标 ESLint、版本检查/治理、更新说明唯一性（415 个版本）、237 个测试入口、Android runtime 合同、`git diff --check` 及生产构建通过，保留既有 >500 kB 分包提示。Chrome DevTools MCP 本地隔离页面在390×844 实测创建和删除读回、刷新恢复及显式重试；页面无横向溢出。仓库 Chromium 自动化仍因 macOS `bootstrap_check_in … Permission denied (1100)` 未进入测试体；隔离前端无 Socket.IO 服务，控制台记录测试环境连接错误。未提交、推送或部署。
 - 下一步继续 B8 其余写入结果恢复路径，并推进 B4/B5 全站视口、主题与可读性验收及清单 G 未闭合项；Android 原生专项按用户要求后置。
 
 ## v9.2.70 清单 B8/B4/B5：角色更新只读核实、剧本历史可读性与视口回归校正
@@ -3142,7 +4561,7 @@
 
 - 手机工作台此前只把首页摘要的最多三条选题预览显示为“最近选题”，未展示 `active_topics.total`，用户无法区分预览数与真实总数。现改为按摘要范围显示“团队进行中的选题”或“我的进行中的选题”，并明确“共 N 项 · 展示最近 M 项”；若总数非零而预览暂缺，不再呈现“当前没有进行中的选题”。不改服务端统计、账号范围、API/权限或数据库。
 - 最近选题条目和“查看全部”改用共享 `ActionButton`，保持导航状态并遵循 Studio 文字令牌。浏览器回归增加个人 2/1、团队 47/3 的总量与预览断言；另以团队总数 47、预览 0 覆盖摘要预览缺失时仍展示真实总量、提示预览暂不可用且不误报空数据。
-- `npm run check -- --pretty false`、目标 ESLint、`npm run test:home-dashboard`、`npm run version:check`、`npm run test:version-governance`、`npm run test:changelog-governance`（408 个版本）、`npm run test:entrypoints`（235 个文件）、`npm run test:android-runtime`、`npm run build` 与 `git diff --check` 通过；构建保留既有 SilkBackgroundAdapter 843.50 kB 分包提示。Chrome DevTools MCP 隔离夹具在 390×844 浅色与 320×844 暗色验证页面身份、非空页面、无错误浮层、团队准确总数、`/topics` 跳转与控制台无错误；320px 页面无横向溢出。个人隔离账号显示 2 项总数/1 条预览且只呈现个人数据。仓库 Playwright 自动化未运行，不将手工 MCP 验收等同自动化通过。
+- `npm run check -- --pretty false`、目标 ESLint、`npm run test:home-dashboard`、`npm run version:check`、`npm run test:version-governance`、`npm run test:changelog-governance`（408 个版本）、`npm run test:entrypoints`（235 个文件）、`npm run test:android-runtime`、`npm run build` 与 `git diff --check` 通过；构建保留既有 SilkBackgroundAdapter 843.50 kB 分包提示。Chrome DevTools MCP 隔离夹具在390×844 浅色与 320×844 暗色验证页面身份、非空页面、无错误浮层、团队准确总数、`/topics` 跳转与控制台无错误；320px 页面无横向溢出。个人隔离账号显示 2 项总数/1 条预览且只呈现个人数据。仓库 Playwright 自动化未运行，不将手工 MCP 验收等同自动化通过。
 - 用户确认所有官方日期窗口使用北京时间且包含当天；本项不涉及日期逻辑。Android 仅同步版本元数据至 9.2.64/90264，未构建 APK；本地修改，不提交、推送或部署。
 - 下一阶段继续清单 G 中待产品口径的审核责任/自审规则、可信播放异常阈值及跨模块团队概览，同时持续处理 B4/B5 全站验收与 B8 读写闭环；Android 原生专项按用户既定安排后置。
 
@@ -3161,39 +4580,39 @@
 ## v9.2.61 清单 G：补齐工作台创作阶段中的已通过选题
 
 - 工作台的创作阶段统计/预览同时包含 `approved` 与 `production`；每条预览保留真实状态并为已通过项标出“待开始创作”。点击阶段进入 `status=creation` 联合筛选；服务端选题列表、桌面列表/看板、移动网页均使用既有权限范围，不改变状态流转。
-- 新增摘要统计/预览、API联合筛选、状态合同及浏览器回归。类型检查、目标 ESLint、首页/选题/筛选/OpenAPI 合同、版本/更新说明治理、235 个测试入口、Android runtime、生产构建及差异检查通过；构建保留既有 843.50 kB Silk 分包提示。Playwright MCP 隔离夹具在 1440×960 / 390×844 实测阶段预览、联合筛选和看板，控制台 0 错误、1 条现存 React Bits `magic-bento` 安全回退提示；仓库浏览器自动化本轮未执行。Android 仅同步元数据至 9.2.61/90261，未构建 APK。本地修改，不提交、推送或部署。清单 G 其它角色任务/卡点、B4/B5 全站验收、B8 剩余项及 Android 原生专项继续开放。
+- 新增摘要统计/预览、API联合筛选、状态合同及浏览器回归。类型检查、目标 ESLint、首页/选题/筛选/OpenAPI 合同、版本/更新说明治理、235 个测试入口、Android runtime、生产构建及差异检查通过；构建保留既有 843.50 kB Silk 分包提示。Playwright MCP 隔离夹具在 1440×960 /390×844 实测阶段预览、联合筛选和看板，控制台 0 错误、1 条现存 React Bits `magic-bento` 安全回退提示；仓库浏览器自动化本轮未执行。Android 仅同步元数据至 9.2.61/90261，未构建 APK。本地修改，不提交、推送或部署。清单 G 其它角色任务/卡点、B4/B5 全站验收、B8 剩余项及 Android 原生专项继续开放。
 
 ## v9.2.60 清单 G：创作者桌面首页稿件保存状态
 
 - 桌面工作台稿件待办新增保存状态提示，与手机网页提取共享组件。按当前账号匹配最近编辑事件，仅 `writeConsistency:saved` 显示“本次会话已确认保存”；其它账号事件、仅协作同步、历史时间戳均不声称已保存。
 - 组件订阅完整事件快照，而非只订阅归约后的状态字符串；浏览器实测发现并覆盖连续保存事件归约为相同状态时，旧实现无法重绘的边界。
-- `npm run check -- --pretty false`、定向 ESLint、`npm run test:home-dashboard` 与 `git diff --check` 通过。仓库 Playwright 因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在测试体前退出；Playwright MCP 隔离夹具验证 1440×960 / 390×844、账号隔离、明确保存确认、手机无横向溢出及当前页面控制台 0 错误/警告。Android 仅同步元数据至 9.2.60/90260，未构建 APK。本地修改，不提交、推送或部署。G 其它角色任务/卡点、B4/B5 全站验收、B8 剩余项及 Android 原生专项继续开放。
+- `npm run check -- --pretty false`、定向 ESLint、`npm run test:home-dashboard` 与 `git diff --check` 通过。仓库 Playwright 因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在测试体前退出；Playwright MCP 隔离夹具验证 1440×960 /390×844、账号隔离、明确保存确认、手机无横向溢出及当前页面控制台 0 错误/警告。Android 仅同步元数据至 9.2.60/90260，未构建 APK。本地修改，不提交、推送或部署。G 其它角色任务/卡点、B4/B5 全站验收、B8 剩余项及 Android 原生专项继续开放。
 
 ## v9.2.59 清单 G：创作者首页“写两句”
 
 - 桌面工作台新增“写两句”入口，路由到既有创作管理页并通过一次性 `action=write` 在权限确认后打开现有“添加创作记录”弹窗；无 `production:update` 时不会打开。手机网页入口直达现有新稿编辑器，并限制于网页运行时；未改变原生 Android 首页。
-- 浏览器回归覆盖桌面弹窗与关联选题、手机 390px 编辑器跳转，以及账号切换/迟到权限回包后不显示写稿入口。Chrome DevTools MCP 隔离夹具 390×844 / 1440×960 实测跳转和弹窗，未提交创作写入。
+- 浏览器回归覆盖桌面弹窗与关联选题、手机 390px 编辑器跳转，以及账号切换/迟到权限回包后不显示写稿入口。Chrome DevTools MCP 隔离夹具390×844 / 1440×960 实测跳转和弹窗，未提交创作写入。
 - `npm run check -- --pretty false`、目标 ESLint、`npm run test:home-dashboard` 通过。仓库浏览器脚本因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在测试体前失败，不计自动化通过。Android 仅同步元数据至 9.2.59/90259，未构建 APK。仅本地修改，未提交、推送或部署。G 其他角色任务/卡点、B4/B5 全站验收、B8 剩余项及 Android 原生专项继续开放。
 
 ## v9.2.58 清单 G：手机首页待审核稿件一步审批
 
 - 手机网页首页待审核稿件现在带 `action=review` 直达稿件当前版本；固定操作区针对 `review` 状态显示“保存修改 / 审核通过”，审批先等待协作编辑器保存确认，并将已确认正文、当前版本和 `expected_content` 一并发给既有工作流接口。
 - 继续使用现有 `production:update` 与服务端选题范围 ACL，不新增角色或权限规则。离线、正文保存失败/冲突/超时时不发审批；首页待办已过期时显示真实状态、页面只读且隐藏提交/审批按钮；成功响应后本地状态转为已通过，防止重复点击。
-- 自动化回归扩展手机工作台待办：验证 `action=review`、实际一次 `PUT status=approved`、成功后按钮隐藏及只读、无权限直链拒绝。类型检查、全仓 lint（0 错误/290 警告）、生产构建、版本治理、更新说明治理（402 个版本）和 Android 生产端点契约通过；保留既有 843.50 kB Silk 分包提示。仓库 Playwright 在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 失败，未进入测试体；Chrome DevTools MCP 手动验证 390×844 页面与隔离 API 夹具，包含单次审批 payload、已通过状态、过期任务只读、无权限拒绝和 390px 无横向溢出。
+- 自动化回归扩展手机工作台待办：验证 `action=review`、实际一次 `PUT status=approved`、成功后按钮隐藏及只读、无权限直链拒绝。类型检查、全仓 lint（0 错误/290 警告）、生产构建、版本治理、更新说明治理（402 个版本）和 Android 生产端点契约通过；保留既有 843.50 kB Silk 分包提示。仓库 Playwright 在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 失败，未进入测试体；Chrome DevTools MCP 手动验证390×844 页面与隔离 API 夹具，包含单次审批 payload、已通过状态、过期任务只读、无权限拒绝和 390px 无横向溢出。
 - Android 构建产物集成测试因缺少 Android 专用 `dist/xmt-mobile-build.json` 未完成；未执行 Android 构建/Capacitor 同步。Android 仅同步元数据至 9.2.58/90258，未构建 APK；本地修改，不提交、推送或部署。G 其他角色任务/卡点规则、B4/B5 全站验收、B8 剩余路径及 Android 原生专项仍开放。
 
 ## v9.2.57 清单 G：手机网页首页审核待办直达
 
 - 桌面首页的“开始审核”已带 `action=audit` 直达并展开审核界面，手机详情此前忽略参数，导致用户必须二次点击。现在手机页在选题与权限加载完成后，只对仍待审且具备审核权限的用户展开审核面板，并移除一次性参数。
 - 直达不会自动提交审核；无权限用户、选题状态已变化或只读版本仍不出现审核控件。新增手机有权限/无权限直达回归，同时保留审核提交防双击用例。
-- `npm run check -- --pretty false`、全仓 lint（0 错误/290 警告）、生产构建、版本检查/治理、更新说明唯一性（401 个版本）、测试入口（235 个文件）、Studio token（38 类）、Android endpoint 合同及官方导出/日期窗口/统一报表测试通过；构建保留既有 843.50 kB Silk 分包提示。Chrome DevTools MCP 390×844 隔离夹具确认有权时面板自动展开、URL 参数清除且未触发提交；无权限时仅显示只读详情。仓库 Playwright 在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 失败，未进入测试体，不计自动化通过。
+- `npm run check -- --pretty false`、全仓 lint（0 错误/290 警告）、生产构建、版本检查/治理、更新说明唯一性（401 个版本）、测试入口（235 个文件）、Studio token（38 类）、Android endpoint 合同及官方导出/日期窗口/统一报表测试通过；构建保留既有 843.50 kB Silk 分包提示。Chrome DevTools MCP390×844 隔离夹具确认有权时面板自动展开、URL 参数清除且未触发提交；无权限时仅显示只读详情。仓库 Playwright 在 Chromium 启动阶段因 macOS `bootstrap_check_in … Permission denied (1100)` 失败，未进入测试体，不计自动化通过。
 - 用户确认官方数据窗口统一使用北京时间并包含当天；现有导出契约和日期边界回归已符合，昨天仍为采集日前一日。Android 仅同步元数据至 9.2.57/90257，未构建 APK。本地修改，不提交、推送或部署。
 
 ## v9.2.56 清单 G：手机网页创作者灵感入口
 
 - 对照角色化首页要求，发现桌面端已有“记灵感”，手机网页首页却没有同等快捷操作。新增首页入口直接进入现有 `/inspirations`，不改数据、接口或权限。
 - 入口明确限定于响应式网页，原生 Android 首页不受影响；Home 浏览器回归增加 390px 可见性断言。
-- 类型检查、全仓 lint（0 错误/290 警告）、版本同步与治理、更新说明唯一性（400 个版本）、Studio token（38 类）、Android runtime 合同及生产构建通过；构建保留既有最大 843.50 kB Silk 分包提示。Playwright Home 回归因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在测试体前失败，不计自动化通过；Chrome DevTools MCP 390×844 实际网页夹具确认“记灵感”可见并能打开灵感页。
+- 类型检查、全仓 lint（0 错误/290 警告）、版本同步与治理、更新说明唯一性（400 个版本）、Studio token（38 类）、Android runtime 合同及生产构建通过；构建保留既有最大 843.50 kB Silk 分包提示。Playwright Home 回归因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在测试体前失败，不计自动化通过；Chrome DevTools MCP390×844 实际网页夹具确认“记灵感”可见并能打开灵感页。
 - Android 仅同步版本元数据至 9.2.56/90256，未构建 APK；本地修改，不提交、推送或部署。
 
 ## v9.2.55 清单 G：首页顶部公告条
@@ -3202,7 +4621,7 @@
 - 桌面与响应式手机网页首页均显示公告条；原生 Android 使用同一移动首页组件但明确不挂载该网页入口，Android 专项行为保持不变。首页浏览器回归增加 390px 移动网页呈现断言。
 - 公告条读取失败明确提示并提供只读重试；新增浏览器回归覆盖错误恢复、置顶内容、展开/收起、320px 无横向溢出及只读用户。
 - 首页任务队列卡点摘要同时显示负责人或待认领及截止日；Chrome DevTools MCP 在 1440px 隔离页实测亮色 7.45:1、暗色 8.29:1，回归新增对应断言。
-- 本轮新增后的 `npm run check -- --pretty false`、全仓 lint（0 错误/290 警告）、目标 ESLint、版本治理、更新说明唯一性（399 个版本）、Studio token（38 类）、Android runtime 合同与生产构建均通过；保留既有最大 843.50 kB Silk 分包提示。仓库 Home 浏览器测试因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在测试体前退出，不计自动化通过。Chrome DevTools MCP 实际 Home 隔离夹具验证 390×844 手机网页可见公告条、可展开原公告板、文档宽度 390px 无横向溢出；另有既有 320px 隔离夹具覆盖公告错误重试、展开/收起及编辑者无管理按钮。
+- 本轮新增后的 `npm run check -- --pretty false`、全仓 lint（0 错误/290 警告）、目标 ESLint、版本治理、更新说明唯一性（399 个版本）、Studio token（38 类）、Android runtime 合同与生产构建均通过；保留既有最大 843.50 kB Silk 分包提示。仓库 Home 浏览器测试因 macOS Chromium `bootstrap_check_in … Permission denied (1100)` 在测试体前退出，不计自动化通过。Chrome DevTools MCP 实际 Home 隔离夹具验证390×844 手机网页可见公告条、可展开原公告板、文档宽度 390px 无横向溢出；另有既有 320px 隔离夹具覆盖公告错误重试、展开/收起及编辑者无管理按钮。
 - Android 仅同步元数据至 9.2.55/90255，未构建 APK；本地修改，不提交、推送或部署。
 
 ## v9.2.54 清单 G/B4/B5：工作台近 7 天指标日期口径与文字可读性
@@ -3277,7 +4696,7 @@
 - `src/pages/mobile/MobileTopics.tsx`、`MobileTopicDetail.tsx`、`src/components/topics/TopicAssetDimensionsPanel.tsx`：列表负责人/截止日期及加载/空结果态，详情状态、创建人、更新时间、负责人、截止日期、关联资料及主题维度说明/空状态、协作动态备注统一使用 Studio 次级文字。标题、说明输入框增加稳定 `id/name`，维持原交互和保存行为。
 - `tests/browser/mobile-work-center-responsive.spec.ts`：覆盖 320/390px 明暗主题下列表及详情元信息、空结果对比度、无横向溢出和表单字段标识；`tests/browser/topics-list-responsive.spec.ts` 增加详情页只读 API 夹具支持。
 - `src/pages/Topics.tsx`、`src/components/Pagination.tsx`：桌面指标标签、视图提示、表格表头、行内元信息和分页文字改用 Studio 次级文字；新增明暗主题对比度回归。Chrome DevTools MCP 在 1440×900 暗色实测 7.52–8.29:1（修复前 3.83–4.22:1），1366×768 亮色实测 6.74–7.58:1；操作入口可见、无横向溢出。桌面控制台无错误，仅有 reduced-motion 模拟器与 React Bits 安全 fallback 提示。
-- `src/components/topics/TopicsBoardView.tsx`：修复暗色看板总量、列计数、负责人/截止日期与空列提示低对比；Chrome DevTools MCP 修复前暗色实测为 3.83–4.22:1，现用 Studio 次级文字并同步更新加载提示。修复后 390×844px 移动明/暗主题均实测无横向溢出；次级文字最低对比度分别为 6.74:1（亮）和 7.52:1（暗），没有低于 4.5:1 的看板普通文案。`tests/browser/topics-list-responsive.spec.ts` 新增桌面亮/暗及移动看板断言，但自动脚本仍因 Chromium 权限未进入测试体。
+- `src/components/topics/TopicsBoardView.tsx`：修复暗色看板总量、列计数、负责人/截止日期与空列提示低对比；Chrome DevTools MCP 修复前暗色实测为 3.83–4.22:1，现用 Studio 次级文字并同步更新加载提示。修复后390×844px 移动明/暗主题均实测无横向溢出；次级文字最低对比度分别为 6.74:1（亮）和 7.52:1（暗），没有低于 4.5:1 的看板普通文案。`tests/browser/topics-list-responsive.spec.ts` 新增桌面亮/暗及移动看板断言，但自动脚本仍因 Chromium 权限未进入测试体。
 - Chrome DevTools MCP 隔离页面实测 320px 亮色列表/详情与 390px 暗色列表/详情；暗色列表文字 8.01:1（修复前 4.08:1），详情所有可见普通文字 8.01–8.89:1；亮色列表 7.58:1、详情 7.00–7.58:1。页面身份、列表→详情交互、关联资料/主题维度空状态、协作动态备注、输入控件、320/390px 无溢出通过，字段 `id/name` 齐全，移动端最终控制台错误/警告为 0。未保存或写入数据。
 - `npm run check -- --pretty false`、`npm run test:mobile-layout`、全仓 `npm run lint`（0 错误/292 条既有警告）、`npm run build`、目标 ESLint 通过。生产构建保留既有最大 843.50 kB Silk 分包提示。
 - 版本/文档治理通过：`version:check`、`test:version-governance`、更新说明唯一性（391 个版本）、测试入口（234 个文件）、Studio token（38 类）、Android runtime 合同和 `git diff --check`。
@@ -3516,7 +4935,7 @@
 
 - `src/pages/mobile/MobileHome.tsx`：删除阶段按钮与稿件保存状态中覆盖/重复可见文字的辅助名称；可访问名称直接由屏幕内容构成，阶段数量不可用时仍有屏幕阅读器说明，并将说明限制在对应按钮内避免异常状态扩宽页面。
 - `tests/browser/topic-stage-record-repair.spec.ts`：验证 7 个阶段按钮名称精确匹配可见计数和标签，并精确验证稿件任务名称没有重复的“保存状态”前缀。
-- 隔离 Chrome 移动页 390×844 检查：Lighthouse Accessibility、Best Practices、SEO 均为 100；阶段名称不再触发 `label-content-name-mismatch`；仅有与当前页面无关的 `llms.txt` Agentic Browsing 建议。截图：`.playwright-mcp/audit-b4b5-home-status-final-390.png`。浏览器控制台无错误/警告，当前页面网络记录为本地测试夹具的只读 GET。
+- 隔离 Chrome 移动页390×844 检查：Lighthouse Accessibility、Best Practices、SEO 均为 100；阶段名称不再触发 `label-content-name-mismatch`；仅有与当前页面无关的 `llms.txt` Agentic Browsing 建议。截图：`.playwright-mcp/audit-b4b5-home-status-final-390.png`。浏览器控制台无错误/警告，当前页面网络记录为本地测试夹具的只读 GET。
 - 首次首页浏览器套件暴露异常摘要状态下的 390px 横向溢出；将隐藏计数说明移入所属按钮后，`XMT_HOME_DASHBOARD_ONLY=1 npm run test:topic-stage-record-repair-browser` 完整通过，包含已确认保存状态、账号隔离、阶段名称、错误重试与移动布局回归。
 - B4/B5 扩展复核负责人角色首页：320×720 亮/暗主题 document width 均为 320px；1440×900 桌面无横向溢出，Lighthouse Accessibility、Best Practices、SEO 均为 100。控制台无应用错误；桌面 reduced-motion 提示为模拟器预期警告。业务 API 均为本地 GET；另有本地 Socket.IO 握手/轮询，不涉及业务写接口。
 - B4/B5 后续审查移动消息中心：320×720 亮/暗主题 Lighthouse Accessibility、Best Practices、SEO 均为 100，无页面横向溢出；“系统”空结果与“工作流”消息筛选均正确，筛选条可横向触达。未触发“全部已读”；业务 API 仅本地 GET，Socket.IO 是本地握手/轮询，控制台无错误/警告。
@@ -3573,7 +4992,7 @@
 
 - `src/pages/Topics.tsx`：看板模式隐藏与阶段计数重复的顶部概览和重点选题卡片，列表模式继续显示原摘要；没有新配色或令牌，遵循 Studio Atelier 设计系统。
 - `tests/browser/topics-list-responsive.spec.ts`：覆盖列表摘要、看板摘要隐藏及 1440×960 看板首列标题首屏可见。
-- Chrome DevTools MCP 隔离页面确认：桌面看板首列标题从原 y≈1002 提升至 y≈571，并完整落在 1440×900 首屏；列表模式概览保留，看板模式概览和重点卡片隐藏。手机 390×844 通过列表/看板切换、平台筛选与恢复，页面级无横向溢出，底部导航未遮挡首列操作。只读 GET 与本机隔离夹具交互，未触发业务写入。
+- Chrome DevTools MCP 隔离页面确认：桌面看板首列标题从原 y≈1002 提升至 y≈571，并完整落在 1440×900 首屏；列表模式概览保留，看板模式概览和重点卡片隐藏。手机390×844 通过列表/看板切换、平台筛选与恢复，页面级无横向溢出，底部导航未遮挡首列操作。只读 GET 与本机隔离夹具交互，未触发业务写入。
 - 继续全站审查时尝试打开首页，但当前通用隔离夹具对 `/api/creator-agent/douyin/dashboard` 返回的是不符合业务契约的空结构，首页因此出现 Creator 数据字段缺失错误。此结果属于夹具缺项，不作为生产缺陷或视觉验收结论；后续应先补契约完整的只读响应，再继续首页审查。网络没有业务写入。
 - `npm run check`、目标 ESLint、`npm run version:check`、版本治理、更新说明唯一性（361 个版本）、测试入口（218 个）、Studio token（38 类）、Android runtime 合同、`npm run build` 和 `git diff --check` 通过。构建保留既有 >500 kB 分包提示（最大 843.50 kB）。`npm run test:topics-responsive-browser` 在受限 sandbox 内首次因 macOS Chromium `bootstrap_check_in ... Permission denied (1100)` 未能启动；在本机浏览器运行许可范围内重跑后完整通过，包括新增首列首屏断言、桌面/手机审核互斥、列表操作列及缩放矩阵。Chrome DevTools MCP 的手工实测另行记录。
 - 无 API、权限、数据库或业务数据变化；Android 仅同步版本元数据至 90217，未构建 APK。本地修改，不提交、推送或部署。B4/B5 全站审查、B8 其余写入路径、G 责任规则/可信指标及 Android 原生专项继续开放。
@@ -3669,7 +5088,7 @@
 - 隔离首页首次 Lighthouse 审计发现：关注选题、待审稿件、今日发布、负责人数据同步异常卡片的自定义 aria-label 未包含卡片内可见内容；“查看全部”对比度为 3.4:1，暗色主题多个说明文字为 3.7–4.07:1。
 - 移除与显示内容不一致的任务卡自定义名称，保留浏览器从可见标题/状态/负责人或平台/时间/同步结果形成的自然名称；链接改用 Studio cyan 对比令牌，普通辅助文字改用 Studio 次级文字令牌，错误提示改用语义错误令牌。
 - `tests/browser/topic-stage-record-repair.spec.ts` 加入亮/暗主题名称和对比度断言；Chrome DevTools Lighthouse 在编辑视角 320px 与负责人视角 390px 的亮/暗主题 Accessibility、Best Practices、SEO 均为 100；唯一失败项为外部规范提示 `llms-txt`，与页面体验无关。
-- Playwright MCP 320×800 编辑视角及 390×844 负责人视角隔离页可访问树确认关注选题、待审稿件、今日发布及同步异常按钮名称含完整可见内容；无横向溢出，控制台错误/警告为 0。`npm run test:topic-stage-record-repair-browser` 未能启动 Playwright Chromium（macOS `bootstrap_check_in ... Permission denied (1100)`），不能把完整自动浏览器脚本记作通过。
+- Playwright MCP 320×800 编辑视角及390×844 负责人视角隔离页可访问树确认关注选题、待审稿件、今日发布及同步异常按钮名称含完整可见内容；无横向溢出，控制台错误/警告为 0。`npm run test:topic-stage-record-repair-browser` 未能启动 Playwright Chromium（macOS `bootstrap_check_in ... Permission denied (1100)`），不能把完整自动浏览器脚本记作通过。
 - `npm run check -- --pretty false`、定向 ESLint、`npm run build`、`npm run version:check`、版本治理、更新说明唯一性（349 个版本）、测试入口（216 个）、Studio 令牌门禁（38 类）和 `git diff --check` 均通过；构建保留既有 >500 kB 分包提示。
 - 无 API、权限或数据库变化；Android 仅同步版本元数据至 90205，未构建 APK；本地未提交、推送或部署。下一步继续清单 B4/B5 的其他页面/主题/断点审查；B8 其它写入路径、G 责任规则/可信指标和 Android 原生专项仍开放。
 
@@ -3678,7 +5097,7 @@
 - 复核移动创作详情时发现 320px 视口下固定保存/提交栏与底部导航重叠；现按底部导航安全高度及系统键盘占位动态调整操作栏位置。
 - 协作光标“其他协作者”溢出头像组补齐 `group` 语义和稳定名称，空组对辅助技术隐藏；每个头像提供协作者姓名。
 - `tests/browser/production-review.spec.ts` 增加 320/390px 操作按钮与移动导航不相交检查。
-- Playwright MCP 隔离页在 320×800 与 390×844 验证按钮可见、导航不遮挡且没有横向溢出；模拟 300px 键盘占位后操作栏仍在键盘上方。Chrome DevTools Lighthouse：Accessibility 100、Best Practices 100、SEO 100；剩余唯一失败为与页面 UI 无关的 `llms-txt` 文件检查。页面错误和警告均为 0。
+- Playwright MCP 隔离页在 320×800 与390×844 验证按钮可见、导航不遮挡且没有横向溢出；模拟 300px 键盘占位后操作栏仍在键盘上方。Chrome DevTools Lighthouse：Accessibility 100、Best Practices 100、SEO 100；剩余唯一失败为与页面 UI 无关的 `llms-txt` 文件检查。页面错误和警告均为 0。
 - `npm run check -- --pretty false`、定向 ESLint 与 `npm run test:production-review` 通过。未运行完整 Playwright 启动器（macOS Chromium 启动权限限制）；由 MCP 隔离浏览器手动验证。本轮无 API、权限或数据库变化；Android 仅同步版本元数据至 90204，未构建 APK；本地未提交、推送或部署。
 - 范围限制：仅审查移动创作详情流程，不代表 B4/B5 全站审计完成。下一阶段继续对照清单覆盖其他桌面/移动页面与状态；B8 其它写入路径、G 责任规则/可信指标及 Android 原生专项仍开放。
 
@@ -4245,7 +5664,7 @@
 
 - `src/pages/mobile/MobileTopicDetail.tsx`：将资料读取从权限初始化相关的选题加载流程中拆开，按选题 ID 独立加载并丢弃过期响应；失败不再误报“暂无关联资料”，改为明确错误提示与只读重试入口。
 - `tests/browser/mobile-work-center-responsive.spec.ts`：隔离浏览器覆盖资料接口 503、失败态不显示空结果、显式 GET 重试恢复，以及 320/390px 移动工作台回归。
-- 验证：`npm run test:mobile-work-center-browser` 在 320px/390px 移动工作台、拍摄/发布路径均通过；Playwright MCP 与 Chrome DevTools MCP 在 390×844 隔离页面分别确认首个资料 GET 503 后不误显示空列表，显式第二次 GET 恢复且无页面运行时异常。隔离 Vite 未启动 API 服务，Socket.IO 轮询产生预期 500，不计作页面代码异常。
+- 验证：`npm run test:mobile-work-center-browser` 在 320px/390px 移动工作台、拍摄/发布路径均通过；Playwright MCP 与 Chrome DevTools MCP 在390×844 隔离页面分别确认首个资料 GET 503 后不误显示空列表，显式第二次 GET 恢复且无页面运行时异常。隔离 Vite 未启动 API 服务，Socket.IO 轮询产生预期 500，不计作页面代码异常。
 - `npm run check`、`npm run build`、`npm run version:check`、更新说明唯一性（279 个版本）、测试入口（209 个）、Studio 令牌（37 类）及 `git diff --check` 通过；`MobileTopicDetail.tsx` 定向 ESLint 0 errors/0 warnings，构建保留 >500kB 分包提示。
 - 无 API、权限、数据库或真实业务数据变化。Android 仅同步元数据至 80515，未构建 APK；仅本地修改，不提交、推送或部署。
 - 后续：移动端该读取路径局部完成；B8 全量操作盘点、B4/B5 全站审计及其他 B6/G 项仍开放。
@@ -4305,7 +5724,7 @@
 
 - `src/components/common/BaseModal.tsx`：统一 Studio 对话框补充 `role="dialog"`、`aria-modal` 和标题关联；新增可配置的 Escape 关闭，并限制内容高度以便窄视口内部滚动。
 - `src/pages/Production.tsx`：创作管理的新建与编辑弹窗迁移到共享对话框；保存期间锁定关闭入口，避免重复或中断处理中操作，沿用现有字段与写入反馈。
-- `tests/browser/production-list-feedback.spec.ts`：隔离浏览器在 320×568 浅色新建和 390×844 深色编辑视口检查可访问名称、主题表面令牌、视口边界、内部滚动和 Escape；继续覆盖创建/更新以及写入成功而刷新失败时不误报的反馈。Chrome DevTools MCP 320×568 独立页面确认对话框可访问树、Escape 关闭和无错误/警告；隔离页面桌面 1200×783 可正常显示。截图：`/tmp/xmt-production-create-modal-light-320.png`、`/tmp/xmt-production-edit-modal-dark-390.png`。
+- `tests/browser/production-list-feedback.spec.ts`：隔离浏览器在 320×568 浅色新建和390×844 深色编辑视口检查可访问名称、主题表面令牌、视口边界、内部滚动和 Escape；继续覆盖创建/更新以及写入成功而刷新失败时不误报的反馈。Chrome DevTools MCP 320×568 独立页面确认对话框可访问树、Escape 关闭和无错误/警告；隔离页面桌面 1200×783 可正常显示。截图：`/tmp/xmt-production-create-modal-light-320.png`、`/tmp/xmt-production-edit-modal-dark-390.png`。
 - 验证：`npm run test:production-list-feedback-browser`、定向 ESLint、`npm run check`、`npm run build`、`npm run version:check`、版本治理、更新说明治理（272 个唯一版本）、测试入口（209 个文件）、Studio 令牌门禁（37 类）及 `git diff --check` 通过。生产构建保留已有 >500kB 分包警告。
 - 本轮浏览器使用隔离验收夹具，不连接真实账号或生产 API；无 API、权限、数据库或 Android 原生行为变化。Android 仅同步版本元数据至 80507，未构建 APK；仅本地修改，不提交、推送或部署。
 - `npm run test:android-build-endpoints` 未通过：该脚本要求先生成 `dist/xmt-mobile-build.json`；本次没有生成 Android/WebView 构建产物，按既定安排留待 Android 专项，不以本项 UI 检查替代。
@@ -4582,7 +6001,7 @@
 ## v7.8.44 改造清单续进度：创作详情窄屏操作与右键浮层回归
 
 - B4/B5：新增 320px 亮色移动网页回归，检查“返回创作、加粗、保存草稿、提交审核”按钮可见、位于视口内且不被祖先裁切；`document` 与 `body` 均无横向溢出。实际渲染检查中主文案/提示文字对比度均 ≥4.5:1。
-- 测试路径修正：桌面编辑器右键浮层场景先在桌面宽度加载，再收窄到 390×844；否则页面会按初次视口选择移动网页壳，而该壳不会挂载桌面右键菜单。移动 390px 文本标注回归使用键盘选区，避免依赖易受浏览器滚动影响的固定鼠标坐标。该调整仅修正测试，不改变 UI/业务行为。
+- 测试路径修正：桌面编辑器右键浮层场景先在桌面宽度加载，再收窄到390×844；否则页面会按初次视口选择移动网页壳，而该壳不会挂载桌面右键菜单。移动 390px 文本标注回归使用键盘选区，避免依赖易受浏览器滚动影响的固定鼠标坐标。该调整仅修正测试，不改变 UI/业务行为。
 - 验证：`npm run test:production-actions-responsive-browser`、`npm run check`、定向 ESLint、生产构建、`npm run version:check`、更新说明治理（241 个唯一版本）、测试入口（195 个）、Studio 令牌门禁（37 类）和 `git diff --check` 全部通过。回归覆盖桌面缩放矩阵、主工具栏/选区浮层、390px 右键子菜单、390px 移动批注与协作恢复、320px 核心操作可见性。Playwright MCP 与 Chrome DevTools MCP 使用隔离夹具交叉检查 320px 亮色页面；生产构建有仓库既有超过 500 kB 的大分包警告；无真实登录、API 写入或业务数据变化。
 - API/权限/数据库变化：无。Android 仅同步版本元数据至 70844，未构建 APK/开展原生专项；仅本地修改，不提交、推送或部署。B4/B5 全站检查仍未关闭，本轮仅补创作详情与编辑器的上述视口/主题范围。
 
@@ -4695,7 +6114,7 @@
 ## v7.8.30 改造清单续进度：创作详情右键菜单越界修复
 
 - B4/B5：创作详情编辑器右键菜单此前按窗口坐标计算，却作为内容节点放在带 `backdrop-filter`/裁切的玻璃卡片下，菜单实际位置被偏移且可能伸出视口；把菜单/遮罩放到 `document.body` 并在布局阶段绑定右键事件，保留现有定位与 Studio 色彩令牌。
-- 验证：`npm run test:production-review-browser` 通过，覆盖菜单在 390px 右边缘、深色左边缘的定位/子菜单翻转、亮暗主题、缩放工具栏及协作恢复。Playwright MCP 实际右键确认 390×844 下菜单边界为 x=182..382、y=237..836 并挂在 body；Chrome DevTools MCP 交叉确认相同亮色结果及 320×844 深色无溢出；控制台无错误。`npm run test:topics-responsive-browser`、`npm run test:retro-action-table-responsive-browser`、`npm run test:production-review`、复盘权限测试、版本同步合同、版本检查、更新说明唯一性（227 个版本）、测试入口（191 个文件）、Studio 令牌（37 类）、类型检查、定向 ESLint、生产构建和 `git diff --check` 均通过。构建保留现有超过 500 kB 的分包提示。
+- 验证：`npm run test:production-review-browser` 通过，覆盖菜单在 390px 右边缘、深色左边缘的定位/子菜单翻转、亮暗主题、缩放工具栏及协作恢复。Playwright MCP 实际右键确认390×844 下菜单边界为 x=182..382、y=237..836 并挂在 body；Chrome DevTools MCP 交叉确认相同亮色结果及 320×844 深色无溢出；控制台无错误。`npm run test:topics-responsive-browser`、`npm run test:retro-action-table-responsive-browser`、`npm run test:production-review`、复盘权限测试、版本同步合同、版本检查、更新说明唯一性（227 个版本）、测试入口（191 个文件）、Studio 令牌（37 类）、类型检查、定向 ESLint、生产构建和 `git diff --check` 均通过。构建保留现有超过 500 kB 的分包提示。
 - 修改文件：`src/components/editor/ContextMenu.tsx`、`tests/browser/production-review.spec.ts`、版本/更新说明与改造进度文档。
 - 数据库/API 变化：无；没有写入稿件、权限或协作数据。
 - 风险与边界：B4/B5 是全站审计；本次只关闭创作详情编辑器右键浮层这一局部问题。Android 仅同步版本元数据至 70830，未构建 APK；仅本地修改，不提交、推送或部署。
@@ -5097,7 +6516,7 @@
 ### v6.1.23 后续推进：编辑器右键子菜单边缘翻转
 
 - B4：实际挂载的编辑器右键菜单在靠近右侧时，文字颜色/高亮子菜单原本固定向右展开，会超出窄视口。现在按视口剩余空间选择左/右展开并同步箭头方向；普通菜单仍按鼠标位置避开视口边缘。
-- 验证：纯逻辑测试覆盖左/右两种展开方向；`npm run test:production-review-browser` 在隔离稿件页面分别以浅色主题靠右展开文字颜色子菜单、深色主题靠左展开高亮子菜单，视口均为 390×844；主菜单及子菜单均留在视口内，Esc 可关闭。既有桌面工具栏、批注、保存确认和协作恢复流程通过。截图：`/tmp/xmt-editor-context-submenu-390.png`、`/tmp/xmt-editor-context-submenu-dark-390.png`。
+- 验证：纯逻辑测试覆盖左/右两种展开方向；`npm run test:production-review-browser` 在隔离稿件页面分别以浅色主题靠右展开文字颜色子菜单、深色主题靠左展开高亮子菜单，视口均为390×844；主菜单及子菜单均留在视口内，Esc 可关闭。既有桌面工具栏、批注、保存确认和协作恢复流程通过。截图：`/tmp/xmt-editor-context-submenu-390.png`、`/tmp/xmt-editor-context-submenu-dark-390.png`。
 - 最终门禁：本轮 `npm run check`、`npm run build`、`npm run lint` 与 `git diff --check` 通过；全量 lint 0 errors/315 warnings，构建保留既有 >500KB chunk 提示。旧报告、选题审核、Topics 响应式浏览器回归亦通过。
 - 数据边界：仅编辑器菜单定位逻辑及隔离测试、文档变化，无 API、权限、数据库或业务数据改动；维持 v6.1.23 本地修改，不提交、推送或部署。B4 其他详情操作/浮层及原生缩放仍待审查；B5 全站逐页审计仍开放。
 
@@ -5418,7 +6837,7 @@
 
 - 发现问题：实时 `new_message` 载荷原先使用 `Date.now()` 作为 ID，而消息中心按数据库主键执行已读操作；推送消息与实际持久记录的 ID 不一致。
 - 实现：消息写入改用 `executeInsert` 返回的数据库 ID，写入成功后再把同一 ID 传给实时通知；未增加迁移，没改消息结构与通知房间。
-- 验证：`npm run test:collaboration-redis-integration` 已扩展到两 API 进程真实 `createMessage` 路径，验证跨实例 `new_message`/未读数事件、用户房间隔离、推送 ID 对应可读取并可标记已读的持久记录，以及断线期间消息和未读数通过重连后的 API 恢复；`npm run test:notification-routing` 验证桌面端与 Web/移动消息页在实时事件和重连时刷新。Playwright MCP 以隔离消息 API 夹具实测桌面与 390×844 移动页收到刷新事件后重新请求并显示新增记录；Chrome DevTools MCP 在本机隔离 API/Socket.IO 服务的 500×824 移动视口和 1440×824 桌面视口实测实时消息推送，以及网络离线期间新增记录后恢复连接并更新消息列表/未读数，控制台无 error/warn。`npm run check`、`npm run build`、`npm run version:check` 和 `git diff --check` 通过；构建保留既有 Silk/Tiptap 大分包提示。
+- 验证：`npm run test:collaboration-redis-integration` 已扩展到两 API 进程真实 `createMessage` 路径，验证跨实例 `new_message`/未读数事件、用户房间隔离、推送 ID 对应可读取并可标记已读的持久记录，以及断线期间消息和未读数通过重连后的 API 恢复；`npm run test:notification-routing` 验证桌面端与 Web/移动消息页在实时事件和重连时刷新。Playwright MCP 以隔离消息 API 夹具实测桌面与390×844 移动页收到刷新事件后重新请求并显示新增记录；Chrome DevTools MCP 在本机隔离 API/Socket.IO 服务的 500×824 移动视口和 1440×824 桌面视口实测实时消息推送，以及网络离线期间新增记录后恢复连接并更新消息列表/未读数，控制台无 error/warn。`npm run check`、`npm run build`、`npm run version:check` 和 `git diff --check` 通过；构建保留既有 Silk/Tiptap 大分包提示。
 - 边界：验收使用本机临时 Redis、隔离 SQLite 和隔离 sticky-session 代理，不证明生产 Caddy/负载均衡、Redis 持久性/HA或压力下的投递语义。
 - 下一步：分布式租约底座已在 v6.0.0 完成；应先盘点可安全迁移的具体任务并定义其幂等、取消和重试契约，不直接启动当前未挂载的 social ingestion scheduler。
 - 版本：5.0.3；Android 仅同步元数据至 50003，未构建 APK。仅本地修改，未提交、推送或部署。
@@ -5516,7 +6935,7 @@
 
 - 完成范围：P2-5 移动端首阶段；移动创作页复用协作批注面板，支持选中文字发起批注/建议、阅读回复、回复讨论、定位原文与结束讨论，不再只读稿件正文。
 - 权限与版本：复用 `workflow:comment`、稿件参与范围与当前版本限制；修改建议是否可接受仍由 `production:update` 和稿件编辑归属控制；没有新增 API/权限/数据库迁移。
-- 验证：`npm run test:production-review-browser` 覆盖桌面批注/回复/建议/保存后采纳及 390px 移动端批注创建，并断言页面无横向溢出、无页面错误；Playwright MCP 和 Chrome DevTools MCP 在 390×844 移动视口实测新建批注与讨论展示，Chrome 控制台无 error/warn，并检查首屏及滚动后布局。
+- 验证：`npm run test:production-review-browser` 覆盖桌面批注/回复/建议/保存后采纳及 390px 移动端批注创建，并断言页面无横向溢出、无页面错误；Playwright MCP 和 Chrome DevTools MCP 在390×844 移动视口实测新建批注与讨论展示，Chrome 控制台无 error/warn，并检查首屏及滚动后布局。
 - 推送边界：当前只看到 Android 设备登记、管理员 `XMT_ANDROID_PUSH_ENABLED` 门控和 Firebase 配置提示，没有已启用的 FCM 发送端/应用配置；未添加虚假开关、未请求或读取推送凭据，推送保持默认关闭。P2-5 的 Android 推送集成与真机推送验收仍待服务配置。
 - 交付：系统版本 3.7.0 / Android 30700；本地修改，未提交、推送、部署或构建 APK。
 - 后续边界：Android 原生端和推送服务按用户要求延期至未来专项；网页移动端批注首阶段已完成，P2-6 品牌化配置随后在 v3.8.0 本地完成。
@@ -5828,7 +7247,7 @@
 - 完成内容：清单 B9 设置中心按“我的设置 / 系统管理 / 产品信息”分组，系统配置和备份仍分别受现有权限控制；当前分类失去权限后回到通知偏好。采用 PageShell、PageHeader 和 GlassPanel，窄屏导航两列排列。关于系统读取全局已保存品牌，避免普通成员看到默认品牌或管理者把草稿误认为已应用；移除未经检测的“运行正常 / 模块已启用”和固定每日备份承诺。
 - 失败恢复：系统配置读取失败时显示重试，读取成功前不显示可提交的默认配置；备份列表失败显示错误，数量标为待确认；重试成功后才区分真实空列表。
 - 修改范围：`src/pages/NotificationSettings.tsx`、版本文档及 `src/data/changelog.ts`。未更改权限规则、路由、API 或数据库结构。
-- 验证：`npm run check`、`npm run version:check`、`npm run test:notification-settings-load`、定向 ESLint 和 `npm run build` 通过；ESLint 保留 2 条既有加载 effect 依赖 warning，构建保留大分包提示。Browser plugin not available，使用 Playwright MCP，在本地 `http://127.0.0.1:5174/__settings-qa` 隔离挂载真实组件并提供 API 夹具：普通成员无管理入口、管理员配置失败无保存入口及重试恢复、仅备份权限视图、未保存品牌不影响关于页、备份失败不作空记录、失去权限时自动回退全部通过；1366×900 和 390×844，窄屏无横向溢出；页面非空、无框架错误遮罩，组件阶段 0 console error，1 条减少动态效果的开发提示。
+- 验证：`npm run check`、`npm run version:check`、`npm run test:notification-settings-load`、定向 ESLint 和 `npm run build` 通过；ESLint 保留 2 条既有加载 effect 依赖 warning，构建保留大分包提示。Browser plugin not available，使用 Playwright MCP，在本地 `http://127.0.0.1:5174/__settings-qa` 隔离挂载真实组件并提供 API 夹具：普通成员无管理入口、管理员配置失败无保存入口及重试恢复、仅备份权限视图、未保存品牌不影响关于页、备份失败不作空记录、失去权限时自动回退全部通过；1366×900 和390×844，窄屏无横向溢出；页面非空、无框架错误遮罩，组件阶段 0 console error，1 条减少动态效果的开发提示。
 - 证据：桌面浅色 `/tmp/xmt-settings-member-v3325.png`，窄屏暗色 `/tmp/xmt-settings-backup-mobile-v3325.png`。所有 API 响应为测试夹具，写入请求为 0；未验证真实认证、备份创建/下载/删除或生产运行。
 - 下一阶段：继续清单 B10，核实移动工作台跳转到桌面页的实际入口，优先完成手机浏览器轻操作的路由和布局闭环。AuthRolloutStatus 已有运维明细折叠，本轮保持现有管理员页面。
 
@@ -5909,7 +7328,7 @@
 - 完成内容：权限提示头部与锁图标面板移除依赖 CSS 变量透明度的渐变/透明底，改用 `studio-amber-soft` 和中性边框；403 文案、权限判断与导航行为不变。
 - 修改范围：`src/components/AccessDeniedState.tsx` 及版本文档。
 - 数据库变化：无迁移、无业务数据写入。
-- 测试结果：Google Chrome 扩展连接中打开真实 `/admin/auth-rollout` 403 路由；暗/浅主题头部底色分别为 amber-soft `rgba(245, 200, 107, 0.14)` / `rgba(120, 53, 15, 0.08)`，文字对比正确。另用 Playwright 在 390×844 下复验，两主题 `scrollWidth` 均为 390；返回首页和进入设置中心均到达正确路由，页面错误与控制台错误为 0。`npm run version:check`、`npm run check`、`npm run build`、定向 ESLint 及 `git diff --check` 通过；构建有既有 Silk chunk >500 kB 非阻断提示。
+- 测试结果：Google Chrome 扩展连接中打开真实 `/admin/auth-rollout` 403 路由；暗/浅主题头部底色分别为 amber-soft `rgba(245, 200, 107, 0.14)` / `rgba(120, 53, 15, 0.08)`，文字对比正确。另用 Playwright 在390×844 下复验，两主题 `scrollWidth` 均为 390；返回首页和进入设置中心均到达正确路由，页面错误与控制台错误为 0。`npm run version:check`、`npm run check`、`npm run build`、定向 ESLint 及 `git diff --check` 通过；构建有既有 Silk chunk >500 kB 非阻断提示。
 - 风险说明：为触发角色受限路由，仅在临时隔离数据库副本中将测试账号角色设为 editor；原始数据库未改写，测试服务和副本随后清理。仅验收共用展示路由，不代表生产权限策略验证。
 - 下一阶段：继续检查共用权限提示、空状态与错误状态的主题及交互覆盖。
 
@@ -5963,7 +7382,7 @@
 - 完成内容：移动端选题列表与详情接入共享状态色映射；待审核、已通过、已驳回、创作中、拍摄中、发布中按语义显示不同的双主题柔和底色和中性边框；状态文案与流转不变。
 - 修改范围：选题共享状态色常量、移动端选题列表/详情标签及版本、更新说明和索引。
 - 数据库变化：无迁移，无业务数据写入。
-- 测试结果：Playwright 在 390×844 本地页面载入 Vite 样式后，从真实 `STATUS_COLORS` 与 `STATUS_TEXT` 生成六类状态徽标并逐一读取计算样式。暗色底色分别为 amber `rgba(245, 200, 107, 0.14)`、success `rgba(61, 219, 160, 0.14)`、coral `rgba(255, 122, 147, 0.14)`、primary `rgba(107, 140, 255, 0.14)`、violet `rgba(167, 139, 250, 0.14)`、cyan `rgba(92, 225, 230, 0.14)`；浅色对应为 `rgba(120, 53, 15, 0.08)`、`rgba(6, 95, 70, 0.08)`、`rgba(159, 18, 57, 0.08)`、`rgba(61, 90, 254, 0.08)`、`rgba(91, 33, 182, 0.08)`、`rgba(21, 94, 117, 0.08)`。React SSR 逐项断言列表七种状态输出正确文案和颜色类。类型、版本、定向 ESLint、构建和 diff 检查通过；构建有既有 Silk 背景 chunk >500 kB 非阻断提示。
+- 测试结果：Playwright 在390×844 本地页面载入 Vite 样式后，从真实 `STATUS_COLORS` 与 `STATUS_TEXT` 生成六类状态徽标并逐一读取计算样式。暗色底色分别为 amber `rgba(245, 200, 107, 0.14)`、success `rgba(61, 219, 160, 0.14)`、coral `rgba(255, 122, 147, 0.14)`、primary `rgba(107, 140, 255, 0.14)`、violet `rgba(167, 139, 250, 0.14)`、cyan `rgba(92, 225, 230, 0.14)`；浅色对应为 `rgba(120, 53, 15, 0.08)`、`rgba(6, 95, 70, 0.08)`、`rgba(159, 18, 57, 0.08)`、`rgba(61, 90, 254, 0.08)`、`rgba(91, 33, 182, 0.08)`、`rgba(21, 94, 117, 0.08)`。React SSR 逐项断言列表七种状态输出正确文案和颜色类。类型、版本、定向 ESLint、构建和 diff 检查通过；构建有既有 Silk 背景 chunk >500 kB 非阻断提示。
 - 风险说明：尝试以 Android Development Runtime 进行 Playwright 页面验收时，本地服务的 `/v1/auth/mobile/login` 返回 404，未能进入真实移动列表/详情；本次仅完成状态徽标的组件 SSR 与实际 Tailwind 主题样式矩阵验证，移动端真实交互和生产仍未验收。
 - 下一阶段：继续排查其他状态/提示组件以及全站主题表面。
 
@@ -6065,7 +7484,7 @@
 
 本轮续做：编辑器颜色/高亮子菜单浅色表面与右键悬停前景已按主题令牌修正；查找替换、写作指标、大纲辅助专项测试和类型检查通过。独立真实浏览器交互验收仍待完成。
 
-继续检查编辑器工具栏、块操作与批注控件：修正浅色首行缩进/标题菜单已启用态的同色叠字、白底硬编码及删除批注悬停同色问题。已用 测试账号 在隔离数据库副本通过 390×844 Playwright 登录浏览器检查首行缩进启用态、菜单表面与零控制台错误；生产验收不在本次范围内。
+继续检查编辑器工具栏、块操作与批注控件：修正浅色首行缩进/标题菜单已启用态的同色叠字、白底硬编码及删除批注悬停同色问题。已用 测试账号 在隔离数据库副本通过390×844 Playwright 登录浏览器检查首行缩进启用态、菜单表面与零控制台错误；生产验收不在本次范围内。
 
 全站浅色主题继续发现当前富文本浮动格式栏的激活按钮同色叠字；已改为主色底白字。隔离数据库副本认证浏览器中实际选择文本并启用加粗，390×844 可见正确激活态且控制台错误为 0。
 
@@ -7576,7 +8995,7 @@
 ### 测试结果
 
 - `npm run test:auth-rollout-governance`：通过，覆盖诊断、时间指标、审计、阈值和回滚。
-- 桌面 1440×900 和移动端 390×844 浏览器验证通过；用户诊断交互成功，无横向溢出或控制台错误。
+- 桌面 1440×900 和移动端390×844 浏览器验证通过；用户诊断交互成功，无横向溢出或控制台错误。
 - `npm run version:check`：通过，版本统一为 `v2.13.11`。
 - `npm run test:auth`：通过，legacy 行为保持冻结。
 - `npm run test:auth-rollout`：通过。

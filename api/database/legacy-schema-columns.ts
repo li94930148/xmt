@@ -42,6 +42,23 @@ export const LEGACY_SCHEMA_COLUMN_DEFINITIONS = {
   ],
   douyin_works: [{ name: 'content_id', definition: 'INTEGER' }],
   douyin_daily_snapshots: [{ name: 'fans_count_available', definition: 'INTEGER NOT NULL DEFAULT 0' }],
+  creator_agents: [
+    { name: 'device_name', definition: 'TEXT' },
+    { name: 'os', definition: 'TEXT' },
+    { name: 'agent_version', definition: 'TEXT' },
+    { name: 'protocol_version', definition: 'INTEGER NOT NULL DEFAULT 1' },
+    { name: 'browser_login_status', definition: "TEXT NOT NULL DEFAULT 'unknown'" },
+    { name: 'status', definition: "TEXT NOT NULL DEFAULT 'active'" },
+    { name: 'last_heartbeat_at', definition: 'DATETIME' },
+    { name: 'last_success_sync_at', definition: 'DATETIME' },
+    { name: 'last_attempt_sync_at', definition: 'DATETIME' },
+    { name: 'browser_type', definition: 'TEXT' },
+    { name: 'browser_version', definition: 'TEXT' },
+    { name: 'browser_engine', definition: 'TEXT' },
+    { name: 'browser_runtime', definition: 'TEXT' },
+    { name: 'browser_session_mode', definition: 'TEXT' },
+    { name: 'browser_compatibility', definition: "TEXT NOT NULL DEFAULT 'not_tested'" },
+  ],
   creator_api_raw_records: [
     { name: 'hash', definition: 'TEXT' },
     { name: 'compression', definition: "TEXT NOT NULL DEFAULT 'none'" },
@@ -58,6 +75,10 @@ export const LEGACY_SCHEMA_COLUMN_DEFINITIONS = {
     { name: 'tomorrow_plan', definition: 'TEXT' },
     { name: 'receiver_ids', definition: 'TEXT' },
     { name: 'cc_user_ids', definition: 'TEXT' },
+  ],
+  daily_report_templates: [
+    { name: 'sort_order', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'user_id', definition: 'INTEGER' },
   ],
 } as const;
 

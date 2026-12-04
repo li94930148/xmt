@@ -37,10 +37,10 @@ app.get('/api/notifications/preferences', (_req, res) => {
     res.status(503).json({ message });
     return;
   }
-  res.json(persistedPreferences);
+  res.json({ success: true, data: persistedPreferences });
 });
-app.get('/api/notifications/channels', (_req, res) => res.json([{ id: 'web', name: '站内消息', description: 'XMT 站内提醒' }]));
-app.get('/api/notifications/events', (_req, res) => res.json([{ id: 'review', name: '审核结果', description: '选题审核完成时提醒' }]));
+app.get('/api/notifications/channels', (_req, res) => res.json({ success: true, data: [{ id: 'web', name: '站内消息', description: 'XMT 站内提醒' }] }));
+app.get('/api/notifications/events', (_req, res) => res.json({ success: true, data: [{ id: 'review', name: '审核结果', description: '选题审核完成时提醒' }] }));
 app.put('/api/notifications/preferences', async (req, res) => {
   saveRequests += 1;
   if (saveDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, saveDelayMs));
@@ -51,7 +51,7 @@ app.put('/api/notifications/preferences', async (req, res) => {
     return;
   }
   persistedPreferences = req.body?.preferences ?? persistedPreferences;
-  res.json({ message: '通知偏好已更新' });
+  res.json({ success: true, message: '通知偏好已更新' });
 });
 
 const server = http.createServer(app);

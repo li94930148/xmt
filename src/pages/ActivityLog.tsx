@@ -5,6 +5,7 @@ import { getActivityLogs, getUsers } from '../api';
 import type { ActivityLog as ActivityLogType, User } from '../types';
 import { Clock, Filter, ChevronLeft, ChevronRight, Loader2, FileText, Settings, Trash2, Edit, Plus, LogIn, Send } from 'lucide-react';
 import { formatBeijingTime } from '../lib/utils';
+import { nowBjt, parseStoredBjt } from '../../shared/time/index.js';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
 import ActionButton from '../components/studio/ActionButton';
 
@@ -109,9 +110,9 @@ export default function ActivityLog() {
   const totalPages = Math.ceil(total / limit);
 
   const formatTime = (dateStr: string) => {
-    const date = new Date(dateStr);
-    const now = new Date();
-    const diff = now.getTime() - date.getTime();
+    const date = parseStoredBjt(dateStr);
+    if (!date) return '—';
+    const diff = nowBjt().getTime() - date.getTime();
     const minutes = Math.floor(diff / 60000);
     const hours = Math.floor(diff / 3600000);
     const days = Math.floor(diff / 86400000);

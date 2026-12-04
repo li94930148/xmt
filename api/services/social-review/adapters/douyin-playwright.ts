@@ -3,8 +3,10 @@ import type { SocialAccount } from '@shared/types/social-review';
 import { decryptCredentialStorageState, getActiveCredentialByRef, markCredentialExpired } from '../credentials.js';
 import { sanitizeErrorMessage } from '../credentialCrypto.js';
 import type { SocialCollectResult, SocialReviewAdapter } from './base.js';
+import { readSocialReviewRuntimeConfig } from '../../../config/social-review-runtime.js';
+import { formatBjtDatabase } from '../../../../shared/time/index.js';
 
-const CREATOR_CENTER_URL = process.env.DOUYIN_CREATOR_CENTER_URL || 'https://creator.douyin.com/';
+const CREATOR_CENTER_URL = readSocialReviewRuntimeConfig().creatorCenterUrl;
 const LOGIN_EXPIRED_MESSAGE = '登录凭据已失效，请重新扫码登录。';
 type PlaywrightStorageState = NonNullable<Parameters<Browser['newContext']>[0]>['storageState'];
 
@@ -93,7 +95,7 @@ export class DouyinPlaywrightAdapter implements SocialReviewAdapter {
     try {
       const { chromium } = await import('playwright');
       browser = await chromium.launch({
-        headless: process.env.SOCIAL_COLLECT_HEADLESS !== 'false',
+        headless: readSocialReviewRuntimeConfig().collectHeadless,
       });
       context = await browser.newContext({ storageState });
       const page = await context.newPage();
@@ -115,7 +117,7 @@ export class DouyinPlaywrightAdapter implements SocialReviewAdapter {
         throw new Error('账号数据解析失败，请检查页面结构。');
       }
 
-      const now = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' });
+      const now = formatBjtDatabase();
       return {
         accountSnapshot: {
           platform: 'douyin',

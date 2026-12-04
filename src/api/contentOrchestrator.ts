@@ -1,5 +1,6 @@
 import { useAuthStore } from '../store';
 import type { ContentOSContext, ContentOSInsight, ContentOSResolvedState } from '../content/orchestrator/types';
+import { readApiResponse } from './response';
 
 const BASE_URL = '/api/content/os';
 
@@ -13,11 +14,7 @@ async function request<T>(path: string): Promise<T> {
     headers: getAuthHeader(),
   });
 
-  if (!response.ok) {
-    throw new Error('获取内容操作系统上下文失败');
-  }
-
-  return response.json();
+  return readApiResponse<T>(response, '获取内容操作系统上下文失败');
 }
 
 export function getContentOSContext(docId: string) {

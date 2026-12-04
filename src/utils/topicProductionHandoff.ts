@@ -1,23 +1,21 @@
+import {
+  readTopicProductionCreateRecovery,
+  topicProductionCreateRecoveryKey as recoveryKey,
+  type TopicProductionCreateRecovery,
+  type TopicProductionDraftInput,
+  type TopicProductionRecoveryStorage,
+} from './topicProductionCreateRecovery';
+
+export { readTopicProductionCreateRecovery } from './topicProductionCreateRecovery';
+export type {
+  TopicProductionCreateRecovery,
+  TopicProductionCreateRecoveryRead,
+  TopicProductionDraftInput,
+  TopicProductionRecoveryStorage,
+} from './topicProductionCreateRecovery';
+
 type ProductionReference = { id: number; topic_id: number };
 
-export type TopicProductionDraftInput = {
-  topic_id: number;
-  version: 'v1.0';
-  content: string;
-  status: 'draft';
-  origin_type: 'topic_outline';
-};
-
-export type TopicProductionCreateRecovery = {
-  version: 1;
-  userId: number;
-  topicId: number;
-  requestId: string;
-  payload: TopicProductionDraftInput;
-  phase: 'unknown' | 'retryable';
-};
-
-export type TopicProductionCreateRecoveryRead = TopicProductionCreateRecovery | 'invalid' | null;
 export type TopicProductionHandoffAction = 'start' | 'verify' | 'retry';
 export type TopicProductionCreateStatus =
   | { status: 'missing' }
@@ -32,10 +30,9 @@ export type TopicProductionHandoffDependencies = {
   getCreateStatus: (requestId: string) => Promise<TopicProductionCreateStatus>;
   getProductionById: (productionId: number, options?: { cache?: RequestCache }) => Promise<ProductionReference>;
   userId: number | null | undefined;
+  isCurrentScope?: () => boolean;
   recoveryStorage?: TopicProductionRecoveryStorage | null;
 };
-
-export type TopicProductionRecoveryStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 export type TopicProductionHandoffResult =
   | { kind: 'opened'; productionId: number; created: boolean; advanced: boolean; verified: boolean }
@@ -44,8 +41,13 @@ export type TopicProductionHandoffResult =
   | { kind: 'invalid-recovery'; advanced: false; message: string }
   | { kind: 'deleted'; advanced: boolean; message: string };
 
-const CREATE_RECOVERY_PREFIX = 'xmt:topic-production-handoff:v1';
-const PRODUCTION_CREATE_REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export class TopicProductionScopeChangedError extends Error {
+  constructor() { super('账号或选题已变化，已停止继续处理创作交接。'); }
+}
+
+function assertCurrentScope(dependencies: TopicProductionHandoffDependencies) {
+  if (dependencies.isCurrentScope && !dependencies.isCurrentScope()) throw new TopicProductionScopeChangedError();
+}
 
 function browserSessionStorage(): TopicProductionRecoveryStorage | null {
   if (typeof window === 'undefined') return null;
@@ -53,45 +55,6 @@ function browserSessionStorage(): TopicProductionRecoveryStorage | null {
     return window.sessionStorage;
   } catch {
     return null;
-  }
-}
-
-function recoveryKey(userId: number, topicId: number) {
-  return `${CREATE_RECOVERY_PREFIX}:user:${userId}:topic:${topicId}`;
-}
-
-function validRecovery(value: unknown, userId: number, topicId: number): value is TopicProductionCreateRecovery {
-  if (!value || typeof value !== 'object') return false;
-  const candidate = value as Partial<TopicProductionCreateRecovery>;
-  const payload = candidate.payload as Partial<TopicProductionDraftInput> | undefined;
-  return candidate.version === 1
-    && candidate.userId === userId
-    && candidate.topicId === topicId
-    && typeof candidate.requestId === 'string'
-    && PRODUCTION_CREATE_REQUEST_ID.test(candidate.requestId)
-    && (candidate.phase === 'unknown' || candidate.phase === 'retryable')
-    && Boolean(payload)
-    && payload?.topic_id === topicId
-    && payload.version === 'v1.0'
-    && typeof payload.content === 'string'
-    && payload.status === 'draft'
-    && payload.origin_type === 'topic_outline';
-}
-
-export function readTopicProductionCreateRecovery(
-  userId: number | null | undefined,
-  topicId: number | null | undefined,
-  storage: TopicProductionRecoveryStorage | null = browserSessionStorage(),
-): TopicProductionCreateRecoveryRead {
-  if (!Number.isSafeInteger(userId) || Number(userId) <= 0 || !Number.isSafeInteger(topicId) || Number(topicId) <= 0) return null;
-  if (!storage) return typeof window === 'undefined' ? null : 'invalid';
-  try {
-    const raw = storage.getItem(recoveryKey(Number(userId), Number(topicId)));
-    if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    return validRecovery(parsed, Number(userId), Number(topicId)) ? parsed : 'invalid';
-  } catch {
-    return 'invalid';
   }
 }
 
@@ -165,7 +128,9 @@ async function resolveCreateRequest(
     ? dependencies.recoveryStorage ?? null
     : browserSessionStorage();
   try {
+    assertCurrentScope(dependencies);
     const result = await dependencies.getCreateStatus(recovery.requestId);
+    assertCurrentScope(dependencies);
     if (result.status === 'missing') {
       const retryable = persistPhase(recovery, 'retryable', storage);
       if (retryable.phase !== 'retryable') {
@@ -181,12 +146,14 @@ async function resolveCreateRequest(
     const productionId = Number(result.productionId);
     if (!Number.isSafeInteger(productionId) || productionId <= 0) throw new Error('创作回执编号无效');
     const production = await dependencies.getProductionById(productionId, { cache: 'no-store' });
+    assertCurrentScope(dependencies);
     if (Number(production.id) !== productionId || Number(production.topic_id) !== recovery.topicId) {
       throw new Error('创作回执与当前选题不一致');
     }
     clearTopicProductionCreateRecovery(recovery.userId, recovery.topicId, recovery.requestId, storage);
     return { kind: 'opened', productionId, created: true, advanced, verified: true };
   } catch {
+    assertCurrentScope(dependencies);
     const persisted = persistPhase(recovery, 'unknown', storage);
     const unknown = persisted.phase === 'unknown' ? persisted : { ...persisted, phase: 'unknown' as const };
     return { kind: 'unknown', recovery: unknown, advanced, message: '创作结果仍暂时无法确认。已锁定再次创建；请使用只读核实，不会自动重发。' };
@@ -203,14 +170,17 @@ async function submitDraft(
     : browserSessionStorage();
   const pending = { ...recovery, phase: 'unknown' as const };
   // A retryable marker must be durably relocked before the explicit retry POST.
+  assertCurrentScope(dependencies);
   persistTopicProductionCreateRecovery(pending, storage);
   try {
     const created = await dependencies.createDraft(pending.payload, pending.requestId);
+    assertCurrentScope(dependencies);
     const productionId = Number(created.productionId);
     if (!Number.isSafeInteger(productionId) || productionId <= 0) throw new Error('创作返回编号无效');
     clearTopicProductionCreateRecovery(pending.userId, pending.topicId, pending.requestId, storage);
     return { kind: 'opened', productionId, created: true, advanced, verified: false };
   } catch (error) {
+    assertCurrentScope(dependencies);
     if (isDefiniteCreateRejection(error)) {
       clearTopicProductionCreateRecovery(pending.userId, pending.topicId, pending.requestId, storage);
       throw error;
@@ -230,6 +200,7 @@ export async function startOrResumeTopicProduction(
   dependencies: TopicProductionHandoffDependencies,
   action: TopicProductionHandoffAction = 'start',
 ): Promise<TopicProductionHandoffResult> {
+  assertCurrentScope(dependencies);
   const userId = Number(dependencies.userId);
   const topicId = Number(topic.id);
   const storage = Object.prototype.hasOwnProperty.call(dependencies, 'recoveryStorage')
@@ -243,6 +214,7 @@ export async function startOrResumeTopicProduction(
   if (pending) {
     if (action === 'retry' && pending.phase === 'retryable') {
       const status = await resolveCreateRequest(pending, dependencies, false);
+      assertCurrentScope(dependencies);
       if (status.kind !== 'retryable') return status;
       return submitDraft(status.recovery, dependencies, false);
     }
@@ -264,7 +236,9 @@ export async function startOrResumeTopicProduction(
     let currentStatus: string;
     try {
       currentStatus = await dependencies.getTopicStatus(topic.id);
+      assertCurrentScope(dependencies);
     } catch {
+      assertCurrentScope(dependencies);
       throw new Error('暂时无法核实选题状态，未重复提交阶段推进，也未处理稿件。请稍后重新点击“开始创作”先核实状态。');
     }
 
@@ -273,11 +247,15 @@ export async function startOrResumeTopicProduction(
     } else if (currentStatus === 'approved') {
       try {
         await dependencies.advanceTopic(topic.id, 'production');
+        assertCurrentScope(dependencies);
         advanced = true;
       } catch {
+        assertCurrentScope(dependencies);
         try {
           currentStatus = await dependencies.getTopicStatus(topic.id);
+          assertCurrentScope(dependencies);
         } catch {
+          assertCurrentScope(dependencies);
           throw new Error('阶段推进结果暂时无法确认。为避免重复提交，本次未继续处理稿件；请重新点击“开始创作”核实当前状态。');
         }
 
@@ -295,7 +273,11 @@ export async function startOrResumeTopicProduction(
   }
 
   const existing = (await dependencies.listProductions(topic.id))[0];
+  assertCurrentScope(dependencies);
   if (existing) {
+    if (!Number.isSafeInteger(existing.id) || existing.id <= 0 || Number(existing.topic_id) !== topicId) {
+      throw new Error('创作稿与当前选题不一致，请重新读取后再操作。');
+    }
     return { kind: 'opened', productionId: existing.id, created: false, advanced, verified: false };
   }
 

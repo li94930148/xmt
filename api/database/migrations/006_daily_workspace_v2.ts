@@ -32,11 +32,19 @@ export const dailyWorkspaceV2Migration: DatabaseMigration = {
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
       )
     `);
-    for (const statement of [
-      `ALTER TABLE daily_report_templates ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`,
-      `ALTER TABLE daily_report_templates ADD COLUMN user_id INTEGER`,
+    const templateSchema = await executor.execute('PRAGMA table_info(daily_report_templates)');
+    const existingTemplateColumns = new Set(
+      templateSchema.rows.map((column) => String(column.name).toLowerCase()),
+    );
+    for (const column of [
+      { name: 'sort_order', definition: 'INTEGER NOT NULL DEFAULT 0' },
+      { name: 'user_id', definition: 'INTEGER' },
     ]) {
-      try { await executor.execute(statement); } catch { /* existing installations */ }
+      if (existingTemplateColumns.has(column.name)) continue;
+      await executor.execute(
+        `ALTER TABLE daily_report_templates ADD COLUMN ${column.name} ${column.definition}`,
+      );
+      existingTemplateColumns.add(column.name);
     }
     await executor.execute(`CREATE INDEX IF NOT EXISTS idx_daily_reports_date_status ON daily_reports(report_date, status)`);
     await executor.execute(`CREATE INDEX IF NOT EXISTS idx_daily_reports_user_date ON daily_reports(user_id, report_date)`);

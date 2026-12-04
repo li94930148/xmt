@@ -4,19 +4,30 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import crypto from 'node:crypto';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../tests/helpers/sanitized-test-environment.js';
 
-const tempRoot = mkdtempSync(path.join(tmpdir(), 'xmt-storage-visibility-'));
-process.env.XMT_DB_PATH = path.join(tempRoot, 'visibility.db');
-process.env.JWT_SECRET = 'v2102-storage-visibility-contract-test-secret';
-process.env.NODE_ENV = 'test';
+test('Creator data visibility, pagination, and role scopes preserve their contracts', async () => withSanitizedTestEnvironment(async () => {
+  let tempRoot = '';
+  let closeDatabase: (() => void | Promise<void>) | undefined;
+  let server: Server | undefined;
 
-const { db, initDatabase } = await import('../api/database/db.js');
-const { execute, queryOne } = await import('../api/database/utils.js');
-const { signToken } = await import('../api/utils/jwt.js');
-const { default: creatorAgentRoutes } = await import('../api/routes/creator-agent.js');
-const { default: douyinRoutes } = await import('../api/routes/douyin.js');
+  try {
+    tempRoot = mkdtempSync(path.join(tmpdir(), 'xmt-storage-visibility-'));
+    process.env.XMT_DB_PATH = path.join(tempRoot, 'visibility.db');
+    process.env.JWT_SECRET = 'v2102-storage-visibility-contract-test-secret';
+    process.env.NODE_ENV = 'test';
 
-await initDatabase();
+    const databaseModule = await import('../api/database/db.js');
+    closeDatabase = () => databaseModule.db.close();
+    const [{ execute, queryOne }, { signToken }, { default: creatorAgentRoutes }, { default: douyinRoutes }] = await Promise.all([
+      import('../api/database/utils.js'),
+      import('../api/utils/jwt.js'),
+      import('../api/routes/creator-agent.js'),
+      import('../api/routes/douyin.js'),
+    ]);
+    await databaseModule.initDatabase();
 
 for (const user of [
   { id: 101, username: 'storage-admin', role: 'admin' },
@@ -50,14 +61,13 @@ for (let index = 1; index <= 45; index += 1) {
 const managedCover = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 await execute(`INSERT INTO creator_cover_assets(account_id,platform_item_id,mime_type,sha256,size_bytes,bytes) VALUES(301,'7500000000000000001','image/png',?,?,?)`, [crypto.createHash('sha256').update(managedCover).digest('hex'), managedCover.byteLength, managedCover]);
 
-const app = express();
-app.use(express.json());
-app.use('/api/creator-agent', creatorAgentRoutes);
-app.use('/api/douyin', douyinRoutes);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>(resolve => server.once('listening', resolve));
+    const app = express();
+    app.use(express.json());
+    app.use('/api/creator-agent', creatorAgentRoutes);
+    app.use('/api/douyin', douyinRoutes);
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>(resolve => server?.once('listening', resolve));
 
-try {
   const address = server.address();
   assert(address && typeof address !== 'string');
   const base = `http://127.0.0.1:${address.port}`;
@@ -70,9 +80,16 @@ try {
     ...init,
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(init.headers || {}) },
   });
+  const readApiData = async <T>(response: Response): Promise<T> => {
+    const body = await response.json() as unknown;
+    if (body && typeof body === 'object' && (body as { success?: unknown }).success === true && Object.prototype.hasOwnProperty.call(body, 'data')) {
+      return (body as { data: T }).data;
+    }
+    return body as T;
+  };
 
   const adminPageResponse = await request('/api/creator-agent/douyin/works?sort=latest&limit=20', tokens.admin);
-  const adminPage = await adminPageResponse.json() as { items: Array<{ id: number; cover_url: string; managed_cover_available: boolean }>; next_cursor: string | null; has_more: boolean; page_size: number };
+  const adminPage = await readApiData<{ items: Array<{ id: number; cover_url: string; managed_cover_available: boolean }>; next_cursor: string | null; has_more: boolean; page_size: number }>(adminPageResponse);
   assert.equal(adminPageResponse.status, 200);
   assert.equal(adminPage.items.length, 20);
   assert.equal(adminPage.page_size, 20);
@@ -85,7 +102,7 @@ try {
   assert.equal(adminPage.items[3].cover_url, '', 'empty cover stays empty so ImageFallback can render the placeholder');
 
   const memberPageResponse = await request('/api/creator-agent/douyin/works?sort=latest&limit=20', tokens.member);
-  const memberPage = await memberPageResponse.json() as typeof adminPage;
+  const memberPage = await readApiData<typeof adminPage>(memberPageResponse);
   assert.equal(memberPageResponse.status, 200, 'member should view the admin-synced public account');
   assert.deepEqual(memberPage.items.map(item => item.id), adminPage.items.map(item => item.id));
   assert.equal(await queryOne('SELECT 1 FROM creator_account_access WHERE account_id=301 AND user_id=102'), null, 'view must not depend on creator_account_access');
@@ -95,12 +112,12 @@ try {
   assert.deepEqual(Buffer.from(await managedCoverResponse.arrayBuffer()), managedCover);
 
   const secondResponse = await request(`/api/creator-agent/douyin/works?sort=latest&limit=20&cursor=${encodeURIComponent(String(memberPage.next_cursor))}`, tokens.member);
-  const secondPage = await secondResponse.json() as typeof adminPage;
+  const secondPage = await readApiData<typeof adminPage>(secondResponse);
   assert.equal(secondResponse.status, 200);
   assert.equal(secondPage.items.length, 20);
   assert.equal(new Set([...memberPage.items, ...secondPage.items].map(item => item.id)).size, 40, 'cursor pages must not overlap');
   const thirdResponse = await request(`/api/creator-agent/douyin/works?sort=latest&limit=20&cursor=${encodeURIComponent(String(secondPage.next_cursor))}`, tokens.member);
-  const thirdPage = await thirdResponse.json() as typeof adminPage;
+  const thirdPage = await readApiData<typeof adminPage>(thirdResponse);
   assert.equal(thirdPage.items.length, 5);
   assert.equal(thirdPage.has_more, false);
   assert.equal(thirdPage.next_cursor, null);
@@ -115,9 +132,11 @@ try {
   const directorManage = await request('/api/creator-agent/register', tokens.director, { method: 'POST', body: JSON.stringify({ platform: 'douyin', account_id: 'director-manage', device_id: 'visibility-test' }) });
   assert.equal(directorManage.status, 201, 'director should retain management capability');
 
-  console.log('v2.10.2-storage visibility tests passed: shared view scopes; member sync/manage 403; director view/manage; cursor pages 20/20/5; cover priority and empty fallback contract.');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  db.close();
-  try { rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch {}
+    if (server?.listening) {
+      await new Promise<void>((resolve, reject) => server?.close(error => error ? reject(error) : resolve()));
+    }
+    await closeDatabase?.();
+    if (tempRoot) rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
+}));

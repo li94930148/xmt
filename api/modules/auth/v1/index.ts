@@ -1,4 +1,5 @@
 import { SqliteAuthRepository } from '../auth.sqlite-repository.js';
+import { getRuntimeEnvironment } from '../../../config/runtime-environment.js';
 import { BcryptPasswordService } from '../password.service.js';
 import { RefreshTokenService } from '../refresh/refresh-token.service.js';
 import { SqliteRefreshTokenRepository } from '../refresh/refresh-token.sqlite-repository.js';
@@ -64,7 +65,7 @@ export function createAuthV1Module(
   };
 }
 
-export function isAuthV1Enabled(env: NodeJS.ProcessEnv = process.env) {
+export function isAuthV1Enabled(env: NodeJS.ProcessEnv = getRuntimeEnvironment()) {
   return resolveAuthRolloutRuntimeConfig(env).authV1Enabled;
 }
 

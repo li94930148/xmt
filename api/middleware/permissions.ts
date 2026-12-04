@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { queryAll } from '../database/utils';
-import { sendV1Error } from '../utils/response';
+import { sendCompatibleApiError, sendSafeServerError, sendV1Error } from '../utils/response';
 
 // 权限缓存（内存 Map，TTL 60 秒；权限写路径仍需主动失效）
 const permissionCache = new Map<string, { permissions: string[]; expires: number }>();
@@ -64,7 +64,7 @@ export function requirePermission(...permissionCodes: string[]) {
       if (req.originalUrl.startsWith('/api/v1/')) {
         return sendV1Error(req, res, { code: 'AUTH_REQUIRED', message: '未登录' }, 401);
       }
-      return res.status(401).json({ message: '未登录' });
+      return sendCompatibleApiError(res, '未登录', 401, 'AUTH_REQUIRED');
     }
 
     try {
@@ -81,18 +81,15 @@ export function requirePermission(...permissionCodes: string[]) {
             details: { required: permissionCodes },
           }, 403);
         }
-        return res.status(403).json({
-          message: '权限不足',
-          required: permissionCodes
-        });
+        return sendCompatibleApiError(res, '权限不足', 403, 'PERMISSION_DENIED', { required: permissionCodes });
       }
 
       next();
-    } catch {
+    } catch (error) {
       if (req.originalUrl.startsWith('/api/v1/')) {
         return sendV1Error(req, res, { code: 'INTERNAL_ERROR', message: '权限验证失败' }, 500);
       }
-      return res.status(500).json({ message: '权限验证失败' });
+      return sendSafeServerError(res, '权限验证失败', 'permissions.require_any', error);
     }
   };
 }
@@ -106,7 +103,7 @@ export function requireAllPermissions(...permissionCodes: string[]) {
       if (req.originalUrl.startsWith('/api/v1/')) {
         return sendV1Error(req, res, { code: 'AUTH_REQUIRED', message: '未登录' }, 401);
       }
-      return res.status(401).json({ message: '未登录' });
+      return sendCompatibleApiError(res, '未登录', 401, 'AUTH_REQUIRED');
     }
 
     try {
@@ -123,18 +120,15 @@ export function requireAllPermissions(...permissionCodes: string[]) {
             details: { required: permissionCodes },
           }, 403);
         }
-        return res.status(403).json({
-          message: '权限不足',
-          required: permissionCodes
-        });
+        return sendCompatibleApiError(res, '权限不足', 403, 'PERMISSION_DENIED', { required: permissionCodes });
       }
 
       next();
-    } catch {
+    } catch (error) {
       if (req.originalUrl.startsWith('/api/v1/')) {
         return sendV1Error(req, res, { code: 'INTERNAL_ERROR', message: '权限验证失败' }, 500);
       }
-      return res.status(500).json({ message: '权限验证失败' });
+      return sendSafeServerError(res, '权限验证失败', 'permissions.require_all', error);
     }
   };
 }

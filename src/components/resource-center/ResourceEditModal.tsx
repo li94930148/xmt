@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { getResourceCategories, type ResourceCategory, type ResourceDetailData, type UpdateResourceCenterResourceInput } from '@/api/resourceCenter';
-import { BaseModal } from '@/components/common';
+import BaseModal from '@/components/common/BaseModal';
 import ActionButton from '@/components/studio/ActionButton';
 import { useAuthStore } from '@/store';
 import { useResourceUpdateRecovery } from '@/hooks/useResourceUpdateRecovery';

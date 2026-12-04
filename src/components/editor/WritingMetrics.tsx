@@ -7,6 +7,8 @@ interface WritingMetricsProps {
   storageKey?: string;
 }
 
+type GoalPersistenceFailure = { action: 'save'; value: number } | { action: 'clear'; value: null };
+
 function readStoredGoal(storageKey?: string): number | null {
   if (!storageKey) return null;
   try {
@@ -18,18 +20,38 @@ function readStoredGoal(storageKey?: string): number | null {
 
 export default function WritingMetrics({ count, readOnly, storageKey }: WritingMetricsProps) {
   const [goal, setGoal] = useState<number | null>(() => readStoredGoal(storageKey));
+  const [persistenceFailure, setPersistenceFailure] = useState<GoalPersistenceFailure | null>(null);
   const readingMinutes = estimatedReadingMinutes(count);
   const progress = goal ? Math.min(100, Math.round((count / goal) * 100)) : 0;
+
+  const writeGoal = (nextGoal: number | null) => {
+    if (!storageKey) return;
+    if (nextGoal === null) localStorage.removeItem(storageKey);
+    else localStorage.setItem(storageKey, String(nextGoal));
+  };
 
   const updateGoal = (value: string) => {
     const nextGoal = parseWritingGoal(value);
     setGoal(nextGoal);
-    if (!storageKey) return;
+    if (!storageKey) {
+      setPersistenceFailure(null);
+      return;
+    }
     try {
-      if (nextGoal === null) localStorage.removeItem(storageKey);
-      else localStorage.setItem(storageKey, String(nextGoal));
+      writeGoal(nextGoal);
+      setPersistenceFailure(null);
     } catch {
-      // 浏览器禁用本机存储时仍允许设置当前页目标。
+      setPersistenceFailure(nextGoal === null ? { action: 'clear', value: null } : { action: 'save', value: nextGoal });
+    }
+  };
+
+  const retryGoalPersistence = () => {
+    if (!storageKey || !persistenceFailure) return;
+    try {
+      writeGoal(persistenceFailure.value);
+      setPersistenceFailure(null);
+    } catch {
+      // Keep the visible failure and retry action until local storage is available.
     }
   };
 
@@ -62,6 +84,16 @@ export default function WritingMetrics({ count, readOnly, storageKey }: WritingM
           <span>{progress}%</span>
         </span>
       )}
+      {persistenceFailure ? (
+        <div role="alert" aria-live="assertive" className="flex flex-wrap items-center gap-2 rounded-lg border border-studio-coral/30 bg-studio-coral/10 px-3 py-2 text-studio-coral-contrast">
+          <span>{persistenceFailure.action === 'save'
+            ? '目标已在当前页面更新，但未能保存到本机；刷新后可能丢失。'
+            : '目标已在当前页面清除，但本机旧记录仍可能保留；刷新后可能重新出现。'}</span>
+          <button type="button" onClick={retryGoalPersistence} className="xmt-btn xmt-btn-secondary min-h-10 px-3 py-1 text-xs">
+            {persistenceFailure.action === 'save' ? '重试保存目标' : '重试清除目标'}
+          </button>
+        </div>
+      ) : null}
       <span title="按每分钟约 300 字估算">预计阅读 {readingMinutes} 分钟</span>
     </div>
   );

@@ -2,16 +2,16 @@ import { createAsyncRouter } from '../middleware/async-router';
 import { beijingNow, beijingToday, queryOne, queryAll } from '../database/utils';
 import { authenticate } from '../middleware/auth';
 import { requirePermission } from '../middleware/permissions';
-import { sendSafeServerError } from '../utils/response';
+import { noStoreResponse } from '../middleware/no-store';
+import { sendSafeServerError, sendSuccess } from '../utils/response';
 import { getLegacyAnalyticsInventory, getPublishingMetricFacts, sumPublishingMetricFacts } from '../services/publishingMetrics';
-import { formatBjtDatabase } from '../../shared/time/index.js';
+import { addBjtCalendarDays, formatBjtDatabase } from '../../shared/time/index.js';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 
 function dateDaysAgo(baseDate: string, days: number): string {
-  const date = new Date(`${baseDate}T08:00:00+08:00`);
-  date.setUTCDate(date.getUTCDate() - days);
-  return date.toISOString().slice(0, 10);
+  return addBjtCalendarDays(baseDate, -days);
 }
 
 router.get('/topics', authenticate, requirePermission('export:data'), async (req, res) => {
@@ -66,7 +66,7 @@ router.get('/topics', authenticate, requirePermission('export:data'), async (req
       }
     });
 
-    res.json({ data: topics, stats, exportTime: beijingNow() });
+    sendSuccess(res, { data: topics, stats, exportTime: beijingNow() });
   } catch (error) {
     sendSafeServerError(res, '导出选题数据失败', 'export:topics', error);
   }
@@ -124,7 +124,7 @@ router.get('/analytics', authenticate, requirePermission('export:data'), async (
       ORDER BY count DESC
     `);
 
-    res.json({
+    sendSuccess(res, {
       topicStats,
       userActivity,
       dailyTrend,
@@ -195,7 +195,7 @@ router.get('/weekly-report', authenticate, requirePermission('export:data'), asy
       LIMIT 5
     `, [reportStart, reportEnd]);
 
-    res.json({
+    sendSuccess(res, {
       period: {
         start: reportStart,
         end: reportEnd,

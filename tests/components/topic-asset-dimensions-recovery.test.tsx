@@ -43,9 +43,9 @@ globalThis.fetch = async (input, init) => {
     readRequests += 1;
     if (failNextRead) {
       failNextRead = false;
-      return jsonResponse(503, { message: '只读核实服务暂不可用' });
+      return jsonResponse(503, { success: false, error: '只读核实服务暂不可用', message: '只读核实服务暂不可用', code: 'INTERNAL_ERROR' });
     }
-    return jsonResponse(200, { data: dimensions });
+    return jsonResponse(200, { success: true, data: dimensions });
   }
   if (path.endsWith('/asset-dimensions') && method === 'POST') {
     addRequests += 1;
@@ -54,11 +54,11 @@ globalThis.fetch = async (input, init) => {
     if (behavior === 'drop-before-commit') throw new TypeError('connection lost before commit');
     const body = JSON.parse(String(init?.body)) as { type: Dimension['type']; value: string };
     const duplicate = dimensions.some((item) => item.type === body.type && item.value === body.value);
-    if (duplicate) return jsonResponse(409, { message: '该选题已登记此维度' });
+    if (duplicate) return jsonResponse(409, { success: false, error: '该选题已登记此维度', message: '该选题已登记此维度', code: 'CONFLICT' });
     const saved = { id: nextId++, ...body };
     dimensions = [...dimensions, saved];
     if (behavior === 'commit-then-drop') throw new TypeError('connection lost after commit');
-    return jsonResponse(201, { message: '维度已登记', id: saved.id, data: saved });
+    return jsonResponse(201, { success: true, message: '维度已登记', data: { message: '维度已登记', id: saved.id, data: saved } });
   }
   const removeMatch = path.match(/\/asset-dimensions\/(\d+)$/);
   if (removeMatch && method === 'DELETE') {
@@ -69,7 +69,7 @@ globalThis.fetch = async (input, init) => {
       dropNextRemoveResponse = false;
       throw new TypeError('connection lost after delete');
     }
-    return jsonResponse(200, { message: '维度已移除' });
+    return jsonResponse(200, { success: true, message: '维度已移除', data: { message: '维度已移除' } });
   }
   return jsonResponse(404, { message: `No fixture for ${method} ${path}` });
 };

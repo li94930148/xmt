@@ -1,5 +1,6 @@
 import type { Client } from '@libsql/client';
 import { databaseMigrations } from './index';
+import { BJT_SQLITE_OFFSET_MODIFIER } from '../../../shared/time/index.js';
 import { apiLogger } from '../../observability/logger.js';
 
 const CREATE_MIGRATION_TABLE = `
@@ -42,7 +43,7 @@ export async function runDatabaseMigrations(client: Client) {
       sql: `
         INSERT INTO database_migrations
           (version, name, checksum, status, started_at, applied_at, error_message)
-        VALUES (?, ?, ?, 'running', datetime('now', '+8 hours'), NULL, NULL)
+        VALUES (?, ?, ?, 'running', datetime('now', '${BJT_SQLITE_OFFSET_MODIFIER}'), NULL, NULL)
         ON CONFLICT(version) DO UPDATE SET
           name = excluded.name,
           checksum = excluded.checksum,
@@ -61,7 +62,7 @@ export async function runDatabaseMigrations(client: Client) {
         sql: `
           UPDATE database_migrations
           SET status = 'applied',
-              applied_at = datetime('now', '+8 hours'),
+              applied_at = datetime('now', '${BJT_SQLITE_OFFSET_MODIFIER}'),
               error_message = NULL
           WHERE version = ?
         `,

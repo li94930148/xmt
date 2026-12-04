@@ -18,158 +18,22 @@ import { ReactBitsNavigationSlot } from '../features/reactbits-appearance/slots/
 import { ReactBitsCardSlot } from '../features/reactbits-appearance/ReactBitsCardSlot';
 import { ReactBitsRevealSlot } from '../features/reactbits-appearance/ReactBitsRevealSlot';
 import { dailyReportStatusLabel } from '../components/daily-report/dailyReportStatusLabel';
+import { dateKeyBjt } from '../../shared/time/index.js';
+import {
+  dailyReportRecoveryKey,
+  expectedDraftMatches,
+  hasDailyReportContent,
+  isKnownPreWriteRejection,
+  normalizeDailyReportItems,
+  readDraftSaveRecovery,
+  reportSnapshot,
+  stableEqual,
+  type DraftSaveRecovery,
+} from '../components/daily-report/dailyReportDraftRecovery';
 
 type TabKey = 'mine' | 'team' | 'summary';
 type EntryType = 'daily' | 'monthly' | 'yearly';
-const fields = [{ key: 'today', title: '今日工作' }, { key: 'tomorrow', title: '明日计划' }, { key: 'coordination', title: '需要协调事项' }];
-function today() { return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }); }
-function normalizeItems(report: DailyReport | null): DailyReportItem[] { return fields.map((field, index) => { const item = report?.items.find((entry) => entry.sectionKey === field.key); return { id: item?.id, sectionKey: field.key, title: field.title, contentMd: item?.contentMd || '', sortOrder: index }; }); }
-function hasContent(items: DailyReportItem[]) { return items.some((item) => item.contentMd.trim()); }
-
-type DailyReportSnapshot = {
-  id: number;
-  userId: number;
-  reportDate: string;
-  status: string;
-  manualSummaryMd: string;
-  riskLevel: string;
-  version: number;
-  teamId: number | null;
-  templateId: number | null;
-  autoSummary: unknown;
-  submittedAt: string | null;
-  reviewedAt: string | null;
-  reviewedBy: number | null;
-  reviewComment: string;
-  items: Array<{
-    sectionKey: string;
-    title: string;
-    contentMd: string;
-    sourceType: string | null;
-    sourceId: number | null;
-    sortOrder: number;
-    meta: unknown;
-  }>;
-};
-
-type DraftSaveRecovery = {
-  schemaVersion: 1;
-  userId: number;
-  reportDate: string;
-  payload: {
-    reportDate: string;
-    version?: number;
-    manualSummaryMd: string;
-    riskLevel: SaveDailyReportDraftPayload['riskLevel'];
-    items: DailyReportItem[];
-  };
-  baseline: DailyReportSnapshot | null;
-  templateId: number | null;
-  phase: 'pending' | 'safe-retry' | 'conflict' | 'saved';
-  lastError: string;
-};
-
-function dailyReportRecoveryKey(userId: number, reportDate: string) {
-  return `xmt:daily-report-draft-recovery:v1:${userId}:${reportDate}`;
-}
-
-function readDraftSaveRecovery(key: string, userId: number | null, reportDate: string): DraftSaveRecovery | null {
-  if (userId === null || typeof window === 'undefined') return null;
-  try {
-    const raw = window.sessionStorage.getItem(key);
-    if (!raw) return null;
-    const value = JSON.parse(raw) as DraftSaveRecovery;
-    if (value?.schemaVersion !== 1 || value.userId !== userId || value.reportDate !== reportDate
-      || value.payload?.reportDate !== reportDate || !Array.isArray(value.payload.items)
-      || !['pending', 'safe-retry', 'conflict', 'saved'].includes(value.phase)) {
-      window.sessionStorage.removeItem(key);
-      return null;
-    }
-    return value;
-  } catch {
-    return null;
-  }
-}
-
-function stableValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(stableValue);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, entry]) => [key, stableValue(entry)]));
-  }
-  return value;
-}
-
-function stableEqual(left: unknown, right: unknown) {
-  return JSON.stringify(stableValue(left)) === JSON.stringify(stableValue(right));
-}
-
-function reportSnapshot(report: DailyReport | null): DailyReportSnapshot | null {
-  if (!report) return null;
-  return {
-    id: report.id,
-    userId: report.userId,
-    reportDate: report.reportDate,
-    status: report.status,
-    manualSummaryMd: report.manualSummaryMd || '',
-    riskLevel: report.riskLevel,
-    version: report.version,
-    teamId: report.teamId ?? null,
-    templateId: report.templateId ?? null,
-    autoSummary: report.autoSummary ?? null,
-    submittedAt: report.submittedAt ?? null,
-    reviewedAt: report.reviewedAt ?? null,
-    reviewedBy: report.reviewedBy ?? null,
-    reviewComment: report.reviewComment || '',
-    items: (report.items || []).map((item, index) => ({
-      sectionKey: String(item.sectionKey || ''),
-      title: String(item.title || ''),
-      contentMd: String(item.contentMd || ''),
-      sourceType: item.sourceType ?? null,
-      sourceId: item.sourceId ?? null,
-      sortOrder: Number.isFinite(item.sortOrder) ? Number(item.sortOrder) : index,
-      meta: item.meta ?? null,
-    })).map((item, index) => ({ item, index }))
-      .sort((left, right) => left.item.sortOrder - right.item.sortOrder || left.index - right.index)
-      .map(({ item }) => item),
-  };
-}
-
-function expectedDraftMatches(report: DailyReport | null, recovery: DraftSaveRecovery) {
-  const current = reportSnapshot(report);
-  if (!current || current.userId !== recovery.userId || current.reportDate !== recovery.reportDate
-    || current.status !== 'draft'
-    || current.id <= 0
-    || (recovery.baseline && current.id !== recovery.baseline.id)
-    || current.version !== (recovery.baseline?.version ?? 0) + 1
-    || current.manualSummaryMd !== recovery.payload.manualSummaryMd.trim()
-    || current.riskLevel !== recovery.payload.riskLevel
-    || current.teamId !== (recovery.baseline?.teamId ?? null)
-    || current.templateId !== recovery.templateId
-    || !stableEqual(current.autoSummary, recovery.baseline?.autoSummary ?? null)
-    || current.submittedAt !== (recovery.baseline?.submittedAt ?? null)
-    || current.reviewedAt !== (recovery.baseline?.reviewedAt ?? null)
-    || current.reviewedBy !== (recovery.baseline?.reviewedBy ?? null)
-    || current.reviewComment !== (recovery.baseline?.reviewComment ?? '')) return false;
-  const expectedItems = recovery.payload.items.map((item, index) => ({
-    sectionKey: String(item.sectionKey || '').trim(),
-    title: String(item.title || '').trim(),
-    contentMd: String(item.contentMd || '').trim(),
-    sourceType: null,
-    sourceId: null,
-    sortOrder: Number.isFinite(item.sortOrder) ? Number(item.sortOrder) : index,
-    meta: null,
-  })).map((item, index) => ({ item, index }))
-    .sort((left, right) => left.item.sortOrder - right.item.sortOrder || left.index - right.index)
-    .map(({ item }) => item);
-  return stableEqual(current.items, expectedItems);
-}
-
-function isKnownPreWriteRejection(error: unknown) {
-  const status = (error as { status?: number } | null)?.status;
-  return status === 400 || status === 401 || status === 403 || status === 409;
-}
+function today() { return dateKeyBjt(); }
 
 export default function DailyReportPage() {
   const userId = useAuthStore((state) => state.user?.id ?? null);
@@ -193,7 +57,7 @@ function DailyReportSession({ userId }: { userId: number | null }) {
   const [report, setReport] = useState<DailyReport | null>(null);
   const [canCreateDaily, setCanCreateDaily] = useState(false);
   const [reportTemplateId, setReportTemplateId] = useState<number | null>(null);
-  const [items, setItems] = useState<DailyReportItem[]>(() => draftRecovery?.payload.items.map((item) => ({ ...item })) || normalizeItems(null));
+  const [items, setItems] = useState<DailyReportItem[]>(() => draftRecovery?.payload.items.map((item) => ({ ...item })) || normalizeDailyReportItems(null));
   const [loading, setLoading] = useState(true);
   const [mineError, setMineError] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -280,7 +144,7 @@ function DailyReportSession({ userId }: { userId: number | null }) {
       return;
     }
     setReport(result.report);
-    setItems(normalizeItems(result.report));
+    setItems(normalizeDailyReportItems(result.report));
     setCanCreateDaily(result.canCreate === true);
     setReportTemplateId(result.template.id);
   }, [reconcileDraftRecovery]);
@@ -394,7 +258,7 @@ function DailyReportSession({ userId }: { userId: number | null }) {
       if (useAuthStore.getState().user?.id !== userId) return;
       if (result.report) {
         setReport(result.report);
-        setItems(normalizeItems(result.report));
+        setItems(normalizeDailyReportItems(result.report));
       }
       setCanCreateDaily(result.canCreate === true);
       if (result.report?.status === 'submitted') {
@@ -431,7 +295,7 @@ function DailyReportSession({ userId }: { userId: number | null }) {
       return;
     }
     if (report && report.status !== 'draft' && report.status !== 'rejected') return;
-    if (!hasContent(items)) {
+    if (!hasDailyReportContent(items)) {
       addNotification({ title: '日报尚未填写', message: '请至少填写一项日报内容后再提交。', type: 'warning' });
       return;
     }
@@ -484,7 +348,7 @@ function DailyReportSession({ userId }: { userId: number | null }) {
               draftRecoveryRef.current = confirmedRecovery;
               setDraftRecovery(confirmedRecovery);
             }
-            setItems(normalizeItems(savedDraft));
+            setItems(normalizeDailyReportItems(savedDraft));
             const message = '日报草稿已保存，但本机恢复记录未能清除，因此本次尚未提交。请检查浏览器存储后重试。';
             setSubmissionNotice(message);
             addNotification({ title: '草稿已保存，日报暂未提交', message, type: 'error' });
@@ -499,7 +363,7 @@ function DailyReportSession({ userId }: { userId: number | null }) {
       try {
         const submitted = await submitDailyReport(savedDraft.id);
         setReport(submitted);
-        setItems(normalizeItems(submitted));
+        setItems(normalizeDailyReportItems(submitted));
         setSubmissionNeedsVerification(false);
         addNotification({ title: '提交成功', message: '今日日报已提交。', type: 'success' });
       } catch (error) {
@@ -510,7 +374,7 @@ function DailyReportSession({ userId }: { userId: number | null }) {
           if (useAuthStore.getState().user?.id !== userId) return;
           if (current.report) {
             setReport(current.report);
-            setItems(normalizeItems(current.report));
+            setItems(normalizeDailyReportItems(current.report));
           }
           setCanCreateDaily(current.canCreate === true);
           if (current.report?.status === 'submitted') {
@@ -527,7 +391,7 @@ function DailyReportSession({ userId }: { userId: number | null }) {
         } catch (readError) {
           if (useAuthStore.getState().user?.id !== userId) return;
           const readMessage = getUserFacingErrorMessage(readError, '当前日报状态暂时无法读取，请重新核实。');
-          setItems(normalizeItems(savedDraft));
+          setItems(normalizeDailyReportItems(savedDraft));
           setSubmissionNeedsVerification(true);
           setSubmissionNotice(`日报草稿已保存，但提交结果无法确认：${message}；读取当前状态也失败（${readMessage}）。请重试读取状态，确认前不要重复提交。`);
         }

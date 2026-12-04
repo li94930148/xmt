@@ -1,4 +1,5 @@
 import type { Request, Response } from 'express';
+import { readSystemRuntimeConfig } from '../../../config/system-runtime.js';
 import { ZodError } from 'zod';
 import {
   loginV1RequestSchema,
@@ -126,7 +127,7 @@ export class AuthV1Controller {
         : null;
       res.setHeader('Cache-Control', 'no-store');
       // Generic V1 login is never a production fallback when Web V1 is disabled.
-      if (process.env.NODE_ENV === 'production' && !this.webOptions?.enabled) {
+      if (readSystemRuntimeConfig().environment === 'production' && !this.webOptions?.enabled) {
         return sendV1Error(req, res, { code: 'PERMISSION_DENIED', message: '当前登录入口未开放' }, 403);
       }
       if (this.webOptions?.enabled) {

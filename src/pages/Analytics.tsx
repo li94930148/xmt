@@ -30,9 +30,11 @@ import { ReactBitsHeadingSlot } from '../features/reactbits-appearance/slots/Rea
 import { ReactBitsMetricSlot } from '../features/reactbits-appearance/slots/ReactBitsMetricSlot';
 import { ReactBitsPageScene } from '../features/reactbits-appearance/slots/ReactBitsPageScene';
 import { analyticsStatToneStyles } from './analyticsStatColors';
+import { yearMonthBjt } from '@shared/time';
 
 export default function Analytics() {
   const navigate = useNavigate();
+  const [initialPeriod] = useState(() => yearMonthBjt());
   const [teamStats, setTeamStats] = useState<TeamStats | null>(null);
   const [monthlyStats, setMonthlyStats] = useState<MonthlyStats | null>(null);
   const [userStats, setUserStats] = useState<UserStats[]>([]);
@@ -40,8 +42,8 @@ export default function Analytics() {
   const [topics, setTopics] = useState<Topic[]>([]);
   const [topicAnalytics, setTopicAnalytics] = useState<AnalyticsType[]>([]);
   const [selectedTopic, setSelectedTopic] = useState('');
-  const [month, setMonth] = useState(new Date().getMonth() + 1);
-  const [year, setYear] = useState(new Date().getFullYear());
+  const [month, setMonth] = useState(initialPeriod.month);
+  const [year, setYear] = useState(initialPeriod.year);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [hasLoadedData, setHasLoadedData] = useState(false);

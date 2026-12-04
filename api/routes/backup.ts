@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createAsyncRouter } from '../middleware/async-router';
 import { authenticate } from '../middleware/auth.js';
+import { noStoreResponse } from '../middleware/no-store.js';
 import { requirePermission } from '../middleware/permissions.js';
 import fs from 'fs';
 import path from 'path';
@@ -9,8 +10,11 @@ import { getDatabasePath } from '../database/path';
 import { db } from '../database/db';
 import { BackupLockBusyError, isBackupLockHeld, withBackupLock } from '../database/backup-lock.js';
 import { getBackupSources, listBackupInventory, resolveInventoryBackup } from '../services/backupInventory.js';
+import { apiLogger } from '../observability/logger.js';
+import { sendCompatibleApiError, sendSafeServerError, sendSuccess } from '../utils/response.js';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 
 const DB_PATH = getDatabasePath();
 const BACKUP_DIR = path.join(path.dirname(DB_PATH), 'backups');
@@ -96,12 +100,14 @@ router.post('/create', authenticate, requirePermission('system:backup'), async (
     const actorId = Number(req.user?.id);
     const hasRequestId = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'client_request_id');
     const requestId = typeof req.body?.client_request_id === 'string' ? req.body.client_request_id : undefined;
-    if (hasRequestId && (!requestId || !isValidBackupRequest(actorId, requestId))) return res.status(400).json({ message: '备份请求编号无效' });
+    if (hasRequestId && (!requestId || !isValidBackupRequest(actorId, requestId))) {
+      return sendCompatibleApiError(res, '备份请求编号无效', 400, 'VALIDATION_ERROR');
+    }
     const name = await createBackup(actorId, requestId);
-    res.json({ message: '备份创建成功', name });
+    return sendSuccess(res, { name }, '备份创建成功');
   } catch (error) {
-    if (error instanceof BackupLockBusyError) return res.status(409).json({ message: '备份正在进行', code: 'LOCK_BUSY' });
-    res.status(500).json({ message: '备份创建失败' });
+    if (error instanceof BackupLockBusyError) return sendCompatibleApiError(res, '备份正在进行', 409, 'CONFLICT');
+    return sendSafeServerError(res, '备份创建失败', 'backup.create', error);
   }
 });
 
@@ -111,11 +117,11 @@ router.get('/create-requests/:requestId', (_req, res, next) => {
 }, authenticate, requirePermission('system:backup'), (req, res) => {
   const actorId = Number(req.user?.id);
   const requestId = String(req.params.requestId || '');
-  if (!isValidBackupRequest(actorId, requestId)) return res.status(400).json({ message: '备份请求编号无效' });
+  if (!isValidBackupRequest(actorId, requestId)) return sendCompatibleApiError(res, '备份请求编号无效', 400, 'VALIDATION_ERROR');
   try {
-    return res.json(getBackupCreateRequestStatus(actorId, requestId));
-  } catch {
-    return res.status(500).json({ message: '暂时无法核实备份状态' });
+    return sendSuccess(res, getBackupCreateRequestStatus(actorId, requestId));
+  } catch (error) {
+    return sendSafeServerError(res, '暂时无法核实备份状态', 'backup.create-status', error);
   }
 });
 
@@ -134,28 +140,28 @@ router.get('/list', authenticate, requirePermission('system:backup'), (req, res)
         };
       })
       .sort((a, b) => b.created.localeCompare(a.created));
-    res.json(files);
-  } catch {
-    res.status(500).json({ message: '获取备份列表失败' });
+    return sendSuccess(res, files);
+  } catch (error) {
+    return sendSafeServerError(res, '获取备份列表失败', 'backup.list', error);
   }
 });
 
 // 汇总应用、部署应急和系统定时备份。目录由服务端白名单配置，响应不暴露绝对路径。
 router.get('/inventory', authenticate, requirePermission('system:backup'), (req, res) => {
   try {
-    res.json(listBackupInventory(BACKUP_SOURCES));
-  } catch {
-    res.status(500).json({ message: '获取备份清单失败' });
+    return sendSuccess(res, listBackupInventory(BACKUP_SOURCES));
+  } catch (error) {
+    return sendSafeServerError(res, '获取备份清单失败', 'backup.inventory', error);
   }
 });
 
 router.get('/download/:source/:name', authenticate, requirePermission('system:backup'), (req, res) => {
   try {
     const filePath = resolveInventoryBackup(BACKUP_SOURCES, req.params.source, req.params.name);
-    if (!filePath) return res.status(404).json({ message: '备份文件不存在或不在允许目录中' });
+    if (!filePath) return sendCompatibleApiError(res, '备份文件不存在或不在允许目录中', 404, 'RESOURCE_NOT_FOUND');
     res.download(filePath, req.params.name);
-  } catch {
-    res.status(500).json({ message: '下载失败' });
+  } catch (error) {
+    return sendSafeServerError(res, '下载失败', 'backup.inventory-download', error);
   }
 });
 
@@ -163,13 +169,13 @@ router.get('/download/:source/:name', authenticate, requirePermission('system:ba
 router.get('/download/:name', authenticate, requirePermission('system:backup'), (req, res) => {
   try {
     const filePath = resolveBackupPath(req.params.name);
-    if (!filePath) return res.status(400).json({ message: '备份文件名无效' });
+    if (!filePath) return sendCompatibleApiError(res, '备份文件名无效', 400, 'VALIDATION_ERROR');
     if (!fs.existsSync(filePath)) {
-      return res.status(404).json({ message: '备份文件不存在' });
+      return sendCompatibleApiError(res, '备份文件不存在', 404, 'RESOURCE_NOT_FOUND');
     }
     res.download(filePath, req.params.name);
-  } catch {
-    res.status(500).json({ message: '下载失败' });
+  } catch (error) {
+    return sendSafeServerError(res, '下载失败', 'backup.download', error);
   }
 });
 
@@ -177,14 +183,14 @@ router.get('/download/:name', authenticate, requirePermission('system:backup'), 
 router.delete('/:name', authenticate, requirePermission('system:backup'), (req, res) => {
   try {
     const filePath = resolveBackupPath(req.params.name);
-    if (!filePath) return res.status(400).json({ message: '备份文件名无效' });
+    if (!filePath) return sendCompatibleApiError(res, '备份文件名无效', 400, 'VALIDATION_ERROR');
     if (!fs.existsSync(filePath)) {
-      return res.status(404).json({ message: '备份文件不存在' });
+      return sendCompatibleApiError(res, '备份文件不存在', 404, 'RESOURCE_NOT_FOUND');
     }
     fs.unlinkSync(filePath);
-    res.json({ message: '备份已删除' });
-  } catch {
-    res.status(500).json({ message: '删除失败' });
+    return sendSuccess(res, null, '备份已删除');
+  } catch (error) {
+    return sendSafeServerError(res, '删除失败', 'backup.delete', error);
   }
 });
 
@@ -204,7 +210,13 @@ export function cleanOldBackups() {
         fs.unlinkSync(path.join(BACKUP_DIR, f.name));
       }
     }
-  } catch { /* ignore */ }
+  } catch (error) {
+    apiLogger.warn({
+      module: 'backup',
+      operation: 'cleanup',
+      error: { code: 'BACKUP_CLEANUP_FAILED', name: error instanceof Error ? error.name : typeof error },
+    }, 'backup.cleanup.failed');
+  }
 }
 
 export { createBackup };

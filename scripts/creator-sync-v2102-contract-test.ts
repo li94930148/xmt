@@ -4,13 +4,20 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import bcrypt from 'bcrypt';
+import { test } from 'vitest';
 import { parseStoredBjt } from '../shared/time/index.js';
+import { withSanitizedTestEnvironment } from '../tests/helpers/sanitized-test-environment.js';
 
+test('Creator sync v2.10.2 preserves signed-envelope, snapshot, and provenance contracts', async () =>
+  withSanitizedTestEnvironment(async () => {
 const tempRoot = mkdtempSync(path.join(tmpdir(), 'xmt-sync-v2102-'));
+let closeDatabase = () => {};
+try {
 process.env.XMT_DB_PATH = path.join(tempRoot, 'contract.db');
 process.env.NODE_ENV = 'test';
 
 const { db, initDatabase } = await import('../api/database/db.js');
+closeDatabase = () => db.close();
 const { execute, queryAll, queryOne } = await import('../api/database/utils.js');
 const { acceptCreatorDataSync } = await import('../api/services/creatorSyncV291.js');
 
@@ -154,6 +161,9 @@ const repairedLink = await queryOne<{ creator_account_id: number }>('SELECT crea
 assert.equal(Number(repairedLink?.creator_account_id), 1, 'internal creator_account_id must always be repaired independently from metadata availability');
 
 console.log('v2.10.2 server contract tests passed: V1 signed envelope; 12/12 normalized; managed cover persisted; snapshot idempotent x10; numeric IDs and non-work objects rejected; dual-table IDs consistent; unavailable account metadata preserved.');
-
-db.close();
-rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+} finally {
+  try { closeDatabase(); } finally { rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+}
+  }),
+  60_000,
+);

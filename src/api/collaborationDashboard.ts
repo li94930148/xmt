@@ -1,4 +1,5 @@
 import { useAuthStore } from '../store';
+import { readApiResponse } from './response';
 
 const BASE_URL = '/api/collaboration';
 
@@ -12,11 +13,7 @@ async function request<T>(path: string): Promise<T> {
     headers: getAuthHeader(),
   });
 
-  if (!response.ok) {
-    throw new Error('获取协作控制台数据失败');
-  }
-
-  return response.json();
+  return readApiResponse<T>(response, '获取协作控制台数据失败');
 }
 
 export interface CollaborationTimelineEvent {

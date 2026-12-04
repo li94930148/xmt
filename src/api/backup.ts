@@ -1,5 +1,6 @@
 import { useAuthStore } from '../store';
 import type { BackupFile } from '@shared/types';
+import { getApiErrorMessage, readApiPayload, readApiResponse, unwrapApiResponse } from './response';
 
 const BASE_URL = '/api';
 
@@ -32,9 +33,15 @@ export async function createBackup(requestId: string): Promise<{ message: string
     method: 'POST',
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ client_request_id: requestId }),
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error('备份创建失败');
-  return response.json();
+  const payload = await readApiPayload(response, '备份创建失败');
+  const data = unwrapApiResponse<{ name: string; message?: string }>(payload, '备份创建失败');
+  const record = payload && typeof payload === 'object' ? payload as Record<string, unknown> : null;
+  return {
+    message: typeof record?.message === 'string' ? record.message : data.message || '备份创建成功',
+    name: data.name,
+  };
 }
 
 export async function getBackupCreateRequestStatus(requestId: string): Promise<BackupCreateRequestStatus> {
@@ -42,8 +49,7 @@ export async function getBackupCreateRequestStatus(requestId: string): Promise<B
     headers: { ...getAuthHeader() },
     cache: 'no-store',
   });
-  if (!response.ok) throw new Error('暂时无法核实备份状态');
-  return response.json();
+  return readApiResponse<BackupCreateRequestStatus>(response, '暂时无法核实备份状态');
 }
 
 export async function getBackupList(): Promise<BackupFile[]> {
@@ -51,21 +57,22 @@ export async function getBackupList(): Promise<BackupFile[]> {
     headers: { ...getAuthHeader() },
     cache: 'no-store',
   });
-  if (!response.ok) throw new Error('获取备份列表失败');
-  return response.json();
+  return readApiResponse<BackupFile[]>(response, '获取备份列表失败');
 }
 
 export async function getBackupInventory(): Promise<BackupInventory> {
-  const response = await fetch(`${BASE_URL}/backup/inventory`, { headers: { ...getAuthHeader() } });
-  if (!response.ok) throw new Error('获取服务器备份清单失败');
-  return response.json();
+  const response = await fetch(`${BASE_URL}/backup/inventory`, { headers: { ...getAuthHeader() }, cache: 'no-store' });
+  return readApiResponse<BackupInventory>(response, '获取服务器备份清单失败');
 }
 
 export async function downloadBackup(name: string): Promise<void> {
   const response = await fetch(`${BASE_URL}/backup/download/${encodeURIComponent(name)}`, {
     headers: { ...getAuthHeader() },
   });
-  if (!response.ok) throw new Error('下载失败');
+  if (!response.ok) {
+    await readApiPayload(response, '下载失败');
+    throw new Error('下载失败');
+  }
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -79,7 +86,10 @@ export async function downloadInventoryBackup(source: string, name: string): Pro
   const response = await fetch(`${BASE_URL}/backup/download/${encodeURIComponent(source)}/${encodeURIComponent(name)}`, {
     headers: { ...getAuthHeader() },
   });
-  if (!response.ok) throw new Error('下载失败');
+  if (!response.ok) {
+    await readApiPayload(response, '下载失败');
+    throw new Error('下载失败');
+  }
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -93,6 +103,15 @@ export async function deleteBackup(name: string): Promise<void> {
   const response = await fetch(`${BASE_URL}/backup/${encodeURIComponent(name)}`, {
     method: 'DELETE',
     headers: { ...getAuthHeader() },
+    cache: 'no-store',
   });
-  if (!response.ok) throw new BackupApiError('删除失败', response.status);
+  if (!response.ok) {
+    try {
+      await readApiPayload(response, '删除失败');
+    } catch (error) {
+      throw new BackupApiError(getApiErrorMessage({ message: error instanceof Error ? error.message : '' }, '删除失败'), response.status);
+    }
+    throw new BackupApiError('删除失败', response.status);
+  }
+  await readApiPayload(response, '删除失败');
 }

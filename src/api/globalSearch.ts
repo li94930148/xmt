@@ -107,7 +107,7 @@ export async function searchGlobalContent(keyword: string, scopes: GlobalSearchS
     {
       scope: 'users',
       path: `/api/users?search=${encodedKeyword}&page=1&limit=8`,
-      map: (payload) => records(asRecord(payload).data).map((user) => ({
+      map: (payload) => records(unwrap(payload)).map((user) => ({
         id: `user-${user.id}`, label: text(user, 'name', text(user, 'username', '未命名成员')), group: '用户',
         path: `/users?search=${encodeURIComponent(text(user, 'name', text(user, 'username', keyword)))}`,
       })),

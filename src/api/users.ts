@@ -1,5 +1,6 @@
 ﻿import { useAuthStore } from '../store';
 import type { ActivityLog, User } from '../types';
+import { getApiErrorMessage, unwrapApiResponse } from './response';
 
 const BASE_URL = '/api';
 
@@ -10,10 +11,57 @@ function getAuthHeader(): Record<string, string> {
 
 async function getErrorMessage(response: Response, fallback: string) {
   const body = await response.json().catch(() => ({}));
-  if (body && typeof body === 'object' && 'message' in body) {
-    return String((body as { message?: unknown }).message || fallback);
+  return getApiErrorMessage(body, fallback);
+}
+
+type JsonRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): JsonRecord {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : {};
+}
+
+async function readJsonPayload(response: Response, fallback: string): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(fallback);
   }
-  return fallback;
+}
+
+async function readResponseData<T>(response: Response, fallback: string): Promise<T> {
+  return unwrapApiResponse<T>(await readJsonPayload(response, fallback), fallback);
+}
+
+async function readMutationResult<T extends object>(response: Response, fallback: string): Promise<T> {
+  const payload = await readJsonPayload(response, fallback);
+  const data = unwrapApiResponse<unknown>(payload, fallback);
+  const envelope = asRecord(payload);
+  if (envelope.success === true) {
+    return {
+      ...asRecord(data),
+      message: typeof envelope.message === 'string' ? envelope.message : '',
+    } as T;
+  }
+  return data as T;
+}
+
+function normalizePaginatedResponse<T>(payload: unknown, fallback: string) {
+  const data = unwrapApiResponse<unknown>(payload, fallback);
+  const legacy = asRecord(data);
+  const envelope = asRecord(payload);
+  const pagination = asRecord(envelope.pagination ?? legacy.pagination);
+  const rows = Array.isArray(data) ? data : legacy.data;
+  if (!Array.isArray(rows)) throw new Error(fallback);
+
+  const total = Number(pagination.total ?? legacy.total ?? rows.length);
+  const page = Number(pagination.page ?? legacy.page ?? 1);
+  const limit = Number(pagination.limit ?? legacy.limit ?? rows.length);
+  if (!Number.isSafeInteger(total) || total < 0
+    || !Number.isSafeInteger(page) || page < 1
+    || !Number.isSafeInteger(limit) || limit < 1) {
+    throw new Error(fallback);
+  }
+  return { data: rows as T[], total, page, limit };
 }
 
 export type AssignableRole = {
@@ -28,19 +76,21 @@ export async function getUsers(params?: { page?: number; limit?: number; search?
     if (value !== undefined && value !== '') query.set(key, String(value));
   }
   const response = await fetch(`${BASE_URL}/users?${query}`, {
+    cache: 'no-store',
     headers: getAuthHeader()
   });
   if (!response.ok) throw new Error(await getErrorMessage(response, '成员列表加载失败'));
-  return response.json();
+  return normalizePaginatedResponse<User>(await readJsonPayload(response, '成员列表加载失败'), '成员列表加载失败');
 }
 
 export async function getUser(id: number): Promise<User | null> {
   const response = await fetch(`${BASE_URL}/users/${id}`, {
+    cache: 'no-store',
     headers: getAuthHeader(),
   });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(await getErrorMessage(response, '成员信息加载失败'));
-  return response.json();
+  return readResponseData<User>(response, '成员信息加载失败');
 }
 
 export type UserCreateRequestStatus =
@@ -53,7 +103,7 @@ export async function getUserCreateRequestStatus(requestId: string): Promise<Use
     headers: getAuthHeader(),
   });
   if (!response.ok) throw new Error(await getErrorMessage(response, '无法确认成员是否已创建，请重新核实'));
-  return response.json();
+  return readResponseData<UserCreateRequestStatus>(response, '无法确认成员是否已创建，请重新核实');
 }
 
 export type UserUpdateRequestStatus =
@@ -66,7 +116,7 @@ export async function getUserUpdateRequestStatus(requestId: string, targetUserId
     { cache: 'no-store', headers: getAuthHeader() },
   );
   if (!response.ok) throw new Error(await getErrorMessage(response, '无法确认成员信息是否已更新，请重新核实'));
-  return response.json();
+  return readResponseData<UserUpdateRequestStatus>(response, '无法确认成员信息是否已更新，请重新核实');
 }
 
 export type UserDeleteRequestStatus =
@@ -79,15 +129,16 @@ export async function getUserDeleteRequestStatus(requestId: string, targetUserId
     { cache: 'no-store', headers: getAuthHeader() },
   );
   if (!response.ok) throw new Error(await getErrorMessage(response, '无法确认成员是否已删除，请重新核实'));
-  return response.json();
+  return readResponseData<UserDeleteRequestStatus>(response, '无法确认成员是否已删除，请重新核实');
 }
 
 export async function getAssignableRoles(): Promise<AssignableRole[]> {
   const response = await fetch(`${BASE_URL}/users/assignable-roles`, {
+    cache: 'no-store',
     headers: getAuthHeader()
   });
   if (!response.ok) throw new Error(await getErrorMessage(response, '可分配角色列表加载失败'));
-  return response.json();
+  return readResponseData<AssignableRole[]>(response, '可分配角色列表加载失败');
 }
 
 export async function createUser(data: { username: string; password: string; email?: string; role?: string; name?: string; client_request_id?: string }): Promise<{ message: string; userId: number; idempotent_replay?: boolean }> {
@@ -101,7 +152,7 @@ export async function createUser(data: { username: string; password: string; ema
     error.status = response.status;
     throw error;
   }
-  return response.json();
+  return readMutationResult(response, '成员创建失败');
 }
 
 export async function updateUser(
@@ -118,7 +169,7 @@ export async function updateUser(
     error.status = response.status;
     throw error;
   }
-  return response.json();
+  return readMutationResult(response, '成员信息更新失败');
 }
 
 export async function deleteUser(id: number, clientRequestId?: string): Promise<{ message: string; idempotent_replay?: boolean }> {
@@ -134,16 +185,17 @@ export async function deleteUser(id: number, clientRequestId?: string): Promise<
     error.status = response.status;
     throw error;
   }
-  return response.json();
+  return readMutationResult(response, '成员删除失败');
 }
 
 export async function getLogs(params?: { page?: number; limit?: number }): Promise<{ data: ActivityLog[]; total: number; page: number; limit: number }> {
   const query = new URLSearchParams(params as Record<string, string>);
   const response = await fetch(`${BASE_URL}/users/logs?${query}`, {
+    cache: 'no-store',
     headers: getAuthHeader()
   });
   if (!response.ok) throw new Error(await getErrorMessage(response, '成员操作记录加载失败'));
-  return response.json();
+  return normalizePaginatedResponse<ActivityLog>(await readJsonPayload(response, '成员操作记录加载失败'), '成员操作记录加载失败');
 }
 
 export async function getActivityLogs(params?: { page?: number; limit?: number; user_id?: number }): Promise<{ data: ActivityLog[]; total: number }> {
@@ -152,8 +204,10 @@ export async function getActivityLogs(params?: { page?: number; limit?: number; 
   if (params?.limit) query.set('limit', String(params.limit));
   if (params?.user_id) query.set('user_id', String(params.user_id));
   const response = await fetch(`${BASE_URL}/users/activity-logs?${query}`, {
+    cache: 'no-store',
     headers: getAuthHeader()
   });
   if (!response.ok) throw new Error(await getErrorMessage(response, '成员活动记录加载失败'));
-  return response.json();
+  const result = normalizePaginatedResponse<ActivityLog>(await readJsonPayload(response, '成员活动记录加载失败'), '成员活动记录加载失败');
+  return { data: result.data, total: result.total };
 }

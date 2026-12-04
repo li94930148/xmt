@@ -1,4 +1,4 @@
-import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore, useAuthStore } from '../store';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
@@ -12,11 +12,13 @@ import PageHeader from '../components/studio/PageHeader';
 import PageShell from '../components/studio/PageShell';
 import type { StatusTone } from '../components/studio/StatusPill';
 import CalendarGrid from '../components/calendar/CalendarGrid';
-import CalendarCreateDialog from '../components/calendar/CalendarCreateDialog';
 import UpcomingCalendarEvents from '../components/calendar/UpcomingCalendarEvents';
 import type { CalendarEventFormValues, PendingCalendarCreate, PendingCalendarFocus } from '../components/calendar/calendarTypes';
 import { buildCalendarCreatePayload, clearPendingCalendarCreate, persistPendingCalendarCreatePhase, readPendingCalendarCreate, savePendingCalendarCreate } from '../utils/calendarCreateRecovery';
 import { useCalendarData } from '../hooks/useCalendarData';
+import { addBjtCalendarDays, dateKeyBjt, weekdayBjt } from '../../shared/time/index.js';
+
+const CalendarCreateDialog = lazy(() => import('../components/calendar/CalendarCreateDialog'));
 
 const eventTypeText: Record<string, string> = {
   deadline: '截止',
@@ -60,16 +62,13 @@ function getEventTone(eventType?: string): StatusTone {
   return eventTypeTone[eventType || 'other'] || 'muted';
 }
 
-function toDateKey(date: Date) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-}
 
 export default function CalendarPage() {
   const navigate = useNavigate();
-  const today = new Date();
-  const [year, setYear] = useState(today.getFullYear());
-  const [month, setMonth] = useState(today.getMonth() + 1);
-  const [activeCalendarDate, setActiveCalendarDate] = useState(toDateKey(today));
+  const initialTodayKey = dateKeyBjt();
+  const [year, setYear] = useState(() => Number(initialTodayKey.slice(0, 4)));
+  const [month, setMonth] = useState(() => Number(initialTodayKey.slice(5, 7)));
+  const [activeCalendarDate, setActiveCalendarDate] = useState(initialTodayKey);
   const [pendingCalendarCreate, setPendingCalendarCreate] = useState<PendingCalendarCreate | null>(null);
   const [calendarCreateRecoveryMessage, setCalendarCreateRecoveryMessage] = useState('');
   const [verifyingCalendarCreate, setVerifyingCalendarCreate] = useState(false);
@@ -236,22 +235,17 @@ export default function CalendarPage() {
     else if (event.key === 'ArrowUp') dayOffset = -7;
     else if (event.key === 'ArrowDown') dayOffset = 7;
 
-    const [dateYear, dateMonth, dateDay] = dateKey.split('-').map(Number);
-    const currentDate = new Date(dateYear, dateMonth - 1, dateDay);
-    let targetDate: Date | null = null;
-    if (dayOffset !== null) {
-      targetDate = new Date(dateYear, dateMonth - 1, dateDay + dayOffset);
-    } else if (event.key === 'Home' || event.key === 'End') {
-      const mondayOffset = (currentDate.getDay() + 6) % 7;
-      targetDate = new Date(dateYear, dateMonth - 1, dateDay + (event.key === 'Home' ? -mondayOffset : 6 - mondayOffset));
+    let offset = dayOffset;
+    if (offset === null && (event.key === 'Home' || event.key === 'End')) {
+      const mondayOffset = (weekdayBjt(dateKey) + 6) % 7;
+      offset = event.key === 'Home' ? -mondayOffset : 6 - mondayOffset;
     }
 
-    if (!targetDate) return;
+    if (offset === null) return;
     event.preventDefault();
 
-    const targetDateKey = toDateKey(targetDate);
-    const targetYear = targetDate.getFullYear();
-    const targetMonth = targetDate.getMonth() + 1;
+    const targetDateKey = addBjtCalendarDays(dateKey, offset);
+    const [targetYear, targetMonth] = targetDateKey.split('-').map(Number);
     setActiveCalendarDate(targetDateKey);
     pendingCalendarFocusRef.current = { date: targetDateKey, year: targetYear, month: targetMonth };
 
@@ -451,19 +445,23 @@ export default function CalendarPage() {
         </div>
       )}
 
-      <CalendarCreateDialog
-        open={showModal}
-        onCancel={() => setShowModal(false)}
-        onSubmit={handleCreate}
-        selectedDate={selectedDate}
-        pendingCalendarCreate={pendingCalendarCreate}
-        recoveryMessage={calendarCreateRecoveryMessage}
-        submitting={submitting}
-        verifying={verifyingCalendarCreate}
-        formData={formData}
-        topics={topics}
-        onFormDataChange={setFormData}
-      />
+      {showModal ? (
+        <Suspense fallback={<div role="status" aria-live="polite" className="sr-only">正在加载创建事件表单...</div>}>
+          <CalendarCreateDialog
+            open={showModal}
+            onCancel={() => setShowModal(false)}
+            onSubmit={handleCreate}
+            selectedDate={selectedDate}
+            pendingCalendarCreate={pendingCalendarCreate}
+            recoveryMessage={calendarCreateRecoveryMessage}
+            submitting={submitting}
+            verifying={verifyingCalendarCreate}
+            formData={formData}
+            topics={topics}
+            onFormDataChange={setFormData}
+          />
+        </Suspense>
+      ) : null}
     </PageShell>
   );
 }

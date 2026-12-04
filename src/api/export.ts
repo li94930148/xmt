@@ -1,4 +1,5 @@
 import { useAuthStore } from '../store';
+import { readApiResponse } from './response';
 
 const BASE_URL = '/api';
 
@@ -31,28 +32,7 @@ export interface AnalyticsExportResponse {
   exportTime: string;
 }
 
-function getAuthHeader(): Record<string, string> {
-  const token = useAuthStore.getState().token;
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-
-export async function exportTopics(): Promise<TopicsExportResponse> {
-  const response = await fetch(`${BASE_URL}/export/topics`, {
-    headers: getAuthHeader()
-  });
-  if (!response.ok) throw new Error('导出选题数据失败');
-  return response.json() as Promise<TopicsExportResponse>;
-}
-
-export async function exportAnalytics(): Promise<AnalyticsExportResponse> {
-  const response = await fetch(`${BASE_URL}/export/analytics`, {
-    headers: getAuthHeader()
-  });
-  if (!response.ok) throw new Error('导出分析数据失败');
-  return response.json() as Promise<AnalyticsExportResponse>;
-}
-
-export async function getWeeklyReport(): Promise<{
+export interface WeeklyReportResponse {
   period: { start: string; end: string };
   summary: {
     completedTopics: number;
@@ -62,6 +42,8 @@ export async function getWeeklyReport(): Promise<{
     totalLikes: number;
     totalShares: number;
     totalComments: number;
+    metricSourceCounts: Record<string, number>;
+    excludedLegacyAnalyticsCount: number;
     pomodoroSessions: number;
     focusMinutes: number;
   };
@@ -72,10 +54,33 @@ export async function getWeeklyReport(): Promise<{
     topInspirations: { id: number; title: string; votes: number }[];
   };
   generatedAt: string;
-}> {
-  const response = await fetch(`${BASE_URL}/export/weekly-report`, {
-    headers: getAuthHeader()
+}
+
+function getAuthHeader(): Record<string, string> {
+  const token = useAuthStore.getState().token;
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function exportTopics(): Promise<TopicsExportResponse> {
+  const response = await fetch(`${BASE_URL}/export/topics`, {
+    headers: getAuthHeader(),
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error('获取周报数据失败');
-  return response.json();
+  return readApiResponse<TopicsExportResponse>(response, '导出选题数据失败');
+}
+
+export async function exportAnalytics(): Promise<AnalyticsExportResponse> {
+  const response = await fetch(`${BASE_URL}/export/analytics`, {
+    headers: getAuthHeader(),
+    cache: 'no-store',
+  });
+  return readApiResponse<AnalyticsExportResponse>(response, '导出分析数据失败');
+}
+
+export async function getWeeklyReport(): Promise<WeeklyReportResponse> {
+  const response = await fetch(`${BASE_URL}/export/weekly-report`, {
+    headers: getAuthHeader(),
+    cache: 'no-store',
+  });
+  return readApiResponse<WeeklyReportResponse>(response, '获取周报数据失败');
 }

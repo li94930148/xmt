@@ -3,15 +3,47 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { test } from 'vitest';
+import { getApiErrorMessage, readApiResponse, unwrapApiResponse } from '../../src/api/response';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('API response envelope adapter supports new and legacy payloads', () => {
+  const roles = [{ id: 1, name: '管理员' }];
+  assert.equal(unwrapApiResponse<typeof roles>({ success: true, data: roles }), roles);
+  assert.equal(unwrapApiResponse<typeof roles>(roles), roles);
+  assert.equal(getApiErrorMessage({ success: false, message: '角色读取失败' }, '备用提示'), '角色读取失败');
+  assert.equal(getApiErrorMessage({ success: false, error: '权限不足' }, '备用提示'), '权限不足');
+  assert.equal(getApiErrorMessage({ success: false, error: { message: '角色已删除' } }, '备用提示'), '角色已删除');
+  assert.equal(getApiErrorMessage(null, '备用提示'), '备用提示');
+  assert.throws(() => unwrapApiResponse({ success: false, error: '权限不足' }), /权限不足/);
+});
+
+test('API response reader surfaces standardized server errors and unwraps success bodies', async () => {
+  const success = new Response(JSON.stringify({ success: true, data: { saved: true } }), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+  assert.deepEqual(await readApiResponse(success, '请求失败'), { saved: true });
+
+  const conflict = new Response(JSON.stringify({ success: false, error: '请求编号冲突', code: 'CONFLICT' }), {
+    status: 409,
+    headers: { 'Content-Type': 'application/json' },
+  });
+  await assert.rejects(readApiResponse(conflict, '请求失败'), /请求编号冲突/);
+});
+
+test('user mutations and audit writes remain atomic and recoverable', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-user-audit-atomic-'));
 process.env.XMT_DB_PATH = path.join(directory, 'user-audit-atomic.db');
 process.env.JWT_SECRET = 'user-audit-atomic-isolated-test-secret';
 
 const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
-const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
+const { execute, executeInsert, queryAll, queryOne } = await import('../../api/database/utils.js');
 const { clearPermissionCache } = await import('../../api/middleware/permissions.js');
 const { default: routes } = await import('../../api/routes/users.js');
+const { default: roleRoutes } = await import('../../api/routes/roles.js');
+const { default: permissionRoutes } = await import('../../api/routes/permissions.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 
 await initDatabase();
@@ -57,11 +89,15 @@ app.use('/api/users', (req, res, next) => {
   next();
 });
 app.use('/api/users', routes);
+app.use('/api/roles', roleRoutes);
+app.use('/api/permissions', permissionRoutes);
 const server = app.listen(0, '127.0.0.1');
 await new Promise<void>((resolve) => server.once('listening', resolve));
 const address = server.address();
 assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/users`;
+const rolesBase = `http://127.0.0.1:${address.port}/api/roles`;
+const permissionsBase = `http://127.0.0.1:${address.port}/api/permissions`;
 const headers = {
   Authorization: `Bearer ${signToken({ userId: adminId })}`,
   'Content-Type': 'application/json',
@@ -86,11 +122,235 @@ async function countActivity(action: string, detailLike: string) {
   ))?.count || 0);
 }
 
+async function countRoleActivity(action: string, target: string, detailLike: string) {
+  return Number((await queryOne<{ count: number }>(
+    'SELECT COUNT(*) AS count FROM activity_log WHERE user_id=? AND action=? AND target=? AND detail LIKE ?',
+    [adminId, action, target, detailLike],
+  ))?.count || 0);
+}
+
+async function assertRoleActivityVisible(action: string, target: string, detailLike: string) {
+  const response = await fetch(`${base}/logs`, { headers });
+  assert.equal(response.status, 200, 'authorized administrators can read the activity log');
+  const body = await response.json() as {
+    success: boolean;
+    data: Array<{ user_id: number; action: string; target: string; detail: string }>;
+    pagination: { page: number; limit: number; total: number };
+  };
+  assert.equal(body.success, true, 'activity logs use the standard response envelope');
+  assert.ok(body.pagination.total >= body.data.length, 'activity log pagination is included in response metadata');
+  assert.ok(body.data.some((entry) => entry.user_id === adminId
+    && entry.action === action
+    && entry.target === target
+    && entry.detail.includes(detailLike)), `the activity log exposes ${target} change ${detailLike}`);
+}
+
 function assertNoStore(response: Response, context: string) {
   assert.equal(response.headers.get('Cache-Control'), 'no-store', `${context} must not be cached`);
 }
 
 try {
+  const memberRole = await queryOne<{ id: number }>(`SELECT id FROM roles WHERE code='member'`);
+  const directorRole = await queryOne<{ id: number }>(`SELECT id FROM roles WHERE code='director'`);
+  const userLogsPermission = await queryOne<{ id: number }>(`SELECT id FROM permissions WHERE code='user:logs'`);
+  const roleUserCreatePermission = await queryOne<{ id: number }>(`SELECT id FROM permissions WHERE code='user:create'`);
+  const systemPermission = await queryOne<{ id: number }>(`SELECT id FROM permissions WHERE code='system:permission'`);
+  assert.ok(memberRole?.id && directorRole?.id && userLogsPermission?.id && roleUserCreatePermission?.id && systemPermission?.id);
+
+  const permissionListResponse = await fetch(permissionsBase, { headers });
+  assert.equal(permissionListResponse.status, 200);
+  const permissionListEnvelope = await permissionListResponse.json() as {
+    success: boolean;
+    data: { permissions: Array<{ code: string }>; grouped: Record<string, Array<{ code: string }>> };
+  };
+  assert.equal(permissionListEnvelope.success, true);
+  assert.ok(permissionListEnvelope.data.permissions.some((permission) => permission.code === 'system:permission'));
+  assert.ok(permissionListEnvelope.data.grouped.system.some((permission) => permission.code === 'system:permission'));
+  const currentPermissionResponse = await fetch(`${permissionsBase}/my`, { headers });
+  assert.equal(currentPermissionResponse.status, 200);
+  const currentPermissionEnvelope = await currentPermissionResponse.json() as { success: boolean; data: string[] };
+  assert.equal(currentPermissionEnvelope.success, true);
+  assert.ok(currentPermissionEnvelope.data.includes('system:permission'));
+
+  const missingPermissionFields = await fetch(permissionsBase, { method: 'POST', headers, body: JSON.stringify({ code: 'incomplete' }) });
+  assert.equal(missingPermissionFields.status, 400);
+  assert.deepEqual(await missingPermissionFields.json(), { success: false, error: '权限编码、名称和模块必填' });
+  const duplicatePermission = await fetch(permissionsBase, {
+    method: 'POST', headers, body: JSON.stringify({ code: 'system:permission', name: '重复', module: 'system' }),
+  });
+  assert.equal(duplicatePermission.status, 400);
+  assert.deepEqual(await duplicatePermission.json(), { success: false, error: '权限编码已存在' });
+
+  await execute(`
+    CREATE TRIGGER reject_permission_create
+    BEFORE INSERT ON permissions
+    WHEN NEW.code='user-audit-atomic:permission-error'
+    BEGIN SELECT RAISE(ABORT, 'simulated permission create failure'); END
+  `);
+  const failedPermissionCreate = await fetch(permissionsBase, {
+    method: 'POST', headers, body: JSON.stringify({ code: 'user-audit-atomic:permission-error', name: '失败权限', module: 'test' }),
+  });
+  assert.equal(failedPermissionCreate.status, 500);
+  assert.deepEqual(await failedPermissionCreate.json(), { success: false, code: 'INTERNAL_ERROR', message: '创建权限失败' });
+  assert.equal(await queryOne('SELECT id FROM permissions WHERE code=?', ['user-audit-atomic:permission-error']), null);
+  await execute('DROP TRIGGER reject_permission_create');
+
+  const createdPermissionResponse = await fetch(permissionsBase, {
+    method: 'POST', headers, body: JSON.stringify({ code: 'user-audit-atomic:permission', name: '隔离权限', module: 'test' }),
+  });
+  assert.equal(createdPermissionResponse.status, 200);
+  const createdPermissionEnvelope = await createdPermissionResponse.json() as { success: boolean; message: string; data: { id: number } };
+  assert.equal(createdPermissionEnvelope.success, true);
+  assert.equal(createdPermissionEnvelope.message, '权限创建成功');
+  const createdPermissionId = createdPermissionEnvelope.data.id;
+  assert.ok(createdPermissionId);
+  const permissionListAfterCreate = await (await fetch(permissionsBase, { headers })).json() as typeof permissionListEnvelope;
+  assert.ok(permissionListAfterCreate.data.grouped.test.some((permission) => permission.code === 'user-audit-atomic:permission'));
+  await execute('INSERT INTO role_permissions(role_id,permission_id) VALUES(?,?)', [memberRole.id, createdPermissionId]);
+  const assignedPermissionDelete = await fetch(`${permissionsBase}/${createdPermissionId}`, { method: 'DELETE', headers });
+  assert.equal(assignedPermissionDelete.status, 400);
+  assert.deepEqual(await assignedPermissionDelete.json(), { success: false, error: '该权限被 1 个角色使用，请先移除' });
+  await execute('DELETE FROM role_permissions WHERE role_id=? AND permission_id=?', [memberRole.id, createdPermissionId]);
+  const deletedPermissionResponse = await fetch(`${permissionsBase}/${createdPermissionId}`, { method: 'DELETE', headers });
+  assert.equal(deletedPermissionResponse.status, 200);
+  assert.deepEqual(await deletedPermissionResponse.json(), { success: true, message: '权限删除成功' });
+  assert.equal(await queryOne('SELECT id FROM permissions WHERE id=?', [createdPermissionId]), null);
+
+  const roleTargetId = await executeInsert(
+    'INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,1,0)',
+    ['user-role-audit-target', 'unused', 'role-target@example.invalid', 'member', '角色审计目标'],
+  );
+  await execute('INSERT INTO user_roles (user_id,role_id) VALUES (?,?)', [roleTargetId, memberRole.id]);
+  await execute(`
+    CREATE TRIGGER reject_role_assignment_audit
+    BEFORE INSERT ON activity_log
+    WHEN NEW.action='update' AND NEW.target='user_role'
+    BEGIN SELECT RAISE(ABORT, 'simulated role assignment audit failure'); END
+  `);
+  const roleAssignmentPath = `${rolesBase}/user/${roleTargetId}`;
+  const roleAssignmentBody = JSON.stringify({ role_ids: [directorRole.id, memberRole.id] });
+  const failedRoleAssignment = await fetch(roleAssignmentPath, { method: 'POST', headers, body: roleAssignmentBody });
+  assert.equal(failedRoleAssignment.status, 500, 'a failed role-assignment audit fails the role mutation');
+  assert.deepEqual(await failedRoleAssignment.json(), { success: false, code: 'INTERNAL_ERROR', message: '分配用户角色失败' });
+  assert.deepEqual(await queryOne<{ role: string }>('SELECT role FROM users WHERE id=?', [roleTargetId]), { role: 'member' });
+  assert.deepEqual(
+    await queryOne<{ role_id: number }>('SELECT role_id FROM user_roles WHERE user_id=?', [roleTargetId]),
+    { role_id: memberRole.id },
+    'role mappings roll back when their audit insert fails',
+  );
+  assert.equal(await countRoleActivity('update', 'user_role', `%#${roleTargetId}%`), 0);
+  await execute('DROP TRIGGER reject_role_assignment_audit');
+  const assignedRoles = await fetch(roleAssignmentPath, { method: 'POST', headers, body: roleAssignmentBody });
+  assert.equal(assignedRoles.status, 200, 'role assignment can be retried after audit storage recovers');
+  assert.deepEqual(await assignedRoles.json(), { success: true, message: '用户角色分配成功' });
+  assert.equal((await queryOne<{ role: string }>('SELECT role FROM users WHERE id=?', [roleTargetId]))?.role, 'director');
+  const assignedRoleIds = await queryAll<{ role_id: number }>(
+    'SELECT role_id FROM user_roles WHERE user_id=? ORDER BY role_id', [roleTargetId],
+  );
+  assert.deepEqual(assignedRoleIds.map((row) => row.role_id), [memberRole.id, directorRole.id].sort((left, right) => left - right));
+  const assignedRoleRead = await fetch(`${rolesBase}/user/${roleTargetId}`, { headers });
+  assert.equal(assignedRoleRead.status, 200);
+  const assignedRoleEnvelope = await assignedRoleRead.json() as { success: boolean; data: Array<{ id: number }> };
+  assert.equal(assignedRoleEnvelope.success, true);
+  assert.deepEqual(assignedRoleEnvelope.data.map((role) => role.id).sort((left, right) => left - right), [memberRole.id, directorRole.id].sort((left, right) => left - right));
+  assert.equal(await countRoleActivity('update', 'user_role', `%#${roleTargetId}%`), 1, 'a failed audit rolls back before retry, so retry adds one record');
+  await assertRoleActivityVisible('update', 'user_role', `#${roleTargetId}`);
+
+  await execute(`
+    CREATE TRIGGER reject_role_create_audit
+    BEFORE INSERT ON activity_log
+    WHEN NEW.action='create' AND NEW.target='role'
+    BEGIN SELECT RAISE(ABORT, 'simulated role create audit failure'); END
+  `);
+  const roleDescriptionSecretCanary = 'role-description-must-not-enter-audit';
+  const roleCreateBody = {
+    code: 'user-audit-atomic-role',
+    name: '用户审计角色',
+    description: roleDescriptionSecretCanary,
+    permission_ids: [userLogsPermission.id],
+  };
+  const failedRoleCreate = await fetch(rolesBase, { method: 'POST', headers, body: JSON.stringify(roleCreateBody) });
+  assert.equal(failedRoleCreate.status, 500, 'a failed role-create audit fails the role creation');
+  assert.deepEqual(await failedRoleCreate.json(), { success: false, code: 'INTERNAL_ERROR', message: '创建角色失败' });
+  assert.equal(await queryOne('SELECT id FROM roles WHERE code=?', [roleCreateBody.code]), null, 'role and permission links roll back when audit insert fails');
+  assert.equal(await countRoleActivity('create', 'role', '%用户审计角色%'), 0);
+  await execute('DROP TRIGGER reject_role_create_audit');
+  const createdRoleResponse = await fetch(rolesBase, { method: 'POST', headers, body: JSON.stringify(roleCreateBody) });
+  assert.equal(createdRoleResponse.status, 200, 'role creation can be retried after audit storage recovers');
+  const createdRoleEnvelope = await createdRoleResponse.json() as { success: boolean; message: string; data: { id: number } };
+  assert.equal(createdRoleEnvelope.success, true);
+  assert.equal(createdRoleEnvelope.message, '角色创建成功');
+  const createdRoleBody = createdRoleEnvelope.data;
+  assert.ok(createdRoleBody.id);
+  const roleListResponse = await fetch(rolesBase, { headers });
+  assert.equal(roleListResponse.status, 200);
+  const roleListEnvelope = await roleListResponse.json() as { success: boolean; data: Array<{ id: number }> };
+  assert.equal(roleListEnvelope.success, true);
+  assert.ok(roleListEnvelope.data.some((role) => role.id === createdRoleBody.id));
+  const roleReadResponse = await fetch(`${rolesBase}/${createdRoleBody.id}`, { headers });
+  assert.equal(roleReadResponse.status, 200);
+  const roleReadEnvelope = await roleReadResponse.json() as { success: boolean; data: { id: number; permissions: Array<{ id: number }> } };
+  assert.equal(roleReadEnvelope.success, true);
+  assert.equal(roleReadEnvelope.data.id, createdRoleBody.id);
+  assert.deepEqual(roleReadEnvelope.data.permissions.map((permission) => permission.id), [userLogsPermission.id]);
+  const missingRoleRead = await fetch(`${rolesBase}/2147483647`, { headers });
+  assert.equal(missingRoleRead.status, 404);
+  assert.deepEqual(await missingRoleRead.json(), { success: false, error: '角色不存在' });
+  assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM role_permissions WHERE role_id=?', [createdRoleBody.id]))?.count || 0), 1);
+  assert.equal(await countRoleActivity('create', 'role', `%#${createdRoleBody.id}%`), 1);
+  assert.equal(await countRoleActivity('create', 'role', `%${roleDescriptionSecretCanary}%`), 0, 'role descriptions are not copied into audit details');
+  await assertRoleActivityVisible('create', 'role', `#${createdRoleBody.id}`);
+
+  await execute(`
+    CREATE TRIGGER reject_role_update_audit
+    BEFORE INSERT ON activity_log
+    WHEN NEW.action='update' AND NEW.target='role'
+    BEGIN SELECT RAISE(ABORT, 'simulated role update audit failure'); END
+  `);
+  const roleUpdateBody = {
+    name: '更新后的用户审计角色',
+    description: roleDescriptionSecretCanary,
+    permission_ids: [roleUserCreatePermission.id],
+  };
+  const failedRoleUpdate = await fetch(`${rolesBase}/${createdRoleBody.id}`, { method: 'PUT', headers, body: JSON.stringify(roleUpdateBody) });
+  assert.equal(failedRoleUpdate.status, 500, 'a failed role-update audit fails the role update');
+  assert.deepEqual(await failedRoleUpdate.json(), { success: false, code: 'INTERNAL_ERROR', message: '更新角色失败' });
+  assert.deepEqual(await queryOne<{ name: string }>('SELECT name FROM roles WHERE id=?', [createdRoleBody.id]), { name: '用户审计角色' });
+  assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM role_permissions WHERE role_id=? AND permission_id=?', [createdRoleBody.id, userLogsPermission.id]))?.count || 0), 1);
+  assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM role_permissions WHERE role_id=? AND permission_id=?', [createdRoleBody.id, roleUserCreatePermission.id]))?.count || 0), 0);
+  assert.equal(await countRoleActivity('update', 'role', `%#${createdRoleBody.id}%`), 0);
+  await execute('DROP TRIGGER reject_role_update_audit');
+  const updatedRoleResponse = await fetch(`${rolesBase}/${createdRoleBody.id}`, { method: 'PUT', headers, body: JSON.stringify(roleUpdateBody) });
+  assert.equal(updatedRoleResponse.status, 200, 'role update can be retried after audit storage recovers');
+  assert.deepEqual(await updatedRoleResponse.json(), { success: true, message: '角色更新成功' });
+  assert.equal((await queryOne<{ name: string }>('SELECT name FROM roles WHERE id=?', [createdRoleBody.id]))?.name, roleUpdateBody.name);
+  assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM role_permissions WHERE role_id=? AND permission_id=?', [createdRoleBody.id, roleUserCreatePermission.id]))?.count || 0), 1);
+  assert.equal(await countRoleActivity('update', 'role', `%#${createdRoleBody.id}%`), 1);
+  assert.equal(await countRoleActivity('update', 'role', `%${roleDescriptionSecretCanary}%`), 0, 'role descriptions are not copied into update audit details');
+  await assertRoleActivityVisible('update', 'role', `#${createdRoleBody.id}`);
+
+  await execute(`
+    CREATE TRIGGER reject_role_delete_audit
+    BEFORE INSERT ON activity_log
+    WHEN NEW.action='delete' AND NEW.target='role'
+    BEGIN SELECT RAISE(ABORT, 'simulated role delete audit failure'); END
+  `);
+  const failedRoleDelete = await fetch(`${rolesBase}/${createdRoleBody.id}`, { method: 'DELETE', headers });
+  assert.equal(failedRoleDelete.status, 500, 'a failed role-delete audit fails the role deletion');
+  assert.deepEqual(await failedRoleDelete.json(), { success: false, code: 'INTERNAL_ERROR', message: '删除角色失败' });
+  assert.ok(await queryOne('SELECT id FROM roles WHERE id=?', [createdRoleBody.id]), 'the role remains after its audit insert fails');
+  assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM role_permissions WHERE role_id=? AND permission_id=?', [createdRoleBody.id, roleUserCreatePermission.id]))?.count || 0), 1, 'role permissions roll back with the role delete');
+  assert.equal(await countRoleActivity('delete', 'role', `%#${createdRoleBody.id}%`), 0);
+  await execute('DROP TRIGGER reject_role_delete_audit');
+  const deletedRoleResponse = await fetch(`${rolesBase}/${createdRoleBody.id}`, { method: 'DELETE', headers });
+  assert.equal(deletedRoleResponse.status, 200, 'role deletion can be retried after audit storage recovers');
+  assert.deepEqual(await deletedRoleResponse.json(), { success: true, message: '角色删除成功' });
+  assert.equal(await queryOne('SELECT id FROM roles WHERE id=?', [createdRoleBody.id]), null);
+  assert.equal(await queryOne('SELECT role_id FROM role_permissions WHERE role_id=?', [createdRoleBody.id]), null);
+  assert.equal(await countRoleActivity('delete', 'role', `%#${createdRoleBody.id}%`), 1);
+  assert.equal(await countRoleActivity('delete', 'role', `%${roleDescriptionSecretCanary}%`), 0, 'role descriptions are not copied into delete audit details');
+  await assertRoleActivityVisible('delete', 'role', `#${createdRoleBody.id}`);
+
   await execute(`
     CREATE TRIGGER reject_user_create_audit
     BEFORE INSERT ON activity_log
@@ -99,14 +359,17 @@ try {
   `);
   const failedCreate = await createUser('user-audit-created');
   assert.equal(failedCreate.status, 500, 'a failed create audit fails the user create request');
-  assert.deepEqual(await failedCreate.json(), { message: '创建用户失败' }, 'SQLite error text is not returned to callers');
+  assert.deepEqual(await failedCreate.json(), { success: false, code: 'INTERNAL_ERROR', message: '创建用户失败' }, 'SQLite error text is not returned to callers');
   assert.equal(Number((await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM users WHERE username='user-audit-created'"))?.count || 0), 0);
   assert.equal(await countActivity('create', '%user-audit-created%'), 0);
 
   await execute('DROP TRIGGER reject_user_create_audit');
   const created = await createUser('user-audit-created');
   assert.equal(created.status, 200, 'the same create succeeds once the audit store recovers');
-  const createdBody = await created.json() as { userId: number };
+  const createdEnvelope = await created.json() as { success: boolean; message: string; data: { userId: number } };
+  assert.equal(createdEnvelope.success, true);
+  assert.equal(createdEnvelope.message, '用户创建成功');
+  const createdBody = createdEnvelope.data;
   assert.equal(Number((await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM users WHERE username='user-audit-created'"))?.count || 0), 1);
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM user_roles WHERE user_id=?', [createdBody.userId]))?.count || 0), 1);
   assert.equal(await countActivity('create', '%user-audit-created%'), 1);
@@ -143,11 +406,11 @@ try {
   const confirmedCreateStatus = await fetch(`${base}/create-requests/${createReplayRequestId}`, { headers });
   assert.equal(confirmedCreateStatus.status, 200);
   assertNoStore(confirmedCreateStatus, 'confirmed user-create status');
-  assert.deepEqual(await confirmedCreateStatus.json(), { state: 'created', userId: Number(createdForReplay?.id) });
+  assert.deepEqual(await confirmedCreateStatus.json(), { success: true, data: { state: 'created', userId: Number(createdForReplay?.id) } });
   const hiddenCreateStatus = await fetch(`${base}/create-requests/${createReplayRequestId}`, { headers: otherAdminHeaders });
   assert.equal(hiddenCreateStatus.status, 200);
   assertNoStore(hiddenCreateStatus, 'owner-scoped user-create not-found status');
-  assert.deepEqual(await hiddenCreateStatus.json(), { state: 'not_found' }, 'a different creator cannot discover another actor\'s request result');
+  assert.deepEqual(await hiddenCreateStatus.json(), { success: true, data: { state: 'not_found' } }, 'a different creator cannot discover another actor\'s request result');
   const adminRole = await queryOne<{ id: number }>(`SELECT id FROM roles WHERE code='admin'`);
   const userCreatePermission = await queryOne<{ id: number }>(`SELECT id FROM permissions WHERE code='user:create'`);
   assert.ok(adminRole?.id && userCreatePermission?.id, 'the isolated permission fixture is available');
@@ -156,7 +419,7 @@ try {
   const createStatusWithoutWritePermission = await fetch(`${base}/create-requests/${createReplayRequestId}`, { headers });
   assert.equal(createStatusWithoutWritePermission.status, 200, 'the original creator can perform read-only recovery after user:create is revoked');
   assertNoStore(createStatusWithoutWritePermission, 'user-create status after permission revocation');
-  assert.deepEqual(await createStatusWithoutWritePermission.json(), { state: 'created', userId: Number(createdForReplay?.id) });
+  assert.deepEqual(await createStatusWithoutWritePermission.json(), { success: true, data: { state: 'created', userId: Number(createdForReplay?.id) } });
   const deniedCreateAfterRevocation = await createUser('user-audit-create-after-revocation');
   assert.equal(deniedCreateAfterRevocation.status, 403, 'removing user:create still blocks new user creation');
   await execute(
@@ -167,7 +430,7 @@ try {
   const missingCreateStatus = await fetch(`${base}/create-requests/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa`, { headers });
   assert.equal(missingCreateStatus.status, 200);
   assertNoStore(missingCreateStatus, 'missing user-create status');
-  assert.deepEqual(await missingCreateStatus.json(), { state: 'not_found' });
+  assert.deepEqual(await missingCreateStatus.json(), { success: true, data: { state: 'not_found' } });
   const invalidCreateStatus = await fetch(`${base}/create-requests/not-a-request-id`, { headers });
   assert.equal(invalidCreateStatus.status, 400, 'malformed request ids are rejected');
   assertNoStore(invalidCreateStatus, 'invalid user-create status');
@@ -180,9 +443,9 @@ try {
   });
   assert.equal(replayedCreate.status, 200);
   assert.deepEqual(await replayedCreate.json(), {
+    success: true,
     message: '用户创建成功',
-    userId: Number(createdForReplay?.id),
-    idempotent_replay: true,
+    data: { userId: Number(createdForReplay?.id), idempotent_replay: true },
   });
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM users WHERE username=?', [createReplayBody.username]))?.count || 0), 1,
     'replaying a committed user create does not create a second account');
@@ -196,6 +459,11 @@ try {
     body: JSON.stringify({ ...createReplayBody, name: '不得覆盖', client_request_id: createReplayRequestId }),
   });
   assert.equal(conflictingCreate.status, 409, 'the same create key cannot be rebound to different account details');
+  assert.deepEqual(await conflictingCreate.json(), {
+    success: false,
+    error: '创建请求编号已用于其他内容，请勿更改请求后重复提交。',
+    code: 'USER_CREATE_REQUEST_CONFLICT',
+  });
   assert.equal((await queryOne<{ name: string }>('SELECT name FROM users WHERE id=?', [createdForReplay?.id]))?.name, '需重试新用户');
   assert.equal(await countActivity('create', `%${createReplayBody.username}%`), 1);
 
@@ -209,7 +477,7 @@ try {
     method: 'PUT', headers, body: JSON.stringify({ name: '不应保存的名称', role: 'director' }),
   });
   assert.equal(failedUpdate.status, 500, 'a failed update audit fails the user update request');
-  assert.deepEqual(await failedUpdate.json(), { message: '更新用户失败' }, 'SQLite error text is not returned to callers');
+  assert.deepEqual(await failedUpdate.json(), { success: false, code: 'INTERNAL_ERROR', message: '更新用户失败' }, 'SQLite error text is not returned to callers');
   assert.deepEqual(
     await queryOne<{ name: string; role: string }>('SELECT name,role FROM users WHERE id=?', [targetId]),
     { name: '原用户名称', role: 'member' },
@@ -247,19 +515,19 @@ try {
   const confirmedUpdateStatus = await fetch(`${base}/update-requests/${replayRequestId}/${targetId}`, { headers });
   assert.equal(confirmedUpdateStatus.status, 200);
   assertNoStore(confirmedUpdateStatus, 'confirmed user-update status');
-  assert.deepEqual(await confirmedUpdateStatus.json(), { state: 'updated' }, 'the request actor can verify the committed update without reading profile data');
+  assert.deepEqual(await confirmedUpdateStatus.json(), { success: true, data: { state: 'updated' } }, 'the request actor can verify the committed update without reading profile data');
   const hiddenUpdateStatus = await fetch(`${base}/update-requests/${replayRequestId}/${targetId}`, { headers: otherAdminHeaders });
   assert.equal(hiddenUpdateStatus.status, 200);
   assertNoStore(hiddenUpdateStatus, 'actor-scoped user-update not-found status');
-  assert.deepEqual(await hiddenUpdateStatus.json(), { state: 'not_found' }, 'a different actor cannot discover another actor update');
+  assert.deepEqual(await hiddenUpdateStatus.json(), { success: true, data: { state: 'not_found' } }, 'a different actor cannot discover another actor update');
   const wrongTargetUpdateStatus = await fetch(`${base}/update-requests/${replayRequestId}/${otherAdminId}`, { headers });
   assert.equal(wrongTargetUpdateStatus.status, 200);
   assertNoStore(wrongTargetUpdateStatus, 'wrong-target user-update not-found status');
-  assert.deepEqual(await wrongTargetUpdateStatus.json(), { state: 'not_found' }, 'a mismatched target is indistinguishable from a missing request');
+  assert.deepEqual(await wrongTargetUpdateStatus.json(), { success: true, data: { state: 'not_found' } }, 'a mismatched target is indistinguishable from a missing request');
   const missingUpdateStatus = await fetch(`${base}/update-requests/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/${targetId}`, { headers });
   assert.equal(missingUpdateStatus.status, 200);
   assertNoStore(missingUpdateStatus, 'missing user-update status');
-  assert.deepEqual(await missingUpdateStatus.json(), { state: 'not_found' });
+  assert.deepEqual(await missingUpdateStatus.json(), { success: true, data: { state: 'not_found' } });
   const malformedUpdateStatus = await fetch(`${base}/update-requests/not-a-request-id/${targetId}`, { headers });
   assert.equal(malformedUpdateStatus.status, 400, 'malformed update request ids are rejected');
   assertNoStore(malformedUpdateStatus, 'invalid user-update status');
@@ -282,7 +550,7 @@ try {
   const statusWithoutUpdatePermission = await fetch(`${base}/update-requests/${statusOnlyRequestId}/${targetId}`, { headers: statusOnlyHeaders });
   assert.equal(statusWithoutUpdatePermission.status, 200, 'an authenticated actor can recover their own request after losing user:update');
   assertNoStore(statusWithoutUpdatePermission, 'user-update status after permission loss');
-  assert.deepEqual(await statusWithoutUpdatePermission.json(), { state: 'updated' });
+  assert.deepEqual(await statusWithoutUpdatePermission.json(), { success: true, data: { state: 'updated' } });
 
   const selfDisable = await fetch(`${base}/${adminId}`, {
     method: 'PUT', headers,
@@ -307,7 +575,7 @@ try {
     method: 'PUT', headers, body: JSON.stringify(replayBody),
   });
   assert.equal(replayedUpdate.status, 200);
-  assert.deepEqual(await replayedUpdate.json(), { message: '用户更新成功', idempotent_replay: true });
+  assert.deepEqual(await replayedUpdate.json(), { success: true, data: { idempotent_replay: true }, message: '用户更新成功' });
   assert.equal(Number((await queryOne<{ auth_version: number }>('SELECT auth_version FROM users WHERE id=?', [targetId]))?.auth_version), Number(userBeforeRetry?.auth_version) + 1,
     'replaying a committed password/role update does not increment auth_version again');
   assert.equal(Number((await queryOne<{ count: number }>("SELECT COUNT(*) AS count FROM auth_sessions WHERE id='user-update-idempotency-session' AND revoked_at IS NOT NULL AND revoke_reason='user_disabled'"))?.count || 0), 1,
@@ -318,6 +586,11 @@ try {
     method: 'PUT', headers, body: JSON.stringify({ ...replayBody, name: '不应覆盖的用户', client_request_id: replayRequestId }),
   });
   assert.equal(conflictingReplay.status, 409, 'the same request key cannot be rebound to another user edit');
+  assert.deepEqual(await conflictingReplay.json(), {
+    success: false,
+    error: '更新请求编号已用于其他内容，请勿更改请求后重复提交。',
+    code: 'USER_UPDATE_REQUEST_CONFLICT',
+  });
   assert.equal((await queryOne<{ name: string }>('SELECT name FROM users WHERE id=?', [targetId]))?.name, '重放确认用户');
   assert.equal(await countActivity('update', '%user-audit-target%'), 2);
 
@@ -329,7 +602,7 @@ try {
   `);
   const failedDelete = await fetch(`${base}/${targetId}`, { method: 'DELETE', headers });
   assert.equal(failedDelete.status, 500, 'a failed delete audit fails the user delete request');
-  assert.deepEqual(await failedDelete.json(), { message: '删除用户失败' }, 'SQLite error text is not returned to callers');
+  assert.deepEqual(await failedDelete.json(), { success: false, code: 'INTERNAL_ERROR', message: '删除用户失败' }, 'SQLite error text is not returned to callers');
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM users WHERE id=?', [targetId]))?.count || 0), 1);
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM user_roles WHERE user_id=?', [targetId]))?.count || 0), 1);
   assert.equal(await countActivity('delete', '%user-audit-target%'), 0);
@@ -364,19 +637,19 @@ try {
   const confirmedDeleteStatus = await fetch(`${base}/delete-requests/${deleteReplayRequestId}/${deleteReplayTargetId}`, { headers });
   assert.equal(confirmedDeleteStatus.status, 200);
   assertNoStore(confirmedDeleteStatus, 'confirmed user-delete status');
-  assert.deepEqual(await confirmedDeleteStatus.json(), { state: 'deleted' }, 'the original actor can verify deletion after its target is gone');
+  assert.deepEqual(await confirmedDeleteStatus.json(), { success: true, data: { state: 'deleted' } }, 'the original actor can verify deletion after its target is gone');
   const hiddenDeleteStatus = await fetch(`${base}/delete-requests/${deleteReplayRequestId}/${deleteReplayTargetId}`, { headers: otherAdminHeaders });
   assert.equal(hiddenDeleteStatus.status, 200);
   assertNoStore(hiddenDeleteStatus, 'actor-scoped user-delete not-found status');
-  assert.deepEqual(await hiddenDeleteStatus.json(), { state: 'not_found' }, 'another actor cannot discover a delete request');
+  assert.deepEqual(await hiddenDeleteStatus.json(), { success: true, data: { state: 'not_found' } }, 'another actor cannot discover a delete request');
   const wrongTargetDeleteStatus = await fetch(`${base}/delete-requests/${deleteReplayRequestId}/${targetId}`, { headers });
   assert.equal(wrongTargetDeleteStatus.status, 200);
   assertNoStore(wrongTargetDeleteStatus, 'wrong-target user-delete not-found status');
-  assert.deepEqual(await wrongTargetDeleteStatus.json(), { state: 'not_found' }, 'a mismatched target is indistinguishable from a missing delete request');
+  assert.deepEqual(await wrongTargetDeleteStatus.json(), { success: true, data: { state: 'not_found' } }, 'a mismatched target is indistinguishable from a missing delete request');
   const missingDeleteStatus = await fetch(`${base}/delete-requests/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/${deleteReplayTargetId}`, { headers });
   assert.equal(missingDeleteStatus.status, 200);
   assertNoStore(missingDeleteStatus, 'missing user-delete status');
-  assert.deepEqual(await missingDeleteStatus.json(), { state: 'not_found' });
+  assert.deepEqual(await missingDeleteStatus.json(), { success: true, data: { state: 'not_found' } });
   const malformedDeleteStatus = await fetch(`${base}/delete-requests/not-a-request-id/${deleteReplayTargetId}`, { headers });
   assert.equal(malformedDeleteStatus.status, 400, 'malformed delete request ids are rejected');
   assertNoStore(malformedDeleteStatus, 'invalid user-delete status');
@@ -388,19 +661,24 @@ try {
     method: 'DELETE', headers, body: JSON.stringify({ client_request_id: deleteReplayRequestId }),
   });
   assert.equal(replayedDelete.status, 200, 'the same delete request can be safely replayed after its response was lost');
-  assert.deepEqual(await replayedDelete.json(), { message: '用户删除成功', idempotent_replay: true });
+  assert.deepEqual(await replayedDelete.json(), { success: true, data: { idempotent_replay: true }, message: '用户删除成功' });
   assert.equal(await countActivity('delete', '%user-audit-delete-replay%'), 1, 'replaying the request does not duplicate the activity record');
   const conflictingDelete = await fetch(`${base}/${targetId}`, {
     method: 'DELETE', headers, body: JSON.stringify({ client_request_id: deleteReplayRequestId }),
   });
   assert.equal(conflictingDelete.status, 409, 'a delete request key cannot be rebound to a different target');
+  assert.deepEqual(await conflictingDelete.json(), {
+    success: false,
+    error: '删除请求编号已用于其他内容，请勿更改请求后重复提交。',
+    code: 'USER_DELETE_REQUEST_CONFLICT',
+  });
   const statusWithoutDeletePermission = await execute('DELETE FROM user_roles WHERE user_id=? AND role_id=(SELECT id FROM roles WHERE code=?)', [adminId, 'admin']);
   assert.equal(statusWithoutDeletePermission, 1);
   clearPermissionCache();
   const deleteStatusAfterPermissionLoss = await fetch(`${base}/delete-requests/${deleteReplayRequestId}/${deleteReplayTargetId}`, { headers });
   assert.equal(deleteStatusAfterPermissionLoss.status, 200, 'status recovery remains available after delete permission is removed');
   assertNoStore(deleteStatusAfterPermissionLoss, 'user-delete status after permission loss');
-  assert.deepEqual(await deleteStatusAfterPermissionLoss.json(), { state: 'deleted' });
+  assert.deepEqual(await deleteStatusAfterPermissionLoss.json(), { success: true, data: { state: 'deleted' } });
 
   assert.equal((await queryOne<{ quick_check: string }>('PRAGMA quick_check'))?.quick_check, 'ok');
   console.log('user create/update/delete and activity audit transaction tests passed');
@@ -410,3 +688,6 @@ try {
   await closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

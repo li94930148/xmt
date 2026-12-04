@@ -9,6 +9,7 @@ import { WORKFLOW_ENGINE_MODE, getExplainability, runApprovalCheck } from '@shar
 import type { TopicStatus } from '@shared/types';
 import { getTransitionText, STATUS_TEXT } from '../utils/workflow';
 import { apiLogger } from '../observability/logger.js';
+import { sendCompatibleApiError, sendSafeServerError, sendSuccess } from '../utils/response';
 import { advancePublishingTopicIfResolved } from '../modules/topics/publishing-completion';
 import { insertTopicOutlineOriginSnapshot } from '../modules/topics/production-origin-snapshot';
 import { canTransitionTopicStatus } from '@shared/workflow/topic-state-machine';
@@ -23,6 +24,7 @@ import {
 } from '../services/workflowTemplateUpdate';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 const APPROVAL_OUTCOMES = new Set(['approved', 'rejected']);
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256_FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/i;
@@ -147,9 +149,9 @@ router.get('/', authenticate, async (req, res) => {
       ORDER BY wt.is_default DESC, wt.created_at DESC
     `);
 
-    res.json(templates);
-  } catch {
-    res.status(500).json({ message: '获取审批流模板失败' });
+    sendSuccess(res, templates);
+  } catch (error) {
+    sendSafeServerError(res, '获取审批流模板失败', 'workflow-templates:list', error);
   }
 });
 
@@ -163,7 +165,7 @@ router.get('/:id', noStoreResponse, authenticate, async (req, res) => {
     `, [req.params.id]);
 
     if (!template) {
-      return res.status(404).json({ message: '审批流模板不存在' });
+      return sendCompatibleApiError(res, '审批流模板不存在', 404, 'RESOURCE_NOT_FOUND');
     }
 
     const nodes = await queryAll(`
@@ -187,9 +189,9 @@ router.get('/:id', noStoreResponse, authenticate, async (req, res) => {
         return { ...storedNode, is_required: Boolean(storedNode.is_required) };
       }),
     };
-    res.json({ ...template, nodes, base_fingerprint: createWorkflowTemplateBaseFingerprint(snapshot) });
-  } catch {
-    res.status(500).json({ message: '获取审批流模板失败' });
+    sendSuccess(res, { ...template, nodes, base_fingerprint: createWorkflowTemplateBaseFingerprint(snapshot) });
+  } catch (error) {
+    sendSafeServerError(res, '获取审批流模板失败', 'workflow-templates:detail', error);
   }
 });
 
@@ -199,10 +201,10 @@ router.get('/create-requests/:requestId', (req, res, next) => {
 }, authenticate, async (req, res) => {
   try {
     const requestId = String(req.params.requestId || '').trim().toLowerCase();
-    if (!UUID_PATTERN.test(requestId)) return res.status(400).json({ message: '审批流模板请求编号无效' });
+    if (!UUID_PATTERN.test(requestId)) return sendCompatibleApiError(res, '审批流模板请求编号无效', 400, 'VALIDATION_ERROR');
     const rawFingerprint = req.query.fingerprint;
     if (typeof rawFingerprint !== 'string' || !SHA256_FINGERPRINT_PATTERN.test(rawFingerprint)) {
-      return res.status(400).json({ message: '审批流模板载荷指纹无效' });
+      return sendCompatibleApiError(res, '审批流模板载荷指纹无效', 400, 'VALIDATION_ERROR');
     }
     const fingerprint = rawFingerprint.toLowerCase();
 
@@ -211,23 +213,27 @@ router.get('/create-requests/:requestId', (req, res, next) => {
       [requestId],
     );
     if (!request || Number(request.actor_id) !== Number(req.user?.id)) {
-      return res.status(404).json({ message: '尚未找到对应审批流模板' });
+      return sendCompatibleApiError(res, '尚未找到对应审批流模板', 404, 'RESOURCE_NOT_FOUND');
     }
     if (request.request_fingerprint !== fingerprint) {
-      return res.status(409).json({
-        message: '请求编号对应的模板内容与当前载荷不一致，请核实原请求状态。',
-        code: 'WORKFLOW_TEMPLATE_CREATE_REQUEST_CONFLICT',
-      });
+      return sendCompatibleApiError(
+        res,
+        '请求编号对应的模板内容与当前载荷不一致，请核实原请求状态。',
+        409,
+        'WORKFLOW_TEMPLATE_CREATE_REQUEST_CONFLICT',
+      );
     }
 
     const template = await queryOne<{ id: number }>(
       'SELECT id FROM workflow_templates WHERE id=?',
       [request.template_id],
     );
-    if (!template) return res.status(410).json({ deleted: true, message: '对应审批流模板已删除' });
-    return res.json({ templateId: Number(template.id) });
-  } catch {
-    return res.status(500).json({ message: '核实审批流模板创建状态失败' });
+    if (!template) {
+      return sendCompatibleApiError(res, '对应审批流模板已删除', 410, 'RESOURCE_NOT_FOUND', { deleted: true });
+    }
+    return sendSuccess(res, { templateId: Number(template.id) });
+  } catch (error) {
+    return sendSafeServerError(res, '核实审批流模板创建状态失败', 'workflow-templates:create-status', error);
   }
 });
 
@@ -237,25 +243,31 @@ router.get('/:id/update-requests/:requestId', (req, res, next) => {
 }, authenticate, async (req, res) => {
   try {
     const templateId = Number(req.params.id);
-    if (!Number.isSafeInteger(templateId) || templateId <= 0) return res.status(400).json({ message: '审批流模板 ID 无效' });
+    if (!Number.isSafeInteger(templateId) || templateId <= 0) {
+      return sendCompatibleApiError(res, '审批流模板 ID 无效', 400, 'VALIDATION_ERROR');
+    }
     const requestId = String(req.params.requestId || '').trim().toLowerCase();
-    if (!UUID_PATTERN.test(requestId)) return res.status(400).json({ message: '审批流模板更新请求编号无效' });
+    if (!UUID_PATTERN.test(requestId)) {
+      return sendCompatibleApiError(res, '审批流模板更新请求编号无效', 400, 'VALIDATION_ERROR');
+    }
     const rawFingerprint = req.query.fingerprint;
     if (typeof rawFingerprint !== 'string' || !SHA256_FINGERPRINT_PATTERN.test(rawFingerprint)) {
-      return res.status(400).json({ message: '审批流模板载荷指纹无效' });
+      return sendCompatibleApiError(res, '审批流模板载荷指纹无效', 400, 'VALIDATION_ERROR');
     }
     const status = await getWorkflowTemplateUpdateRequestStatus(
       Number(req.user?.id), templateId, requestId, rawFingerprint,
     );
-    return res.json(status);
+    return sendSuccess(res, status);
   } catch (error) {
     if (error instanceof WorkflowTemplateUpdateRequestConflictError) {
-      return res.status(409).json({
-        message: '请求编号对应的模板更新内容与当前载荷不一致，请核实原请求状态。',
-        code: 'WORKFLOW_TEMPLATE_UPDATE_REQUEST_CONFLICT',
-      });
+      return sendCompatibleApiError(
+        res,
+        '请求编号对应的模板更新内容与当前载荷不一致，请核实原请求状态。',
+        409,
+        'WORKFLOW_TEMPLATE_UPDATE_REQUEST_CONFLICT',
+      );
     }
-    return res.status(500).json({ message: '核实审批流模板更新状态失败' });
+    return sendSafeServerError(res, '核实审批流模板更新状态失败', 'workflow-templates:update-status', error);
   }
 });
 
@@ -267,14 +279,14 @@ router.post('/', authenticate, requirePermission('system:template'), async (req,
     const clientRequestId = typeof rawClientRequestId === 'string' ? rawClientRequestId.trim().toLowerCase() : '';
 
     if (rawClientRequestId !== undefined && (typeof rawClientRequestId !== 'string' || !UUID_PATTERN.test(clientRequestId))) {
-      return res.status(400).json({ message: '审批流模板请求编号无效' });
+      return sendCompatibleApiError(res, '审批流模板请求编号无效', 400, 'VALIDATION_ERROR');
     }
 
     if (!name) {
-      return res.status(400).json({ message: '模板名称必填' });
+      return sendCompatibleApiError(res, '模板名称必填', 400, 'VALIDATION_ERROR');
     }
     if (Array.isArray(nodes) && !workflowNodesHaveValidTransitions(nodes)) {
-      return res.status(400).json({ message: '审批节点必须使用有效的选题状态转换' });
+      return sendCompatibleApiError(res, '审批节点必须使用有效的选题状态转换', 400, 'INVALID_STATUS');
     }
 
     const requestFingerprint = clientRequestId
@@ -331,19 +343,29 @@ router.post('/', authenticate, requirePermission('system:template'), async (req,
     });
 
     if ('conflict' in creation) {
-      return res.status(409).json({ message: '审批流模板请求编号已用于其他账号或内容，请先核实原请求状态。', code: 'WORKFLOW_TEMPLATE_CREATE_REQUEST_CONFLICT' });
+      return sendCompatibleApiError(
+        res,
+        '审批流模板请求编号已用于其他账号或内容，请先核实原请求状态。',
+        409,
+        'WORKFLOW_TEMPLATE_CREATE_REQUEST_CONFLICT',
+      );
     }
     if ('deleted' in creation) {
-      return res.status(410).json({ message: '该请求对应的审批流模板已删除，不会因为重试而重新创建。', deleted: true });
+      return sendCompatibleApiError(
+        res,
+        '该请求对应的审批流模板已删除，不会因为重试而重新创建。',
+        410,
+        'RESOURCE_NOT_FOUND',
+        { deleted: true },
+      );
     }
 
-    res.json({
-      message: '审批流模板创建成功',
+    return sendSuccess(res, {
       id: creation.id,
       ...(clientRequestId ? { idempotent_replay: creation.replayed } : {}),
-    });
-  } catch {
-    res.status(500).json({ message: '创建审批流模板失败' });
+    }, '审批流模板创建成功');
+  } catch (error) {
+    return sendSafeServerError(res, '创建审批流模板失败', 'workflow-templates:create', error);
   }
 });
 
@@ -355,49 +377,52 @@ router.put('/:id', authenticate, requirePermission('system:template'), async (re
     const clientRequestId = typeof rawClientRequestId === 'string' ? rawClientRequestId.trim().toLowerCase() : '';
 
     if (rawClientRequestId !== undefined && (typeof rawClientRequestId !== 'string' || !UUID_PATTERN.test(clientRequestId))) {
-      return res.status(400).json({ message: '审批流模板更新请求编号无效' });
+      return sendCompatibleApiError(res, '审批流模板更新请求编号无效', 400, 'VALIDATION_ERROR');
     }
 
     if (clientRequestId) {
       const numericTemplateId = Number(templateId);
       if (!Number.isSafeInteger(numericTemplateId) || numericTemplateId <= 0) {
-        return res.status(400).json({ message: '审批流模板 ID 无效' });
+        return sendCompatibleApiError(res, '审批流模板 ID 无效', 400, 'VALIDATION_ERROR');
       }
       if (typeof name !== 'string' || !name.trim() || typeof description !== 'string' || !Array.isArray(nodes)) {
-        return res.status(400).json({ message: '审批流模板更新需要完整的名称、说明和节点列表' });
+        return sendCompatibleApiError(res, '审批流模板更新需要完整的名称、说明和节点列表', 400, 'VALIDATION_ERROR');
       }
       if (!workflowNodesHaveValidTransitions(nodes)) {
-        return res.status(400).json({ message: '审批节点必须使用有效的选题状态转换' });
+        return sendCompatibleApiError(res, '审批节点必须使用有效的选题状态转换', 400, 'INVALID_STATUS');
       }
       const rawBaseFingerprint = req.body?.base_fingerprint;
       if (typeof rawBaseFingerprint !== 'string' || !SHA256_FINGERPRINT_PATTERN.test(rawBaseFingerprint)) {
-        return res.status(400).json({ message: '原审批流模板指纹无效' });
+        return sendCompatibleApiError(res, '原审批流模板指纹无效', 400, 'VALIDATION_ERROR');
       }
       const payload: WorkflowTemplateUpdatePayload = { name, description, nodes: nodes as WorkflowTemplateUpdatePayload['nodes'] };
       try {
         const updated = await updateWorkflowTemplateWithRequest(
           numericTemplateId, Number(req.user!.id), payload, clientRequestId, rawBaseFingerprint,
         );
-        return res.json({
-          message: '审批流模板更新成功',
+        return sendSuccess(res, {
           idempotent_replay: updated.replayed,
-        });
+        }, '审批流模板更新成功');
       } catch (error) {
         if (error instanceof WorkflowTemplateUpdateBaseConflictError) {
-          return res.status(409).json({
-            message: '审批流模板已被其他操作修改，请刷新模板后再保存。',
-            code: 'WORKFLOW_TEMPLATE_UPDATE_BASE_CONFLICT',
-            base_fingerprint: error.currentFingerprint,
-          });
+          return sendCompatibleApiError(
+            res,
+            '审批流模板已被其他操作修改，请刷新模板后再保存。',
+            409,
+            'WORKFLOW_TEMPLATE_UPDATE_BASE_CONFLICT',
+            { base_fingerprint: error.currentFingerprint },
+          );
         }
         if (error instanceof WorkflowTemplateUpdateRequestConflictError) {
-          return res.status(409).json({
-            message: '审批流模板更新请求编号已用于其他账号、模板或内容，请先核实原请求状态。',
-            code: 'WORKFLOW_TEMPLATE_UPDATE_REQUEST_CONFLICT',
-          });
+          return sendCompatibleApiError(
+            res,
+            '审批流模板更新请求编号已用于其他账号、模板或内容，请先核实原请求状态。',
+            409,
+            'WORKFLOW_TEMPLATE_UPDATE_REQUEST_CONFLICT',
+          );
         }
         if (error instanceof WorkflowTemplateUpdateTargetMissingError) {
-          return res.status(404).json({ message: '审批流模板不存在' });
+          return sendCompatibleApiError(res, '审批流模板不存在', 404, 'RESOURCE_NOT_FOUND');
         }
         throw error;
       }
@@ -405,10 +430,10 @@ router.put('/:id', authenticate, requirePermission('system:template'), async (re
 
     const template = await queryOne(`SELECT * FROM workflow_templates WHERE id = ?`, [templateId]);
     if (!template) {
-      return res.status(404).json({ message: '审批流模板不存在' });
+      return sendCompatibleApiError(res, '审批流模板不存在', 404, 'RESOURCE_NOT_FOUND');
     }
     if (Array.isArray(nodes) && !workflowNodesHaveValidTransitions(nodes)) {
-      return res.status(400).json({ message: '审批节点必须使用有效的选题状态转换' });
+      return sendCompatibleApiError(res, '审批节点必须使用有效的选题状态转换', 400, 'INVALID_STATUS');
     }
 
     await runInTransaction(async (tx) => {
@@ -432,9 +457,9 @@ router.put('/:id', authenticate, requirePermission('system:template'), async (re
       }
     });
 
-    res.json({ message: '审批流模板更新成功' });
-  } catch {
-    res.status(500).json({ message: '更新审批流模板失败' });
+    return sendSuccess(res, {}, '审批流模板更新成功');
+  } catch (error) {
+    return sendSafeServerError(res, '更新审批流模板失败', 'workflow-templates:update', error);
   }
 });
 
@@ -444,16 +469,21 @@ router.delete('/:id', authenticate, requirePermission('system:template'), async 
 
     const template = await queryOne(`SELECT * FROM workflow_templates WHERE id = ?`, [templateId]);
     if (!template) {
-      return res.status(404).json({ message: '审批流模板不存在' });
+      return sendCompatibleApiError(res, '审批流模板不存在', 404, 'RESOURCE_NOT_FOUND');
     }
 
     if ((template as Record<string, unknown>).is_default) {
-      return res.status(400).json({ message: '默认审批流模板不可删除' });
+      return sendCompatibleApiError(res, '默认审批流模板不可删除', 400, 'CONFLICT');
     }
 
     const topicCount = await queryOne(`SELECT COUNT(*) as count FROM topics WHERE workflow_template_id = ?`, [templateId]);
     if (topicCount && Number((topicCount as Record<string, unknown>).count) > 0) {
-      return res.status(400).json({ message: `该模板被 ${(topicCount as Record<string, unknown>).count} 个选题使用，请先移除` });
+      return sendCompatibleApiError(
+        res,
+        `该模板被 ${(topicCount as Record<string, unknown>).count} 个选题使用，请先移除`,
+        400,
+        'CONFLICT',
+      );
     }
 
     await runInTransaction(async (tx) => {
@@ -461,9 +491,9 @@ router.delete('/:id', authenticate, requirePermission('system:template'), async 
       await tx.execute(`DELETE FROM workflow_templates WHERE id = ?`, [templateId]);
     });
 
-    res.json({ message: '审批流模板删除成功' });
-  } catch {
-    res.status(500).json({ message: '删除审批流模板失败' });
+    return sendSuccess(res, {}, '审批流模板删除成功');
+  } catch (error) {
+    return sendSafeServerError(res, '删除审批流模板失败', 'workflow-templates:delete', error);
   }
 });
 
@@ -471,10 +501,10 @@ router.get('/topic/:topicId/records', authenticate, async (req, res) => {
   try {
     const topic = await getTopicScopeById(req.params.topicId);
     if (!topic) {
-      return res.status(404).json({ message: '选题不存在' });
+      return sendCompatibleApiError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
     }
     if (!canAccessTopic(req.user, topic)) {
-      return res.status(403).json({ message: '无权限查看该审批记录' });
+      return sendCompatibleApiError(res, '无权限查看该审批记录', 403, 'PERMISSION_DENIED');
     }
 
     const records = await queryAll(`
@@ -486,9 +516,9 @@ router.get('/topic/:topicId/records', authenticate, async (req, res) => {
       ORDER BY ar.created_at DESC
     `, [req.params.topicId]);
 
-    res.json(records);
-  } catch {
-    res.status(500).json({ message: '获取审批记录失败' });
+    sendSuccess(res, records);
+  } catch (error) {
+    sendSafeServerError(res, '获取审批记录失败', 'workflow-templates:topic-records', error);
   }
 });
 
@@ -499,37 +529,37 @@ router.post('/topic/:topicId/approve', authenticate, async (req, res) => {
     const approverId = req.user?.id;
 
     if (!node_id || status === undefined || status === null || status === '') {
-      return res.status(400).json({ message: '节点ID和状态必填' });
+      return sendCompatibleApiError(res, '节点ID和状态必填', 400, 'VALIDATION_ERROR');
     }
     if (typeof status !== 'string' || !APPROVAL_OUTCOMES.has(status)) {
-      return res.status(400).json({ message: '审批结果无效' });
+      return sendCompatibleApiError(res, '审批结果无效', 400, 'INVALID_STATUS');
     }
 
     const topic = await getTopicScopeById(topicId);
     if (!topic) {
-      return res.status(404).json({ message: '选题不存在' });
+      return sendCompatibleApiError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
     }
 
     const node = await getWorkflowNodeById(node_id);
     if (!node) {
-      return res.status(404).json({ message: '审批节点不存在' });
+      return sendCompatibleApiError(res, '审批节点不存在', 404, 'RESOURCE_NOT_FOUND');
     }
 
     if (!isPrivilegedUser(req.user) && !canAccessTopic(req.user, topic)) {
-      return res.status(403).json({ message: '无权限审批该选题' });
+      return sendCompatibleApiError(res, '无权限审批该选题', 403, 'PERMISSION_DENIED');
     }
 
     const canApprove = await canApproveWorkflowNode(req.user, topicId, node_id);
     if (!canApprove) {
-      return res.status(403).json({ message: '当前用户不是该节点的合法审批人' });
+      return sendCompatibleApiError(res, '当前用户不是该节点的合法审批人', 403, 'PERMISSION_DENIED');
     }
 
     if (topic.workflow_template_id && node.template_id && Number(topic.workflow_template_id) !== Number(node.template_id)) {
-      return res.status(400).json({ message: '审批节点不属于当前选题绑定的审批流模板' });
+      return sendCompatibleApiError(res, '审批节点不属于当前选题绑定的审批流模板', 400, 'INVALID_STATUS');
     }
 
     if (node.status_from && node.status_from !== String(topic.status || '')) {
-      return res.status(400).json({ message: '当前选题状态与审批节点不匹配' });
+      return sendCompatibleApiError(res, '当前选题状态与审批节点不匹配', 400, 'INVALID_STATUS');
     }
 
     const recentShadowLogs = await queryAll<{
@@ -624,18 +654,20 @@ router.post('/topic/:topicId/approve', authenticate, async (req, res) => {
         }, 'api.workflow.shadow_log_failed');
       }
 
-      return res.status(400).json({
-        message: 'Workflow policy rejected this approval action',
-        workflowDecision: {
+      return sendCompatibleApiError(
+        res,
+        'Workflow policy rejected this approval action',
+        400,
+        'PERMISSION_DENIED',
+        { workflowDecision: {
           mode: WORKFLOW_ENGINE_MODE,
           allowed: false,
           reason: strictReason || 'strict mode - blocked by workflow policy',
           transition: runtimeApproval.transition,
           approve: runtimeApproval.approve,
           decision: runtimeApproval.decision || null,
-        },
-        explainability,
-      });
+        }, explainability },
+      );
     }
 
     const transition = await runInTransaction(async (tx) => {
@@ -676,15 +708,17 @@ router.post('/topic/:topicId/approve', authenticate, async (req, res) => {
     });
 
     if (!transition.ok) {
-      return res.status(409).json({
-        message: transition.reason === 'stale-stage'
+      return sendCompatibleApiError(
+        res,
+        transition.reason === 'stale-stage'
           ? '选题阶段已发生变化，请刷新后重新审批'
           : '仍有发布任务待处理，暂不能完成选题',
-      });
+        409,
+        'CONFLICT',
+      );
     }
 
-    res.json({
-      message: '审批操作成功',
+    const approvalResult = {
       workflowDecision: runtimeApproval.decision.suggestedTransition && runtimeApproval.decision.confidence > 0.8
         ? {
             mode: WORKFLOW_ENGINE_MODE,
@@ -694,9 +728,10 @@ router.post('/topic/:topicId/approve', authenticate, async (req, res) => {
           }
         : undefined,
       explainability,
-    });
-  } catch {
-    res.status(500).json({ message: '审批操作失败' });
+    };
+    return sendSuccess(res, approvalResult, '审批操作成功', 200, approvalResult);
+  } catch (error) {
+    return sendSafeServerError(res, '审批操作失败', 'workflow-templates:approve', error);
   }
 });
 

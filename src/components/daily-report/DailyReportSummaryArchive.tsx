@@ -6,7 +6,7 @@ import { getUsers } from '../../api/users';
 import type { User } from '../../types';
 import { ActionButton, EmptyState, GlassPanel } from '../studio';
 import SummaryArchiveDetailModal from './SummaryArchiveDetailModal';
-import { dateKeyBjt } from '@shared/time';
+import { addBjtCalendarDays, dateKeyBjt, isBjtDateKey, yearMonthBjt } from '@shared/time';
 import { formatBeijingTime } from '../../lib/utils';
 import ErrorState from '../common/ErrorState';
 import { dailyReportStatusLabel } from './dailyReportStatusLabel';
@@ -20,14 +20,17 @@ export function SummaryArchiveContent({ record }: { record: MonthlyRecord | Year
 }
 
 export default function DailyReportSummaryArchive({ canViewArchive, canViewOwnDaily, onView }: Props) {
-  const now = new Date();
+  const [initialCalendar] = useState(() => {
+    const today = dateKeyBjt();
+    return { today, yearMonth: yearMonthBjt(today) };
+  });
   const [searchParams] = useSearchParams();
   const requestedDate = searchParams.get('date') || '';
   const requestedUserId = searchParams.get('userId') || '';
   const [kind, setKind] = useState<ArchiveKind>('daily');
-  const [year, setYear] = useState(now.getFullYear());
-  const [start, setStart] = useState(requestedDate || dateKeyBjt(new Date(now.getTime() - 6 * 86400000)));
-  const [end, setEnd] = useState(requestedDate || dateKeyBjt(now));
+  const [year, setYear] = useState(initialCalendar.yearMonth.year);
+  const [start, setStart] = useState(requestedDate || addBjtCalendarDays(initialCalendar.today, -6));
+  const [end, setEnd] = useState(requestedDate || initialCalendar.today);
   const [userId, setUserId] = useState(canViewArchive ? requestedUserId : '');
   const [users, setUsers] = useState<User[]>([]);
   const userDirectoryRequestRef = useRef(0);
@@ -40,7 +43,7 @@ export default function DailyReportSummaryArchive({ canViewArchive, canViewOwnDa
   const [loadError, setLoadError] = useState('');
 
   useEffect(() => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(requestedDate)) return;
+    if (!isBjtDateKey(requestedDate)) return;
     setStart(requestedDate);
     setEnd(requestedDate);
     if (canViewArchive && requestedUserId) setUserId(requestedUserId);

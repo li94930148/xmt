@@ -2,6 +2,7 @@ import type { Browser, BrowserContext } from 'playwright';
 import type { NormalizedVideoSnapshot, SocialAccount } from '@shared/types/social-review';
 import { decryptCredentialStorageState, getActiveCredentialByRef } from './credentials.js';
 import { beijingNow, execute, queryOne } from '../../database/utils.js';
+import { readSocialReviewRuntimeConfig } from '../../config/social-review-runtime.js';
 
 const CONTENT_URL = 'https://creator.douyin.com/creator-micro/data-center/content';
 const OPERATION_URL = 'https://creator.douyin.com/creator-micro/data-center/operation';
@@ -69,7 +70,7 @@ export async function collectDouyinPerformanceMetrics(account: SocialAccount, vi
   if (account.platform !== 'douyin' || !account.credential_ref || !targetIds.size) return result;
   const credential = await getActiveCredentialByRef(account.credential_ref);
   const { chromium } = await import('playwright');
-  const browser = await chromium.launch({ headless: process.env.SOCIAL_COLLECT_HEADLESS !== 'false' });
+  const browser = await chromium.launch({ headless: readSocialReviewRuntimeConfig().collectHeadless });
   let context: BrowserContext | null = null;
   try {
     context = await browser.newContext({ storageState: state(await decryptCredentialStorageState(credential)) });

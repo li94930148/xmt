@@ -64,7 +64,7 @@ function metricForWrite(incoming: unknown, existing: unknown) {
 }
 
 function performanceDiagnostics(result: DouyinPerformanceSyncResult): SocialCollectDiagnostic[] {
-  const at = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  const at = formatBjtDatabase();
   return [
     { type: 'performance_api_called', message: '已调用作品性能指标接口。', count: result.apiCalled ? 1 : 0, at, safePathname: '/janus/douyin/creator/data/item_analysis/item_performance' },
     { type: 'performance_item_count', message: '作品性能接口返回作品数量。', count: result.itemCount, at },
@@ -295,7 +295,7 @@ export async function runSocialCollection(accountId: number, options: SocialColl
       videoCount: videos.length,
       insertCount: Number(snapshot.insertCount || 0),
       updateCount: Number(snapshot.updateCount || 0),
-      diagnostics: [...(result.diagnostics || []), ...(performance ? performanceDiagnostics(performance) : []), ...(interactions ? [{ type: 'interaction_sync_summary' as SocialCollectDiagnostic['type'], message: '作品互动指标同步摘要。', count: interactions.interaction_sync_summary.matched, at: new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }), safePathname: '/web/api/creator/item/list', interactionSyncSummary: interactions.interaction_sync_summary } as SocialCollectDiagnostic] : [])],
+      diagnostics: [...(result.diagnostics || []), ...(performance ? performanceDiagnostics(performance) : []), ...(interactions ? [{ type: 'interaction_sync_summary' as SocialCollectDiagnostic['type'], message: '作品互动指标同步摘要。', count: interactions.interaction_sync_summary.matched, at: formatBjtDatabase(), safePathname: '/web/api/creator/item/list', interactionSyncSummary: interactions.interaction_sync_summary } as SocialCollectDiagnostic] : [])],
     };
   } catch (error) {
     const safeMessage = sanitizeErrorMessage(error);

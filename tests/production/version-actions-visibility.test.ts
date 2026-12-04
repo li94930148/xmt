@@ -4,7 +4,8 @@ import path from 'node:path';
 import { describe, it } from 'vitest';
 
 const root = path.resolve(import.meta.dirname, '../..');
-const source = fs.readFileSync(path.join(root, 'src/pages/ProductionDetail.tsx'), 'utf8');
+const pageSource = fs.readFileSync(path.join(root, 'src/pages/ProductionDetail.tsx'), 'utf8');
+const source = fs.readFileSync(path.join(root, 'src/pages/production/ProductionVersionSidebar.tsx'), 'utf8');
 const buttonSource = fs.readFileSync(
   path.join(root, 'src/features/reactbits-appearance/ReactBitsButtonSlot.tsx'),
   'utf8',
@@ -21,7 +22,7 @@ function extractVersionActionBlock() {
 function testVersionActionsNotHiddenByBreakpoint() {
   assert.ok(
     !/showSidebar \? 'flex' : 'hidden'/.test(source),
-    '版本侧栏禁止再用 hidden/xl:flex 在小屏隐藏核心操作',
+    '版本操作不得随历史列表折叠隐藏',
   );
   assert.ok(!source.includes('flex-col xl:flex'), '禁止 xl:flex 强制显示/隐藏侧栏');
   assert.ok(source.includes('flex flex-col self-start overflow-visible'), '版本侧栏应始终可见且不裁切');
@@ -44,21 +45,27 @@ function testButtonsMayShrinkNotClip() {
 
 function testPermissionRulesPreserved() {
   assert.ok(
-    /const canEditProduction = production\?\.can_edit === true/.test(source),
+    /const canEditProduction = production\?\.can_edit === true/.test(pageSource),
     '编辑范围应以详情 API 返回的服务端 can_edit 结果为准',
   );
   assert.ok(
-    /hasPermission\('production:update'\)/.test(source) && /selectedVersionId === 'current'/.test(source) && /!superseded/.test(source),
+    /hasPermission\('production:update'\)/.test(pageSource) && /selectedVersionId === 'current'/.test(pageSource) && /!superseded/.test(pageSource),
     '正文写入必须同时要求 production:update、服务端编辑范围、当前版本且未被替代',
   );
-  assert.ok(source.includes('!canEditSelectedVersion || superseded'), '保存操作仍须校验权限和过期状态');
-  assert.ok(source.includes('当前账号缺少创作更新权限'), '缺少 production:update 时要说明具体只读原因');
-  assert.ok(source.includes('当前显示的是历史版本，仅供查看'), '历史稿件要说明当前只读的是非当前版本');
-  assert.ok(source.includes('当前账号不在这篇稿件的编辑范围内'), '无服务端稿件编辑范围时要说明具体只读原因');
-  assert.ok(source.includes('当前版本已被替代，仅可查看'), '协作中被新版本替代的稿件要明确说明只读状态');
-  assert.ok(!source.includes('协同自动同步'), '只读稿件不能显示协同自动同步的保存承诺');
-  assert.ok(source.includes("editData.status === 'draft'"), '保留提交审核状态判断');
-  assert.ok(source.includes("handleVersionedSave('major')"), '保留另开新版业务入口');
+  const mutationSource = fs.readFileSync(
+    path.join(root, 'src/pages/production/productionDetailMutationHandlers.ts'),
+    'utf8',
+  );
+  assert.ok(mutationSource.includes('!canEditSelectedVersion || superseded'), '保存操作仍须校验权限和过期状态');
+  assert.ok(pageSource.includes('当前账号缺少创作更新权限'), '缺少 production:update 时要说明具体只读原因');
+  assert.ok(pageSource.includes('当前显示的是历史版本，仅供查看'), '历史稿件要说明当前只读的是非当前版本');
+  assert.ok(pageSource.includes('当前账号不在这篇稿件的编辑范围内'), '无服务端稿件编辑范围时要说明具体只读原因');
+  assert.ok(pageSource.includes('当前版本已被替代，仅可查看'), '协作中被新版本替代的稿件要明确说明只读状态');
+  assert.ok(!pageSource.includes('协同自动同步'), '只读稿件不能显示协同自动同步的保存承诺');
+  assert.ok(pageSource.includes("editData.status === 'draft'"), '保留提交审核状态判断');
+  assert.ok(source.includes("onVersionedSave('major')"), '侧栏仍提供另开新版操作');
+  assert.ok(pageSource.includes('onVersionedSave={(action)'), '页面将版本操作连接到独立写入处理器');
+  assert.ok(mutationSource.includes("versionAction === 'major'"), '写入处理器保留另开新版业务分支');
 }
 
 function testNoViewportWidthGatingForActions() {

@@ -4,28 +4,44 @@ import os from 'node:os';
 import path from 'node:path';
 import bcrypt from 'bcrypt';
 import express, { type Request, type Response } from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
-const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-auth-v1-'));
-process.env.XMT_DB_PATH = path.join(tempDirectory, 'auth-v1.test.db');
-process.env.JWT_SECRET = 'auth-v1-test-secret';
-process.env.JWT_V1_ISSUER = 'xmt-auth-v1-test';
-process.env.JWT_V1_AUDIENCE = 'xmt-auth-v1-test-clients';
+test('Auth V1 rollout, sessions, refresh rotation, and legacy compatibility remain isolated', async () => withSanitizedTestEnvironment(async () => {
+  let tempDirectory = '';
+  let closeDatabase: (() => void | Promise<void>) | undefined;
+  let disabledServer: Server | null = null;
+  let enabledServer: Server | null = null;
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
-const { executeInsert, queryOne } = await import('../../api/database/utils.js');
-const { requestId } = await import('../../api/middleware/request-id.js');
-const { createAuthV1Module, isAuthV1Enabled } = await import('../../api/modules/auth/v1/index.js');
-const { sendV1Error } = await import('../../api/utils/response.js');
-const { default: legacyAuthRoutes } = await import('../../api/routes/auth.js');
-const {
-  loginV1ResponseSchema,
-  refreshResponseSchema,
-  sessionResponseSchema,
-} = await import('../../shared/schema/auth.schema.js');
-const { apiErrorSchema } = await import('../../shared/schema/error.schema.js');
-const { verifyAccessTokenV1, verifyToken } = await import('../../api/modules/auth/token.service.js');
+  try {
+    tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-auth-v1-'));
+    process.env.XMT_DB_PATH = path.join(tempDirectory, 'auth-v1.test.db');
+    process.env.JWT_SECRET = 'auth-v1-test-secret';
+    process.env.JWT_V1_ISSUER = 'xmt-auth-v1-test';
+    process.env.JWT_V1_AUDIENCE = 'xmt-auth-v1-test-clients';
 
-await initDatabase();
+    const databaseModule = await import('../../api/database/db.js');
+    closeDatabase = databaseModule.closeDatabase;
+    const [databaseUtils, requestIdModule, authV1, responseUtils, legacyRoutes, authSchemas, errorSchemas, tokenService] = await Promise.all([
+      import('../../api/database/utils.js'),
+      import('../../api/middleware/request-id.js'),
+      import('../../api/modules/auth/v1/index.js'),
+      import('../../api/utils/response.js'),
+      import('../../api/routes/auth.js'),
+      import('../../shared/schema/auth.schema.js'),
+      import('../../shared/schema/error.schema.js'),
+      import('../../api/modules/auth/token.service.js'),
+    ]);
+    const { executeInsert, queryOne } = databaseUtils;
+    const { requestId } = requestIdModule;
+    const { createAuthV1Module, isAuthV1Enabled } = authV1;
+    const { sendV1Error } = responseUtils;
+    const legacyAuthRoutes = legacyRoutes.default;
+    const { loginV1ResponseSchema, refreshResponseSchema, sessionResponseSchema } = authSchemas;
+    const { apiErrorSchema } = errorSchemas;
+    const { verifyAccessTokenV1, verifyToken } = tokenService;
+    await databaseModule.initDatabase();
 
 const password = 'auth-v1-password';
 const passwordHash = await bcrypt.hash(password, 10);
@@ -75,10 +91,6 @@ async function postJson(url: string, body: Record<string, unknown>, accessToken?
   });
 }
 
-let disabledServer: ReturnType<typeof startApp> | null = null;
-let enabledServer: ReturnType<typeof startApp> | null = null;
-
-try {
   assert.equal(isAuthV1Enabled({ XMT_AUTH_V1_ENABLED: undefined, NODE_ENV: 'test' }), false);
   assert.equal(isAuthV1Enabled({ XMT_AUTH_V1_ENABLED: 'true', NODE_ENV: 'test' }), true);
   assert.equal(isAuthV1Enabled({ XMT_AUTH_V1_ENABLED: 'true', NODE_ENV: 'production' }), false);
@@ -239,10 +251,10 @@ try {
   assert.equal((legacyPayload.exp ?? 0) - (legacyPayload.iat ?? 0), 7 * 24 * 60 * 60);
   assert.equal(legacyPayload.sid, undefined);
 
-  console.log('Auth v1 experimental HTTP tests passed');
 } finally {
-  if (disabledServer) await close(disabledServer);
-  if (enabledServer) await close(enabledServer);
-  closeDatabase();
-  fs.rmSync(tempDirectory, { recursive: true, force: true });
+    if (disabledServer?.listening) await new Promise<void>((resolve, reject) => disabledServer?.close(error => error ? reject(error) : resolve()));
+    if (enabledServer?.listening) await new Promise<void>((resolve, reject) => enabledServer?.close(error => error ? reject(error) : resolve()));
+    await closeDatabase?.();
+    if (tempDirectory) fs.rmSync(tempDirectory, { recursive: true, force: true });
 }
+}));

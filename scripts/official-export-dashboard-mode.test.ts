@@ -1,16 +1,30 @@
-import assert from 'node:assert/strict';
+import { describe, expect, test } from 'vitest';
 import { officialDashboardMode, officialReconciliationSummary, reconcileOfficialMetric } from '../api/services/douyinDataCenter.js';
 
-assert.equal(officialDashboardMode(undefined), 'official_preferred');
-assert.equal(officialDashboardMode('existing_only'), 'existing_only');
-assert.equal(officialDashboardMode('shadow_compare'), 'shadow_compare');
-assert.equal(officialDashboardMode('official_preferred'), 'official_preferred');
-assert.equal(officialDashboardMode('unsafe-value'), 'official_preferred');
-assert.equal(reconcileOfficialMetric(1, 1), 'matched');
-assert.equal(reconcileOfficialMetric(1, 2), 'different');
-assert.equal(reconcileOfficialMetric(1, null), 'existing_only');
-assert.equal(reconcileOfficialMetric(null, 1), 'official_only');
-assert.equal(reconcileOfficialMetric(null, null), 'not_comparable');
-assert.deepEqual(officialReconciliationSummary(1, 2), { comparable: true, status: 'different' });
-assert.deepEqual(officialReconciliationSummary(1, null), { comparable: false, status: 'existing_only' });
-console.log('官方导出仪表盘模式测试通过：官方优先默认、显式回退、影子对账状态和白名单。');
+
+describe('official export dashboard mode', () => {
+  test.each([
+    [undefined, 'official_preferred'],
+    ['existing_only', 'existing_only'],
+    ['shadow_compare', 'shadow_compare'],
+    ['official_preferred', 'official_preferred'],
+    ['unsafe-value', 'official_preferred'],
+  ])('resolves mode %s to %s', (value, expected) => {
+    expect(officialDashboardMode(value)).toBe(expected);
+  });
+
+  test.each([
+    [1, 1, 'matched'],
+    [1, 2, 'different'],
+    [1, null, 'existing_only'],
+    [null, 1, 'official_only'],
+    [null, null, 'not_comparable'],
+  ])('classifies official/existing metric pair (%s, %s)', (existing, official, expected) => {
+    expect(reconcileOfficialMetric(existing, official)).toBe(expected);
+  });
+
+  test('returns comparable and unavailable reconciliation summaries', () => {
+    expect(officialReconciliationSummary(1, 2)).toEqual({ comparable: true, status: 'different' });
+    expect(officialReconciliationSummary(1, null)).toEqual({ comparable: false, status: 'existing_only' });
+  });
+});

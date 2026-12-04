@@ -7,7 +7,8 @@ import { canonicalizeDouyinWorks } from './canonicalWorks.js';
 import { buildCreatorTopicSuggestions } from './creatorTopicSuggestions.js';
 import { reconcilePublishingDouyinLinks } from './publishingDouyinLink.js';
 import { apiLogger } from '../observability/logger.js';
-import { dateKeyBjt, formatBjtDatabase, parseStoredBjt } from '../../shared/time/index.js';
+import { addBjtCalendarDays, dateKeyBjt, formatBjtDatabase, isBjtDateKey, parseStoredBjt } from '../../shared/time/index.js';
+import { readDouyinRuntimeConfig } from '../config/douyin-runtime.js';
 
 type JsonRecord = Record<string, unknown>;
 type AgentIdentity = { id: number; user_id: number; platform: string; account_id: string };
@@ -32,20 +33,13 @@ const metricObserved = (work: NormalizedDouyinWork, keys: string[]) => {
   const source = metrics as JsonRecord;
   return keys.some((key) => Object.prototype.hasOwnProperty.call(source, key) && source[key] !== null && source[key] !== undefined && source[key] !== '');
 };
-const shanghaiDate = (value: string) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(value));
 function storedBeijingDateKey(value: unknown) {
   if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Date)) return null;
   const instant = parseStoredBjt(value);
   return instant ? dateKeyBjt(instant) : null;
 }
 const days = (period: Period) => ({ '7d': 7, '30d': 30, '90d': 90 })[period];
-export const isOfficialCalendarDate = (value: unknown): value is string => {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const [year, month, day] = value.split('-').map(Number);
-  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
-  const monthDays = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  return month >= 1 && month <= 12 && day >= 1 && day <= monthDays[month - 1];
-};
+export const isOfficialCalendarDate = isBjtDateKey;
 const strictCollectionTime = (value: unknown): Date | null => {
   if (typeof value !== 'string') return null;
   const match = value.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-](\d{2}):(\d{2}))$/);
@@ -55,18 +49,14 @@ const strictCollectionTime = (value: unknown): Date | null => {
   return Number.isFinite(date.getTime()) ? date : null;
 };
 export const officialCollectionTimeIsValid = (value: unknown): boolean => strictCollectionTime(value) !== null;
-const shiftCalendarDate = (value: string, offset: number) => {
-  const [year, month, day] = value.split('-').map(Number);
-  return new Date(Date.UTC(year, month - 1, day + offset)).toISOString().slice(0, 10);
-};
 export function expectedOfficialDailyDates(period: OfficialDailyPeriod, collectedAt: unknown): string[] | null {
   const collectedDate = strictCollectionTime(collectedAt);
   if (!collectedDate) return null;
-  const beijingToday = shanghaiDate(collectedDate.toISOString());
+  const beijingToday = dateKeyBjt(collectedDate.toISOString());
   const count = period === 'yesterday' ? 1 : period === '7d' ? 7 : 30;
-  const end = period === 'yesterday' ? shiftCalendarDate(beijingToday, -1) : beijingToday;
-  const start = shiftCalendarDate(end, -(count - 1));
-  return Array.from({ length: count }, (_, index) => shiftCalendarDate(start, index));
+  const end = period === 'yesterday' ? addBjtCalendarDays(beijingToday, -1) : beijingToday;
+  const start = addBjtCalendarDays(end, -(count - 1));
+  return Array.from({ length: count }, (_, index) => addBjtCalendarDays(start, index));
 }
 export function officialDailyWindowIsValid(period: OfficialDailyPeriod, dates: readonly unknown[], collectedAt: unknown): boolean {
   const expected = expectedOfficialDailyDates(period, collectedAt);
@@ -93,8 +83,9 @@ export function validatedCoverAsset(asset: NormalizedDouyinWork['cover_asset']) 
   return validMagic && bytes.byteLength === asset.size_bytes && sha256 === asset.sha256.toLowerCase() ? { ...asset, bytes } : null;
 }
 
-export function officialDashboardMode(value = process.env.XMT_CREATOR_OFFICIAL_DASHBOARD_MODE): OfficialDashboardMode {
-  return value === 'existing_only' || value === 'shadow_compare' ? value : 'official_preferred';
+export function officialDashboardMode(value?: string): OfficialDashboardMode {
+  const configuredValue = value ?? readDouyinRuntimeConfig().officialDashboardMode;
+  return configuredValue === 'existing_only' || configuredValue === 'shadow_compare' ? configuredValue : 'official_preferred';
 }
 export function reconcileOfficialMetric(existingValue: number | null, officialValue: number | null): OfficialReconciliationStatus {
   if (existingValue === null && officialValue === null) return 'not_comparable';
@@ -210,8 +201,8 @@ function officialDailyMetricsAreComplete(rows: Record<string, unknown>[], dates:
 }
 
 function expectedBeijingTrendDates(period: Period, now = new Date()): string[] {
-  const beijingToday = shanghaiDate(now.toISOString());
-  return Array.from({ length: days(period) }, (_, index) => shiftCalendarDate(beijingToday, index - (days(period) - 1)));
+  const beijingToday = dateKeyBjt(now.toISOString());
+  return Array.from({ length: days(period) }, (_, index) => addBjtCalendarDays(beijingToday, index - (days(period) - 1)));
 }
 
 function validateOfficialTrend90(rows: Record<string, unknown>[], now = new Date()): { valid: true; points: OfficialDailyPoint[] } | { valid: false } {
@@ -397,7 +388,7 @@ export async function persistNormalizedDouyinSync(agent: AgentIdentity, payload:
     const aggregate = await tx.queryOne<{ play_count: number; like_count: number; comment_count: number; share_count: number; works_count: number }>(`SELECT COUNT(*) works_count,COALESCE(SUM(play_count),0) play_count,COALESCE(SUM(like_count),0) like_count,COALESCE(SUM(comment_count),0) comment_count,COALESCE(SUM(share_count),0) share_count FROM douyin_works WHERE account_id=?`, [account.id]);
     await tx.execute(`INSERT INTO douyin_daily_snapshots(account_id,snapshot_date,fans_count,fans_count_available,works_count,play_count,like_count,comment_count,share_count)
       VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,snapshot_date) DO UPDATE SET fans_count=CASE WHEN excluded.fans_count_available=1 THEN excluded.fans_count ELSE douyin_daily_snapshots.fans_count END,fans_count_available=MAX(douyin_daily_snapshots.fans_count_available,excluded.fans_count_available),works_count=excluded.works_count,play_count=excluded.play_count,like_count=excluded.like_count,comment_count=excluded.comment_count,share_count=excluded.share_count`,
-      [account.id, shanghaiDate(snapshotTime), normalized.account.fans_count, Number(normalized.account.fans_count_available), number(aggregate?.works_count), number(aggregate?.play_count), number(aggregate?.like_count), number(aggregate?.comment_count), number(aggregate?.share_count)]);
+      [account.id, dateKeyBjt(snapshotTime), normalized.account.fans_count, Number(normalized.account.fans_count_available), number(aggregate?.works_count), number(aggregate?.play_count), number(aggregate?.like_count), number(aggregate?.comment_count), number(aggregate?.share_count)]);
     await tx.execute(`INSERT INTO douyin_sync_logs(account_id,sync_type,status,message,sync_time,api_count,success_count,failed_count,error_message,task_id)
       VALUES(?,?,?,?,?,?,?,?,?,?)`, [account.id, 'agent_incremental', normalized.works.length ? 'success' : 'failed', `标准化作品 ${normalized.works.length} 条`, snapshotTime, normalized.api_count, normalized.works.length, normalized.rejected_count, normalized.works.length ? null : '未从真实接口响应中识别到合法 aweme_list 作品', taskId]);
     return { account_id: account.id, creator_account_id: creatorAccount.id, works: normalized.works.length, api_count: normalized.api_count, rejected_count: normalized.rejected_count };
@@ -487,7 +478,7 @@ async function persistValidatedDouyinContract(agent: AgentIdentity, normalized: 
     const aggregate = await tx.queryOne<{ play_count: number; like_count: number; comment_count: number; share_count: number; works_count: number }>(`SELECT COUNT(*) works_count,COALESCE(SUM(play_count),0) play_count,COALESCE(SUM(like_count),0) like_count,COALESCE(SUM(comment_count),0) comment_count,COALESCE(SUM(share_count),0) share_count FROM douyin_works WHERE account_id=?`, [account.id]);
     await tx.execute(`INSERT INTO douyin_daily_snapshots(account_id,snapshot_date,fans_count,fans_count_available,works_count,play_count,like_count,comment_count,share_count)
       VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(account_id,snapshot_date) DO UPDATE SET fans_count=CASE WHEN excluded.fans_count_available=1 THEN excluded.fans_count ELSE douyin_daily_snapshots.fans_count END,fans_count_available=MAX(douyin_daily_snapshots.fans_count_available,excluded.fans_count_available),works_count=excluded.works_count,play_count=excluded.play_count,like_count=excluded.like_count,comment_count=excluded.comment_count,share_count=excluded.share_count`,
-      [account.id, shanghaiDate(snapshotTime), normalized.account.fans_count, Number(normalized.account.fans_count_available), number(aggregate?.works_count), number(aggregate?.play_count), number(aggregate?.like_count), number(aggregate?.comment_count), number(aggregate?.share_count)]);
+      [account.id, dateKeyBjt(snapshotTime), normalized.account.fans_count, Number(normalized.account.fans_count_available), number(aggregate?.works_count), number(aggregate?.play_count), number(aggregate?.like_count), number(aggregate?.comment_count), number(aggregate?.share_count)]);
     const status = normalized.works.length ? 'success' : 'failed';
     await tx.execute(`INSERT INTO douyin_sync_logs(account_id,sync_type,status,message,sync_time,api_count,success_count,failed_count,error_message,task_id,contract_version,collection_mode,snapshot_id,summary_json)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [account.id, 'agent_incremental', status, `标准化作品 ${normalized.works.length} 条`, snapshotTime, normalized.summary.raw_response_count, normalized.summary.normalized_success_count, normalized.summary.rejected_count, status === 'failed' ? '未收到合法 DouyinWorkInput' : null, taskId, normalized.contract_version, normalized.collection_mode, normalized.snapshot_id, JSON.stringify(normalized.summary)]);
@@ -760,7 +751,7 @@ export async function getDouyinTrends(creatorAccountId: number, period: Period) 
             OR (julianday(newer.collected_at)=julianday(observation.collected_at) AND newer.id>observation.id))
       )
     ORDER BY observation.metric_date ASC,observation.metric_code ASC`,
-  [creatorAccountId,trendDates[0],shiftCalendarDate(trendDates[trendDates.length - 1],1)]) : [];
+  [creatorAccountId,trendDates[0],addBjtCalendarDays(trendDates[trendDates.length - 1],1)]) : [];
   const history90 = period === '90d' && hasOfficialHistory ? validateOfficialTrend90(historyRows, trendNow) : null;
   if (history90?.valid === false) return {
     period,
@@ -842,15 +833,15 @@ export async function getDouyinReportData(creatorAccountId: number, type: Report
   const validFanSnapshots = snapshots.filter(row => number(row.fans_count_available) === 1);
   const latestFanSnapshot = validFanSnapshots.at(-1) || null;
   const officialEndDate = officialDaily?.valid ? officialDaily.points.at(-1)?.metric_date : undefined;
-  const fallbackEndDate = shanghaiDate(asOf.toISOString());
+  const fallbackEndDate = dateKeyBjt(asOf.toISOString());
   const fallbackReportDates = Array.from({ length: periodDays }, (_, index) =>
-    shiftCalendarDate(fallbackEndDate, index - (periodDays - 1)),
+    addBjtCalendarDays(fallbackEndDate, index - (periodDays - 1)),
   );
   const officialReportDates = officialDaily?.valid ? officialDaily.points.map(point => point.metric_date) : [];
   const reportDates = officialReportDates.length ? officialReportDates : fallbackReportDates;
-  const periodStartDate = reportDates[0] ?? shiftCalendarDate(shanghaiDate(asOf.toISOString()), -(periodDays - 1));
-  const anchorDate = reportDates.at(-1) ?? shanghaiDate(asOf.toISOString());
-  const baselineDate = shiftCalendarDate(periodStartDate, -1);
+  const periodStartDate = reportDates[0] ?? addBjtCalendarDays(dateKeyBjt(asOf.toISOString()), -(periodDays - 1));
+  const anchorDate = reportDates.at(-1) ?? dateKeyBjt(asOf.toISOString());
+  const baselineDate = addBjtCalendarDays(periodStartDate, -1);
   const boundary = Date.parse(`${baselineDate}T00:00:00.000Z`);
   const startCandidate = snapshots.filter((row) => new Date(String(row.snapshot_date)).getTime() <= boundary).at(-1) || null;
   const start = startCandidate && boundary - new Date(String(startCandidate.snapshot_date)).getTime() <= 2 * 86400000 ? startCandidate : null;

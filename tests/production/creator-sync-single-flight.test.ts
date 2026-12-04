@@ -6,8 +6,12 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@libsql/client';
+import { test } from 'vitest';
 import { parseStoredBjt } from '../../shared/time/index.js';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('Creator Agent sync claims are single-flight across concurrent processes', async () =>
+  withSanitizedTestEnvironment(async () => {
 const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-creator-sync-single-flight-'));
 const databasePath = path.join(temporaryDirectory, 'creator-sync.test.db');
 process.env.XMT_DB_PATH = databasePath;
@@ -146,3 +150,6 @@ try {
   closeDatabase();
   fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

@@ -2,19 +2,31 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
 import bcrypt from 'bcrypt';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('auth legacy behavior freeze', async () => {
+  await withSanitizedTestEnvironment(async () => {
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-auth-'));
+let server: Server | undefined;
+let closeDatabase: (() => void) | undefined;
+
+try {
 process.env.XMT_DB_PATH = path.join(tempDirectory, 'auth.test.db');
 process.env.JWT_SECRET = 'auth-freeze-test-secret';
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+const { initDatabase, closeDatabase: closeDatabaseConnection } = await import('../../api/database/db.js');
+closeDatabase = closeDatabaseConnection;
 const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
-const { authenticate } = await import('../../api/middleware/auth.js');
+const { authenticate, requireRole } = await import('../../api/middleware/auth.js');
+const { requireAllPermissions } = await import('../../api/middleware/permissions.js');
 const { passwordChangeLimiter } = await import('../../api/middleware/rateLimit.js');
 const { signToken, verifyToken } = await import('../../api/utils/jwt.js');
 const { default: authRoutes } = await import('../../api/routes/auth.js');
+const { authRolloutGovernanceRouter } = await import('../../api/modules/auth/rollout/auth-rollout.routes.js');
 
 await initDatabase();
 
@@ -25,6 +37,11 @@ const enabledUserId = await executeInsert(
    VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ['auth-freeze-user', passwordHash, 'auth-freeze@example.invalid', 'member', 'Auth Freeze', 1, 1],
 );
+const roleCheckUserId = await executeInsert(
+  `INSERT INTO users (username, password, email, role, name, enabled, force_change_password)
+   VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ['auth-role-check-user', passwordHash, 'auth-role-check@example.invalid', 'member', 'Auth Role Check', 1, 0],
+);
 await execute(
   `INSERT INTO users (username, password, email, role, name, enabled, force_change_password)
    VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -34,13 +51,17 @@ await execute(
 const app = express();
 app.use(express.json());
 app.use('/api/auth', authRoutes);
+app.use('/api/v1/auth-rollout', authRolloutGovernanceRouter);
 app.get('/api/auth-freeze/protected', authenticate, (req, res) => {
   res.json({ id: req.user?.id, role: req.user?.role });
 });
+app.get('/api/auth-freeze/admin', authenticate, requireRole(['admin']), (_req, res) => res.json({ ok: true }));
+app.get('/api/auth-freeze/permission-all', authenticate, requireAllPermissions('system:achievement', 'user:view'), (_req, res) => res.json({ ok: true }));
 
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve) => activeServer.once('listening', resolve));
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const baseUrl = `http://127.0.0.1:${address.port}`;
 
@@ -112,20 +133,55 @@ async function loginFailureTests() {
 async function authenticateFreezeTests(token: string) {
   const missingToken = await fetch(`${baseUrl}/api/auth-freeze/protected`);
   assert.equal(missingToken.status, 401);
-  assert.deepEqual(await missingToken.json(), { message: '未登录' });
+  assert.deepEqual(await missingToken.json(), { success: false, error: '未登录', message: '未登录', code: 'AUTH_REQUIRED' });
 
   const invalidToken = await fetch(`${baseUrl}/api/auth-freeze/protected`, {
     headers: { authorization: 'Bearer invalid-token' },
   });
   assert.equal(invalidToken.status, 401);
-  assert.deepEqual(await invalidToken.json(), { message: '登录已过期，请重新登录' });
+  assert.deepEqual(await invalidToken.json(), { success: false, error: '登录已过期，请重新登录', message: '登录已过期，请重新登录', code: 'AUTH_SESSION_EXPIRED' });
+
+  const roleDenied = await fetch(`${baseUrl}/api/auth-freeze/admin`, {
+    headers: { authorization: `Bearer ${signToken({ userId: roleCheckUserId })}` },
+  });
+  assert.equal(roleDenied.status, 403);
+  assert.deepEqual(await roleDenied.json(), { success: false, error: '权限不足', message: '权限不足', code: 'PERMISSION_DENIED' });
+
+  const v1RoleDenied = await fetch(`${baseUrl}/api/v1/auth-rollout/status`, {
+    headers: { authorization: `Bearer ${signToken({ userId: roleCheckUserId })}` },
+  });
+  assert.equal(v1RoleDenied.status, 403);
+  assert.equal(v1RoleDenied.headers.get('cache-control'), 'no-store');
+  const v1RoleDeniedBody = await v1RoleDenied.json() as {
+    success?: boolean;
+    error?: { code?: string; message?: string };
+  };
+  assert.equal(v1RoleDeniedBody.success, false);
+  assert.deepEqual(v1RoleDeniedBody.error, { code: 'PERMISSION_DENIED', message: '权限不足' });
+
+  const permissionsDenied = await fetch(`${baseUrl}/api/auth-freeze/permission-all`, {
+    headers: { authorization: `Bearer ${signToken({ userId: roleCheckUserId })}` },
+  });
+  assert.equal(permissionsDenied.status, 403);
+  assert.deepEqual(await permissionsDenied.json(), {
+    success: false,
+    error: '权限不足',
+    message: '权限不足',
+    code: 'PERMISSION_DENIED',
+    required: ['system:achievement', 'user:view'],
+  });
 
   await execute('UPDATE users SET role = ? WHERE id = ?', ['director', enabledUserId]);
   const roleChanged = await fetch(`${baseUrl}/api/auth-freeze/protected`, {
     headers: { authorization: `Bearer ${token}` },
   });
   assert.equal(roleChanged.status, 403);
-  assert.deepEqual(await roleChanged.json(), { code: 'PASSWORD_CHANGE_REQUIRED', message: '请先修改密码' });
+  assert.deepEqual(await roleChanged.json(), {
+    success: false,
+    error: '请先修改密码',
+    message: '请先修改密码',
+    code: 'PASSWORD_CHANGE_REQUIRED',
+  });
 }
 
 async function getMeFreezeTests(token: string) {
@@ -152,7 +208,12 @@ async function getMeFreezeTests(token: string) {
     headers: { authorization: 'Bearer invalid-token' },
   });
   assert.equal(invalid.status, 401);
-  assert.deepEqual(await invalid.json(), { message: '登录已过期，请重新登录' });
+  assert.deepEqual(await invalid.json(), {
+    success: false,
+    error: '登录已过期，请重新登录',
+    message: '登录已过期，请重新登录',
+    code: 'AUTH_SESSION_EXPIRED',
+  });
 
   const disabledToken = signToken({
     userId: enabledUserId,
@@ -164,7 +225,12 @@ async function getMeFreezeTests(token: string) {
     headers: { authorization: `Bearer ${disabledToken}` },
   });
   assert.equal(disabled.status, 401);
-  assert.deepEqual(await disabled.json(), { message: '账号已被禁用' });
+  assert.deepEqual(await disabled.json(), {
+    success: false,
+    error: '账号已被禁用',
+    message: '账号已被禁用',
+    code: 'AUTH_REQUIRED',
+  });
   await execute('UPDATE users SET enabled = 1 WHERE id = ?', [enabledUserId]);
 }
 
@@ -230,7 +296,12 @@ async function changePasswordFreezeTests(token: string) {
 
   const invalidatedAfterPasswordChange = await fetch(`${baseUrl}/api/auth-freeze/protected`, { headers });
   assert.equal(invalidatedAfterPasswordChange.status, 401);
-  assert.deepEqual(await invalidatedAfterPasswordChange.json(), { message: '登录已失效，请重新登录' });
+  assert.deepEqual(await invalidatedAfterPasswordChange.json(), {
+    success: false,
+    error: '登录已失效，请重新登录',
+    message: '登录已失效，请重新登录',
+    code: 'AUTH_SESSION_EXPIRED',
+  });
 
   const updatedUser = await queryOne<Record<string, unknown>>(
     'SELECT password, force_change_password FROM users WHERE id = ?',
@@ -314,10 +385,14 @@ async function logoutFreezeTest(token: string) {
 
   const afterLogout = await fetch(`${baseUrl}/api/auth-freeze/protected`, { headers });
   assert.equal(afterLogout.status, 401);
-  assert.deepEqual(await afterLogout.json(), { message: '登录已失效，请重新登录' });
+  assert.deepEqual(await afterLogout.json(), {
+    success: false,
+    error: '登录已失效，请重新登录',
+    message: '登录已失效，请重新登录',
+    code: 'AUTH_SESSION_EXPIRED',
+  });
 }
 
-try {
   const token = await loginSuccessTest();
   await loginFailureTests();
   await authenticateFreezeTests(token);
@@ -333,7 +408,11 @@ try {
   await logoutFreezeTest(tokenAfterPasswordChange);
   console.log('Auth legacy behavior freeze tests passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  closeDatabase();
+  if (server?.listening) {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+  closeDatabase?.();
   fs.rmSync(tempDirectory, { recursive: true, force: true });
 }
+  });
+});

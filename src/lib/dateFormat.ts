@@ -8,3 +8,11 @@ export function formatBeijingDate(dateStr: Date | number | string | undefined | 
     day: '2-digit',
   });
 }
+
+export function formatBeijingTime(
+  dateStr: Date | number | string | undefined | null,
+  options?: Intl.DateTimeFormatOptions,
+): string {
+  if (!dateStr) return '-';
+  return formatBjtDisplay(dateStr, options);
+}

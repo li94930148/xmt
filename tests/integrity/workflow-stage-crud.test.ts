@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('workflow stage and production CRUD preserve transitions and atomic results', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-workflow-stages-'));
 process.env.XMT_DB_PATH = path.join(directory, 'workflow.db');
 process.env.JWT_SECRET = 'workflow-stage-test-secret';
@@ -120,7 +124,9 @@ try {
     }),
   });
   assert.equal(validTemplateCreate.status, 200, 'workflow template creation continues to accept a valid transition');
-  const validTemplate = await validTemplateCreate.json() as { id: number };
+  const validTemplateEnvelope = await validTemplateCreate.json() as { success: boolean; data: { id: number } };
+  assert.equal(validTemplateEnvelope.success, true);
+  const validTemplate = validTemplateEnvelope.data;
   const invalidTemplateUpdate = await fetch(`${workflowTemplatesBase}/${validTemplate.id}`, {
     method: 'PUT',
     headers: headers(director.id),
@@ -144,6 +150,11 @@ try {
     'completed',
   );
   assert.equal(invalidApprovalOutcomeResponse.status, 400, 'approval actions accept only approved or rejected outcomes');
+  assert.equal(invalidApprovalOutcomeResponse.headers.get('cache-control'), 'no-store');
+  const invalidApprovalEnvelope = await invalidApprovalOutcomeResponse.json() as { success: boolean; code: string; message: string; error: string };
+  assert.equal(invalidApprovalEnvelope.success, false);
+  assert.equal(invalidApprovalEnvelope.code, 'INVALID_STATUS');
+  assert.equal(invalidApprovalEnvelope.error, '审批结果无效');
   assert.equal((await queryOne<{ status: string }>('SELECT status FROM topics WHERE id=?', [invalidApprovalOutcome.topicId]))?.status, 'pending',
     'an invalid approval outcome cannot advance the Topic');
   assert.equal(await queryOne('SELECT id FROM approval_records WHERE topic_id=?', [invalidApprovalOutcome.topicId]), null,
@@ -282,7 +293,19 @@ try {
   }
 
   const topicApproval = await createApprovalFixture('pending', 'approved', '审批通过后准备创作稿');
-  assert.equal((await postWorkflowApproval(topicApproval.topicId, topicApproval.nodeId)).status, 200);
+  const topicApprovalResponse = await postWorkflowApproval(topicApproval.topicId, topicApproval.nodeId);
+  assert.equal(topicApprovalResponse.status, 200);
+  assert.equal(topicApprovalResponse.headers.get('cache-control'), 'no-store');
+  const topicApprovalEnvelope = await topicApprovalResponse.json() as {
+    success: boolean;
+    data: { workflowDecision?: unknown; explainability: unknown };
+    message: string;
+  };
+  assert.equal(topicApprovalEnvelope.success, true);
+  assert.equal(topicApprovalEnvelope.message, '审批操作成功');
+  assert.ok(topicApprovalEnvelope.data.explainability);
+  assert.deepEqual(topicApprovalEnvelope.data.explainability, (topicApprovalEnvelope as unknown as { explainability: unknown }).explainability,
+    'legacy approval decision fields remain available at the response root');
   assert.equal((await queryOne<{ status: string }>('SELECT status FROM topics WHERE id=?', [topicApproval.topicId]))?.status, 'approved');
   assert.deepEqual(
     await queryOne<{ status: string; content: string }>('SELECT status,content FROM production WHERE topic_id=?', [topicApproval.topicId]),
@@ -306,6 +329,7 @@ try {
   const invalidJumpApproval = await createApprovalFixture('pending', 'shooting', '审批状态机拒绝越级');
   const invalidJumpResponse = await postWorkflowApproval(invalidJumpApproval.topicId, invalidJumpApproval.nodeId);
   assert.equal(invalidJumpResponse.status, 400, 'custom approval cannot bypass the shared Topic transition matrix');
+  assert.equal((await invalidJumpResponse.json() as { code: string }).code, 'PERMISSION_DENIED');
   assert.equal((await queryOne<{ status: string }>('SELECT status FROM topics WHERE id=?', [invalidJumpApproval.topicId]))?.status, 'pending');
   assert.equal(await queryOne('SELECT id FROM shooting WHERE topic_id=?', [invalidJumpApproval.topicId]), null);
   assert.equal(await queryOne('SELECT id FROM approval_records WHERE topic_id=?', [invalidJumpApproval.topicId]), null);
@@ -319,6 +343,7 @@ try {
   const productionApproval = await createApprovalFixture('approved', 'production', '审批创建创作稿');
   const unassignedApproval = await postWorkflowApproval(productionApproval.topicId, productionApproval.nodeId, memberId);
   assert.equal(unassignedApproval.status, 403);
+  assert.equal((await unassignedApproval.json() as { code: string }).code, 'PERMISSION_DENIED');
   assert.equal((await queryOne<{ status: string }>('SELECT status FROM topics WHERE id=?', [productionApproval.topicId]))?.status, 'approved');
   assert.equal(await queryOne('SELECT id FROM production WHERE topic_id=?', [productionApproval.topicId]), null);
 
@@ -385,6 +410,7 @@ try {
   await execute('INSERT INTO publishing(topic_id,platform,status,operator_id) VALUES(?,?,?,?)', [blockedCompletion.topicId, '抖音', 'pending', director.id]);
   const blockedCompletionResponse = await postWorkflowApproval(blockedCompletion.topicId, blockedCompletion.nodeId);
   assert.equal(blockedCompletionResponse.status, 409);
+  assert.equal((await blockedCompletionResponse.json() as { code: string }).code, 'CONFLICT');
   assert.equal((await queryOne<{ status: string }>('SELECT status FROM topics WHERE id=?', [blockedCompletion.topicId]))?.status, 'publishing');
   assert.equal(await queryOne('SELECT id FROM approval_records WHERE topic_id=?', [blockedCompletion.topicId]), null);
 
@@ -730,3 +756,6 @@ try {
 }
 
 console.log('Workflow shooting and publishing CRUD tests passed');
+  }),
+  120_000,
+);

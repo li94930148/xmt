@@ -2,6 +2,7 @@ import { queryAll, queryOne } from '../../database/utils.js';
 import { analyzeAccountGrowth, calculateGrowth } from './growthAnalysis.js';
 import { refreshIngestionHealth } from './ingestionHealthService.js';
 import { listHotVideos } from './videoAnalysis.js';
+import { dateKeyBjt } from '../../../shared/time/index.js';
 
 export async function listSocialAccountsOverview() {
   const accounts = await queryAll<Record<string, unknown>>(`SELECT id, account_name, display_name, platform, active, last_fetched_at
@@ -29,7 +30,7 @@ export async function listSocialAccountsOverview() {
 }
 
 export async function getDailySummary(accountId: number) {
-  const today = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 10);
+  const today = dateKeyBjt();
   const [newVideos, growth, hotVideos, health] = await Promise.all([
     queryOne<Record<string, unknown>>(`SELECT COUNT(*) AS count FROM social_videos WHERE account_id = ? AND substr(created_at, 1, 10) = ?`, [accountId, today]),
     analyzeAccountGrowth(accountId),

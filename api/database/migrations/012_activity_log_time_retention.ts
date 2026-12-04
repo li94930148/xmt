@@ -1,5 +1,5 @@
 import { ACTIVITY_LOG_RETENTION_DAYS } from '../../services/activity-log';
-import { formatBjtDatabase, nowBjt } from '../../../shared/time';
+import { BJT_SQLITE_OFFSET_MODIFIER, formatBjtDatabase, nowBjt } from '../../../shared/time';
 import type { DatabaseMigration } from './types';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -14,7 +14,7 @@ export const activityLogTimeRetentionMigration: DatabaseMigration = {
     // ambiguous Beijing civil time.
     await executor.execute(`
       UPDATE activity_log
-      SET created_at = datetime(created_at, '+8 hours')
+      SET created_at = datetime(created_at, '${BJT_SQLITE_OFFSET_MODIFIER}')
       WHERE created_at IS NOT NULL
     `);
 

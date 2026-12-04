@@ -1,4 +1,5 @@
 import { createAdapter } from '@socket.io/redis-streams-adapter';
+import { getRuntimeEnvironment } from '../../config/runtime-environment.js';
 import { createClient } from 'redis';
 import type { Server } from 'socket.io';
 import { apiLogger } from '../../observability/logger.js';
@@ -17,7 +18,7 @@ let initialRedisConnection = true;
 
 export async function configureCollaborationSocketAdapter(
   io: Server,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = getRuntimeEnvironment(),
 ) {
   if (activeConfig) throw new Error('Collaboration Socket.IO adapter has already been configured');
   const config = resolveCollaborationCoordinationConfig(env);

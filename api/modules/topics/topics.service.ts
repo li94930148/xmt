@@ -439,11 +439,14 @@ export class TopicService {
     }
   }
 
-  async repairCurrentStageRecord(actor: TopicActor, id: number | string) {
+  async repairCurrentStageRecord(actor: TopicActor, id: number | string, expectedStatus?: TopicStatus) {
     const topic = await this.dependencies.repository.findById(id);
     if (!topic) throw new TopicServiceError('TOPIC_NOT_FOUND', '选题不存在');
     if (!this.dependencies.policy.canEditTopic(actor, topic)) {
       throw new TopicServiceError('TOPIC_FORBIDDEN', '无权限补齐此选题的阶段记录');
+    }
+    if (expectedStatus !== undefined && topic.status !== expectedStatus) {
+      throw new TopicServiceError('TOPIC_STAGE_CONFLICT', '选题阶段已变化，请刷新页面后重试。');
     }
 
     const expectedStage = currentStageRecord(topic.status);
@@ -460,7 +463,8 @@ export class TopicService {
       if (!this.dependencies.policy.canEditTopic(actor, currentTopic)) {
         throw new TopicServiceError('TOPIC_FORBIDDEN', '无权限补齐此选题的阶段记录');
       }
-      if (currentTopic.status !== topic.status || currentStageRecord(currentTopic.status) !== expectedStage) {
+      if (currentTopic.status !== topic.status || (expectedStatus !== undefined && currentTopic.status !== expectedStatus)
+        || currentStageRecord(currentTopic.status) !== expectedStage) {
         throw new TopicServiceError('TOPIC_STAGE_CONFLICT', '选题阶段已变化，请刷新页面后重试。');
       }
 

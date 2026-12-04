@@ -1,4 +1,5 @@
 import type { Socket } from 'socket.io';
+import { getRuntimeEnvironment } from '../../../config/runtime-environment.js';
 import { SocketAuthError, type SocketAuthLifecycleReason } from './socket-auth.errors.js';
 import { SocketAuthService } from './socket-auth.service.js';
 import { readSocketProductionBridgeGate } from './socket-production-gate.js';
@@ -6,7 +7,7 @@ import { resolveAuthRolloutRuntimeConfig } from '../../../config/auth-rollout-ru
 
 type SocketLike = Socket & { data: Record<string, unknown> };
 
-export function readSocketAuthBridgeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function readSocketAuthBridgeEnabled(env: NodeJS.ProcessEnv = getRuntimeEnvironment()): boolean {
   const runtime = resolveAuthRolloutRuntimeConfig(env);
   return readSocketProductionBridgeGate(env).socketBridgeEnabled || runtime.mobileSocketEnabled;
 }

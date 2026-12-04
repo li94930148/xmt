@@ -1,11 +1,18 @@
 import { useAuthStore } from '../store';
 import type { Inspiration, InspirationComment } from '@shared/types';
+import { readApiPayload, readApiResponse, unwrapApiResponse } from './response';
 
 const BASE_URL = '/api';
 
 function getAuthHeader(): Record<string, string> {
   const token = useAuthStore.getState().token;
   return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
 }
 
 export type { Inspiration, InspirationComment };
@@ -30,10 +37,19 @@ export async function getInspirations(params?: {
   if (params?.limit) query.set('limit', String(params.limit));
 
   const response = await fetch(`${BASE_URL}/inspirations?${query}`, {
+    cache: 'no-store',
     headers: getAuthHeader(),
   });
-  if (!response.ok) throw new Error('获取灵感列表失败');
-  return response.json();
+  const payload = await readApiPayload(response, '获取灵感列表失败');
+  const envelope = asRecord(payload);
+  const unwrapped = unwrapApiResponse<unknown>(payload, '获取灵感列表失败');
+  const legacy = asRecord(unwrapped);
+  const pagination = asRecord(envelope?.pagination ?? legacy?.pagination);
+  const data = Array.isArray(unwrapped) ? unwrapped : legacy?.data;
+  if (!Array.isArray(data)) throw new Error('获取灵感列表失败');
+  const total = Number(pagination?.total ?? legacy?.total ?? envelope?.total ?? data.length);
+  if (!Number.isSafeInteger(total) || total < 0) throw new Error('获取灵感列表失败');
+  return { data: data as Inspiration[], total };
 }
 
 export async function createInspirition(data: {
@@ -46,8 +62,7 @@ export async function createInspirition(data: {
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...data, ...(clientRequestId ? { client_request_id: clientRequestId } : {}) }),
   });
-  if (!response.ok) throw new Error('创建灵感失败');
-  return response.json();
+  return readApiResponse(response, '创建灵感失败');
 }
 
 export async function getInspirationCreateRequest(clientRequestId: string): Promise<{ id: number; inspiration: Inspiration; deleted: false } | { deleted: true } | null> {
@@ -57,8 +72,7 @@ export async function getInspirationCreateRequest(clientRequestId: string): Prom
   });
   if (response.status === 404) return null;
   if (response.status === 410) return { deleted: true };
-  if (!response.ok) throw new Error('核实灵感创建状态失败');
-  const result = await response.json() as { id: number; inspiration: Inspiration };
+  const result = await readApiResponse<{ id: number; inspiration: Inspiration }>(response, '核实灵感创建状态失败');
   return { ...result, deleted: false };
 }
 
@@ -82,8 +96,7 @@ export async function voteInspiration(id: number, request?: InspirationVoteReque
     ...(request ? { body: JSON.stringify({ client_request_id: request.clientRequestId, voted: request.voted }) } : {}),
     ...(request ? { cache: 'no-store' as RequestCache } : {}),
   });
-  if (!response.ok) throw new Error('投票失败');
-  return response.json();
+  return readApiResponse(response, '投票失败');
 }
 
 export type InspirationVoteRequestStatus = {
@@ -100,8 +113,7 @@ export async function getInspirationVoteRequest(clientRequestId: string): Promis
   });
   if (response.status === 404) return null;
   if (response.status === 410) return { deleted: true };
-  if (!response.ok) throw new Error('核实点赞状态失败');
-  return response.json();
+  return readApiResponse<InspirationVoteRequestStatus>(response, '核实点赞状态失败');
 }
 
 export async function deleteInspiration(id: number): Promise<{ message: string }> {
@@ -109,11 +121,11 @@ export async function deleteInspiration(id: number): Promise<{ message: string }
     method: 'DELETE',
     headers: getAuthHeader(),
   });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({ message: '删除灵感失败' }));
-    throw new InspirationDeleteError(data.message || '删除灵感失败', response.status);
+  try {
+    return await readApiResponse(response, '删除灵感失败');
+  } catch (error) {
+    throw new InspirationDeleteError(error instanceof Error ? error.message : '删除灵感失败', response.status);
   }
-  return response.json();
 }
 
 export async function getInspirationDeleteStatus(id: number): Promise<'present' | 'missing'> {
@@ -122,7 +134,7 @@ export async function getInspirationDeleteStatus(id: number): Promise<'present' 
     cache: 'no-store',
   });
   if (response.status === 404) return 'missing';
-  if (!response.ok) throw new Error('核实灵感删除状态失败');
+  await readApiResponse<unknown>(response, '核实灵感删除状态失败');
   return 'present';
 }
 
@@ -131,8 +143,7 @@ export async function promoteInspiration(id: number): Promise<{ message: string;
     method: 'POST',
     headers: getAuthHeader(),
   });
-  if (!response.ok) throw new Error('转为选题失败');
-  return response.json();
+  return readApiResponse(response, '转为选题失败');
 }
 
 async function requestInspirationDetail(
@@ -143,8 +154,7 @@ async function requestInspirationDetail(
     headers: getAuthHeader(),
     ...(cache ? { cache } : {}),
   });
-  if (!response.ok) throw new Error('获取灵感详情失败');
-  return response.json();
+  return readApiResponse<{ inspiration: Inspiration; comments: InspirationComment[] }>(response, '获取灵感详情失败');
 }
 
 export async function getInspirationDetail(id: number): Promise<{ inspiration: Inspiration; comments: InspirationComment[] }> {
@@ -165,6 +175,5 @@ export async function createInspirationComment(
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ content, ...(clientRequestId ? { client_request_id: clientRequestId } : {}) }),
   });
-  if (!response.ok) throw new Error('发表评论失败');
-  return response.json();
+  return readApiResponse(response, '发表评论失败');
 }

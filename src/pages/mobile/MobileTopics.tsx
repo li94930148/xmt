@@ -1,5 +1,5 @@
 import { ArrowLeft, Plus, Search } from 'lucide-react';
-import { useCallback, useDeferredValue, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { auditTopic, getPublishing, getShooting, getTopic, TopicApiError, updateTopicStatus } from '@/api';
@@ -9,7 +9,6 @@ import { useAppStore, useAuthStore } from '@/store';
 import { formatBeijingDate } from '@/lib/utils';
 import { STATUS_COLORS, STATUS_TEXT } from '@/constants';
 import type { Topic } from '@/types';
-import TopicsBoardView from '@/components/topics/TopicsBoardView';
 import { getKanbanTopicDestination } from '@/platform/kanban-navigation';
 import { getUserFacingErrorMessage } from '@/lib/userFacingError';
 import {
@@ -18,6 +17,8 @@ import {
   savePendingMobileTopicStatusWrite,
   type PendingMobileTopicStatusWrite,
 } from './mobileTopicStatusRecovery';
+
+const TopicsBoardView = lazy(() => import('@/components/topics/TopicsBoardView'));
 
 type Filter = 'all' | 'mine' | 'pending' | 'creation' | 'active';
 const filters: Array<{ id: Filter; label: string }> = [
@@ -376,7 +377,9 @@ export default function MobileTopics() {
       <button type="button" onClick={loadPendingTopicStatusWrites} className="xmt-btn xmt-btn-secondary inline-flex min-h-11 items-center justify-center px-3 text-sm">重新检查恢复信息</button>
     </div> : null}
     {!statusRecoveryReady && !statusRecoveryStorageUnavailable ? <p role="status" className="rounded-xl border border-studio-border-soft bg-studio-surface-soft p-3 text-sm text-studio-text-secondary">正在检查状态恢复信息，状态操作暂时暂停。</p> : null}
-    {isError && !data ? null : view === 'board' ? <TopicsBoardView
+    {isError && !data ? null : view === 'board' ? (
+      <Suspense fallback={<div role="status" aria-live="polite" className="rounded-panel border border-studio-border-soft bg-studio-surface-glass p-4 text-sm text-studio-text-secondary">正在打开选题看板…</div>}>
+        <TopicsBoardView
       topics={visibleTopics}
       total={data?.total ?? 0}
       statusFilter={filter === 'pending' || filter === 'creation' ? filter : ''}
@@ -391,7 +394,9 @@ export default function MobileTopics() {
       }}
       onOpenTopic={(topic) => { void openBoardTopic(topic); }}
       onTransition={transitionTopic}
-    /> : <>
+        />
+      </Suspense>
+    ) : <>
       {isLoading ? <p role="status" aria-live="polite" className="text-sm text-studio-text-secondary">正在加载选题…</p> : visibleTopics.length ? <div className="space-y-3">{visibleTopics.map((topic) => <button type="button" key={topic.id} onClick={() => navigate(`/topics/${topic.id}`)} className="xmt-card w-full bg-studio-surface p-4 text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-studio-primary"><div className="flex items-start justify-between gap-3"><h2 className="line-clamp-2 text-base font-semibold">{topic.title}</h2><span className={`shrink-0 rounded-full px-2 py-1 text-xs ${topicStatusClassNames(topic.status)}`}>{STATUS_TEXT[topic.status] || '状态待确认'}</span></div><p className="mt-2 line-clamp-2 text-sm text-studio-text-secondary">{topic.description || '暂无选题说明'}</p><div className="mt-3 flex items-center justify-between text-xs text-studio-text-secondary"><span>{topic.assignee_name ?? '未分配负责人'}</span><span>{topic.deadline ? formatBeijingDate(topic.deadline) : '未设置截止日期'}</span></div></button>)}</div> : <div aria-hidden="true" className="rounded-2xl border border-dashed border-studio-border-soft p-8 text-center text-sm text-studio-text-secondary">没有符合条件的选题</div>}
       <div className="flex items-center justify-center gap-3"><button type="button" disabled={page === 1 || isFetching} onClick={() => setPage((current) => Math.max(1, current - 1))} className="xmt-btn xmt-btn-secondary min-h-11 rounded-xl px-4 text-sm disabled:opacity-40">上一页</button><span aria-hidden="true" className="text-sm text-studio-text-muted">第 {page} 页</span><button type="button" disabled={!canLoadMore || isFetching} onClick={() => setPage((current) => current + 1)} className="xmt-btn xmt-btn-secondary min-h-11 rounded-xl px-4 text-sm disabled:opacity-40">下一页</button></div>
     </>}

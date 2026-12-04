@@ -6,7 +6,11 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import * as Y from 'yjs';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('Yjs runtime persistence survives checkpointing, refresh, and concurrent process writes', async () =>
+  withSanitizedTestEnvironment(async () => {
 const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-yjs-runtime-persistence-'));
 process.env.XMT_DB_PATH = path.join(temporaryDirectory, 'runtime-persistence.test.db');
 process.env.NODE_ENV = 'test';
@@ -268,3 +272,6 @@ try {
   await closeDatabase();
   fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

@@ -35,9 +35,25 @@ export default tseslint.config(
     },
   },
   {
-    files: ['api/**/*.{ts,tsx}'],
+    files: ['api/**/*.{ts,tsx}', 'src/**/*.{ts,tsx}', 'shared/**/*.{ts,tsx}'],
     rules: {
       'no-empty': ['error', { allowEmptyCatch: false }],
+    },
+  },
+  {
+    files: ['api/**/*.{ts,tsx}', 'src/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "Literal[value='+8 hours']",
+          message: 'Use the canonical SQLite Beijing-time modifier from shared/time.',
+        },
+        {
+          selector: 'TemplateElement[value.raw=/\\+8 hours/]',
+          message: 'Use the canonical SQLite Beijing-time modifier from shared/time.',
+        },
+      ],
     },
   },
 )

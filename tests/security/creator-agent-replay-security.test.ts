@@ -4,15 +4,25 @@ import express from 'express';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
 import bcrypt from 'bcrypt';
 import { createClient } from '@libsql/client';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('creator agent upload replay security contract', async () => {
+  await withSanitizedTestEnvironment(async () => {
 const root = mkdtempSync(path.join(tmpdir(), 'xmt-creator-replay-'));
+let server: Server | undefined;
+let closeDatabase: (() => void) | undefined;
+
+try {
 process.env.XMT_DB_PATH = path.join(root, 'creator-replay.db');
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'creator-agent-replay-security-test-secret';
 
 const { db, initDatabase } = await import('../../api/database/db.js');
+closeDatabase = () => db.close();
 const { execute, queryOne } = await import('../../api/database/utils.js');
 const { acceptCreatorDataSync } = await import('../../api/services/creatorSyncV291.js');
 const { default: creatorAgentRouter } = await import('../../api/routes/creator-agent.js');
@@ -120,8 +130,12 @@ for (const field of ['timestamp', 'nonce', 'agent_id', 'account_id', 'platform',
 const app = express();
 app.use(express.json());
 app.use('/api/creator-agent', creatorAgentRouter);
-const server = await new Promise<ReturnType<typeof app.listen>>(resolve => { const instance = app.listen(0, () => resolve(instance)); });
-const address = server.address();
+const activeServer = await new Promise<Server>((resolve, reject) => {
+  const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
+  instance.once('error', reject);
+});
+server = activeServer;
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 await execute(`INSERT INTO creator_sync_tasks(agent_id,task_id,start_time,platform,account,status,claimed_at_ms)
   VALUES(?,?,CURRENT_TIMESTAMP,'douyin',?,'running',
@@ -152,8 +166,11 @@ const retiredBody = envelope(agents[0]);
 retiredBody.signature = crypto.createHmac('sha256', agents[0].token).update(legacyCanonical(retiredBody)).digest('hex');
 const reportResponse = await fetch(`http://127.0.0.1:${address.port}/api/creator-agent/report`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${agents[0].token}` }, body: JSON.stringify(retiredBody) });
 assert.equal(reportResponse.status, 410, 'retired /report must reject even a valid legacy-authenticated request');
-await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-
 console.log('Creator Agent 上传防重放安全测试通过：V1、时间窗、严格 nonce、验签、原子重放隔离、跨 Agent nonce、篡改与 /report 退役均已覆盖。');
-db.close();
-try { rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* 临时测试目录清理失败不影响断言结果 */ }
+} finally {
+  if (server?.listening) await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  closeDatabase?.();
+  rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+}
+  });
+});

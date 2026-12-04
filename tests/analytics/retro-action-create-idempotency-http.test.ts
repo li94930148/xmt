@@ -3,19 +3,28 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
-const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-retro-action-create-idempotency-'));
+test('retrospective action creation retries remain idempotent and recoverable', async () => withSanitizedTestEnvironment(async () => {
+let tempDirectory = '';
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let server: Server | undefined;
+
+try {
+tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-retro-action-create-idempotency-'));
 process.env.XMT_DB_PATH = path.join(tempDirectory, 'retro-action-create-idempotency.test.db');
 process.env.JWT_SECRET = 'retro-action-create-idempotency-test-secret';
-
-const [{ initDatabase, closeDatabase }, database, { signToken }, { default: retrospectivesRouter }] = await Promise.all([
-  import('../../api/database/db.js'),
+const databaseModule = await import('../../api/database/db.js');
+closeDatabase = databaseModule.closeDatabase;
+const [database, { signToken }, { default: retrospectivesRouter }] = await Promise.all([
   import('../../api/database/utils.js'),
   import('../../api/utils/jwt.js'),
   import('../../api/routes/retrospectives.js'),
 ]);
 
-await initDatabase();
+await databaseModule.initDatabase();
 const actorId = await database.executeInsert(
   "INSERT INTO users(username,password,role,name,enabled) VALUES('retro_action_idempotency_admin','unused','admin','行动项幂等管理员',1)",
 );
@@ -29,14 +38,21 @@ const readOnlyActorId = await database.executeInsert(
 const app = express();
 app.use(express.json());
 app.use('/api/retrospectives', retrospectivesRouter);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address === 'object');
 const baseUrl = `http://127.0.0.1:${address.port}/api/retrospectives`;
 const actorHeaders = { Authorization: `Bearer ${signToken({ userId: actorId })}`, 'Content-Type': 'application/json' };
 const secondActorHeaders = { Authorization: `Bearer ${signToken({ userId: secondActorId })}`, 'Content-Type': 'application/json' };
 const readOnlyHeaders = { Authorization: `Bearer ${signToken({ userId: readOnlyActorId })}`, 'Content-Type': 'application/json' };
+const templatesResponse = await fetch(`${baseUrl}/templates`, { headers: actorHeaders });
+assert.equal(templatesResponse.status, 200);
+assert.equal(templatesResponse.headers.get('cache-control'), 'no-store');
 const createRetro = async (title: string, headers = actorHeaders) => {
   const response = await fetch(baseUrl, {
     method: 'POST',
@@ -58,7 +74,6 @@ const auditCount = (retroId: number) => database.queryOne<{ count: number }>(
   "SELECT COUNT(*) AS count FROM retro_audit_logs WHERE retro_id=? AND action='action_create'", [retroId],
 );
 
-try {
   const retroId = await createRetro('行动项创建幂等复盘');
   const otherRetroId = await createRetro('请求编号隔离复盘');
   const requestId = 'c01a2c3d-4e5f-4678-8a9b-0c1d2e3f4a50';
@@ -182,7 +197,18 @@ try {
   assert.equal((await database.queryOne<{ quick_check: string }>('PRAGMA quick_check'))?.quick_check, 'ok');
   console.log('Retrospective action create idempotency HTTP tests passed.');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
-  fs.rmSync(tempDirectory, { recursive: true, force: true });
+  try {
+    const active = server;
+    if (active?.listening) {
+      active.closeAllConnections();
+      await new Promise<void>((resolve, reject) => active.close((error) => error ? reject(error) : resolve()));
+    }
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      if (tempDirectory) fs.rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  }
 }
+}), 60_000);

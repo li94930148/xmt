@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { calendarEventCreateIdempotencyMigration } from '../../api/database/migrations/038_calendar_event_create_idempotency.js';
+import { test } from 'vitest';
 
+test('preserves calendar-event idempotency tombstones across migration reruns and deletion', async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-calendar-create-migration-'));
 const client = createClient({ url: `file:${path.join(directory, 'calendar.db')}` });
 
@@ -31,8 +33,8 @@ try {
     'SELECT event_id,creator_id,request_fingerprint FROM calendar_event_create_request_keys WHERE client_request_id=?',
     [requestId],
   )).rows[0], { event_id: 1, creator_id: 7, request_fingerprint: 'same-payload' }, 'request tombstones survive deletion');
-  console.log('Calendar event create idempotency migration test passed.');
 } finally {
   client.close();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+});

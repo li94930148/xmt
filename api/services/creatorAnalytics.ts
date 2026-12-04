@@ -1,6 +1,6 @@
 import { execute, executeInsert, queryAll, queryOne, runInTransaction } from '../database/utils.js';
 import { getDouyinReportData } from './douyinDataCenter.js';
-import { dateKeyBjt, parseStoredBjt } from '../../shared/time/index.js';
+import { addBjtCalendarDays, dateKeyBjt, parseStoredBjt } from '../../shared/time/index.js';
 
 type JsonRecord = Record<string, unknown>;
 type Period = '7d' | '30d' | '90d';
@@ -52,13 +52,9 @@ const timestamp = (value: unknown) => {
   if (!(typeof value === 'string' || typeof value === 'number' || value instanceof Date)) return null;
   return parseStoredBjt(value)?.getTime() ?? null;
 };
-function shiftDateKey(dateKey: string, offset: number) {
-  const [year, month, day] = dateKey.split('-').map(Number);
-  return new Date(Date.UTC(year, month - 1, day + offset)).toISOString().slice(0, 10);
-}
 function calendarWindow(days: number, asOf: Date | number | string = new Date()): CalendarWindow {
   const end = dateKeyBjt(asOf);
-  return { start: shiftDateKey(end, 1 - days), end };
+  return { start: addBjtCalendarDays(end, 1 - days), end };
 }
 function storedDateKey(value: unknown) {
   const instant = timestamp(value);

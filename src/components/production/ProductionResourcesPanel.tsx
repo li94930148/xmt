@@ -114,6 +114,13 @@ export default function ProductionResourcesPanel({ productionId, canManage, manu
   const storageKey = useMemo(() => materialWorkspaceStorageKey(userId), [userId]);
   const materialDraftStorageKey = useMemo(() => productionMaterialDraftStorageKey(userId, productionId), [productionId, userId]);
   const [workspaceHeight, setWorkspaceHeight] = useState(DEFAULT_MATERIAL_WORKSPACE_HEIGHT);
+  const persistWorkspaceHeight = useCallback((height: number) => {
+    try {
+      localStorage.setItem(storageKey, String(height));
+    } catch {
+      addNotification({ title: '资料区高度未保存', message: '高度已在当前页面调整，但浏览器未能保存到本机；刷新后可能恢复默认或先前高度。请检查浏览器存储后重试。', type: 'warning' });
+    }
+  }, [addNotification, storageKey]);
   const materialDraftResourceIds = useMemo(() => pickerOpen ? referencedResourceIds(content) : new Set<number>(), [content, pickerOpen]);
   const manuscriptResourceIds = useMemo(() => pickerOpen ? referencedResourceIds(manuscriptHtml) : new Set<number>(), [manuscriptHtml, pickerOpen]);
 
@@ -369,11 +376,21 @@ export default function ProductionResourcesPanel({ productionId, canManage, manu
     };
   }, []);
   useEffect(() => {
-    const stored = Number.parseInt(localStorage.getItem(storageKey) || '', 10);
+    let storedValue: string | null;
+    try {
+      storedValue = localStorage.getItem(storageKey);
+    } catch {
+      const height = clampMaterialWorkspaceHeight(DEFAULT_MATERIAL_WORKSPACE_HEIGHT, window.innerHeight);
+      workspaceHeightRef.current = height;
+      setWorkspaceHeight(height);
+      addNotification({ title: '资料区高度读取失败', message: '无法读取此设备上次保存的资料区高度；当前使用默认高度。', type: 'warning' });
+      return;
+    }
+    const stored = Number.parseInt(storedValue || '', 10);
     const height = clampMaterialWorkspaceHeight(Number.isFinite(stored) ? stored : DEFAULT_MATERIAL_WORKSPACE_HEIGHT, window.innerHeight);
     workspaceHeightRef.current = height;
     setWorkspaceHeight(height);
-  }, [storageKey]);
+  }, [addNotification, storageKey]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (saveState === 'dirty' || saveState === 'saving' || saveState === 'failed') event.preventDefault();
@@ -491,13 +508,13 @@ export default function ProductionResourcesPanel({ productionId, canManage, manu
     dragRef.current = null;
     document.body.style.userSelect = '';
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    localStorage.setItem(storageKey, String(workspaceHeightRef.current));
+    persistWorkspaceHeight(workspaceHeightRef.current);
   };
   const resetHeight = () => {
     const height = clampMaterialWorkspaceHeight(DEFAULT_MATERIAL_WORKSPACE_HEIGHT, window.innerHeight);
     workspaceHeightRef.current = height;
     setWorkspaceHeight(height);
-    localStorage.setItem(storageKey, String(height));
+    persistWorkspaceHeight(height);
   };
 
   const workspaceReady = !loading && !failed && editorReady;
@@ -618,7 +635,7 @@ export default function ProductionResourcesPanel({ productionId, canManage, manu
             const height = clampMaterialWorkspaceHeight(workspaceHeightRef.current + (event.key === 'ArrowUp' ? -20 : 20), window.innerHeight);
             workspaceHeightRef.current = height;
             setWorkspaceHeight(height);
-            localStorage.setItem(storageKey, String(height));
+            persistWorkspaceHeight(height);
           }
           if (event.key === 'Home') resetHeight();
         }}

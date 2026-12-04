@@ -8,6 +8,7 @@ import { usePermission } from '@/hooks/usePermission';
 import AccessDeniedState from '@/components/AccessDeniedState';
 import { getMobileDailyReportStatusView } from '@/platform/mobile-daily-report-status';
 import { getUserFacingErrorMessage } from '@/lib/userFacingError';
+import { dateKeyBjt } from '../../../shared/time/index.js';
 
 const sections = [
   { key: 'today', title: '今日工作', placeholder: '记录今天完成或推进的工作' },
@@ -15,7 +16,7 @@ const sections = [
   { key: 'coordination', title: '需要协调事项', placeholder: '记录需要他人或团队协助的事项' },
 ] as const;
 
-const reportDate = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+const reportDate = dateKeyBjt();
 
 function toItems(report: DailyReport | null): DailyReportItem[] {
   return sections.map((section, sortOrder) => {

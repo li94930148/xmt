@@ -3,19 +3,29 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('published archive soft delete, restore, and authorization contracts', async () => withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-published-archive-soft-delete-'));
 process.env.XMT_DB_PATH = path.join(directory, 'published-archive.test.db');
 process.env.JWT_SECRET = 'published-archive-soft-delete-isolated-test-secret';
+let closeDatabase: (() => Promise<void>) | undefined;
+let clearPermissionCache: (() => void) | undefined;
+let server: Server | undefined;
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+try {
+const database = await import('../../api/database/db.js');
+closeDatabase = database.closeDatabase;
 const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
-const { clearPermissionCache } = await import('../../api/middleware/permissions.js');
+const permissions = await import('../../api/middleware/permissions.js');
+clearPermissionCache = permissions.clearPermissionCache;
 const { default: legacyResourcesRouter } = await import('../../api/routes/resources.js');
 const { default: resourceCenterRouter } = await import('../../api/routes/resource-center.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 
-await initDatabase();
+await database.initDatabase();
 const adminId = await executeInsert(
   'INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,1,0)',
   ['archive-soft-delete-admin', 'unused', 'archive-soft-delete@example.invalid', 'admin', '归档软删除验收管理员'],
@@ -27,9 +37,13 @@ const app = express();
 app.use(express.json());
 app.use('/api/resources', legacyResourcesRouter);
 app.use('/api/resource-center', resourceCenterRouter);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}`;
 const headers = { Authorization: `Bearer ${signToken({ userId: adminId })}` };
@@ -46,10 +60,15 @@ async function deleteArchive(id: number) {
   return fetch(`${base}/api/resources/archives/${id}`, { method: 'DELETE', headers });
 }
 
-try {
   const archiveId = await createArchive('soft-delete-round-trip');
   const deleteResponse = await deleteArchive(archiveId);
   assert.equal(deleteResponse.status, 200, 'the current published archive action remains available');
+  assert.equal(deleteResponse.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await deleteResponse.json(), {
+    success: true,
+    data: { message: '归档删除成功' },
+    message: '归档删除成功',
+  }, 'delete responses use the success envelope and retain the legacy message');
   assert.deepEqual(await queryOne<{ status: string; deleted_at: string | null; content: string }>(
     'SELECT status,deleted_at,content FROM resources WHERE id=?', [archiveId],
   ), {
@@ -65,11 +84,18 @@ try {
 
   const hiddenListResponse = await fetch(`${base}/api/resources/archives`, { headers });
   assert.equal(hiddenListResponse.status, 200);
-  const hiddenList = await hiddenListResponse.json() as { data: Array<{ id: number }>; total: number };
+  assert.equal(hiddenListResponse.headers.get('cache-control'), 'no-store');
+  const hiddenList = await hiddenListResponse.json() as { success: boolean; data: Array<{ id: number }>; total: number; pagination: { total: number } };
+  assert.equal(hiddenList.success, true);
   assert.equal(hiddenList.data.some((item) => item.id === archiveId), false, 'deleted archives are hidden from the active archive list');
   assert.equal(hiddenList.total, 0);
-  assert.equal((await fetch(`${base}/api/resources/archives/${archiveId}`, { headers })).status, 404,
-    'deleted archives are hidden from active detail reads for response-loss recovery');
+  assert.equal(hiddenList.pagination.total, 0, 'the standard page metadata matches the legacy total');
+  const hiddenDetailResponse = await fetch(`${base}/api/resources/archives/${archiveId}`, { headers });
+  assert.equal(hiddenDetailResponse.status, 404, 'deleted archives are hidden from active detail reads for response-loss recovery');
+  assert.equal(hiddenDetailResponse.headers.get('cache-control'), 'no-store');
+  const hiddenDetail = await hiddenDetailResponse.json();
+  assert.equal(hiddenDetail.success, false);
+  assert.equal(hiddenDetail.code, 'RESOURCE_NOT_FOUND');
 
   const restoreResponse = await fetch(`${base}/api/resource-center/resources/${archiveId}/restore`, {
     method: 'POST', headers,
@@ -85,8 +111,12 @@ try {
     "SELECT COUNT(*) AS count FROM resource_audit_logs WHERE resource_id=? AND action='restore' AND user_id=?",
     [archiveId, adminId],
   ))?.count || 0), 1, 'restore is also recorded in the resource audit log');
-  assert.equal((await fetch(`${base}/api/resources/archives/${archiveId}`, { headers })).status, 200,
-    'a restored archive returns to the current published archive page');
+  const restoredDetailResponse = await fetch(`${base}/api/resources/archives/${archiveId}`, { headers });
+  assert.equal(restoredDetailResponse.status, 200, 'a restored archive returns to the current published archive page');
+  const restoredDetail = await restoredDetailResponse.json();
+  assert.equal(restoredDetail.success, true);
+  assert.equal(restoredDetail.data.id, archiveId);
+  assert.equal(restoredDetail.data.archive.topic.id, 'soft-delete-round-trip');
 
   const concurrentId = await createArchive('concurrent-delete');
   const concurrentDeletes = await Promise.all([deleteArchive(concurrentId), deleteArchive(concurrentId)]);
@@ -102,6 +132,8 @@ try {
     WHEN NEW.action='delete' BEGIN SELECT RAISE(ABORT, 'injected archive delete audit failure'); END`);
   const rollbackResponse = await deleteArchive(rollbackId);
   assert.equal(rollbackResponse.status, 500, 'an audit failure is returned as an unconfirmed delete result');
+  const rollbackError = await rollbackResponse.json();
+  assert.equal(rollbackError.success, false);
   assert.deepEqual(await queryOne<{ status: string; deleted_at: string | null }>(
     'SELECT status,deleted_at FROM resources WHERE id=?', [rollbackId],
   ), { status: 'published', deleted_at: null }, 'audit failure rolls the soft delete back');
@@ -123,19 +155,35 @@ try {
   clearPermissionCache();
   const uploaderHeaders = { Authorization: `Bearer ${signToken({ userId: uploaderId })}` };
   const ownArchiveId = await createArchive('owner-delete', uploaderId);
-  assert.equal((await fetch(`${base}/api/resources/archives/${ownArchiveId}`, { method: 'DELETE', headers: uploaderHeaders })).status, 200,
-    'a non-privileged uploader with resource:delete can delete their own archive');
+  const ownDeleteResponse = await fetch(`${base}/api/resources/archives/${ownArchiveId}`, { method: 'DELETE', headers: uploaderHeaders });
+  assert.equal(ownDeleteResponse.status, 200, 'a non-privileged uploader with resource:delete can delete their own archive');
+  assert.equal((await ownDeleteResponse.json()).success, true);
   assert.equal((await queryOne<{ status: string }>('SELECT status FROM resources WHERE id=?', [ownArchiveId]))?.status, 'deleted');
 
   const otherArchiveId = await createArchive('other-owner-delete');
-  assert.equal((await fetch(`${base}/api/resources/archives/${otherArchiveId}`, { method: 'DELETE', headers: uploaderHeaders })).status, 403,
-    'the same role cannot delete an archive uploaded by another user');
+  const deniedDeleteResponse = await fetch(`${base}/api/resources/archives/${otherArchiveId}`, { method: 'DELETE', headers: uploaderHeaders });
+  assert.equal(deniedDeleteResponse.status, 403, 'the same role cannot delete an archive uploaded by another user');
+  assert.equal((await deniedDeleteResponse.json()).code, 'PERMISSION_DENIED');
   assert.equal((await queryOne<{ status: string }>('SELECT status FROM resources WHERE id=?', [otherArchiveId]))?.status, 'published',
     'a denied cross-owner delete leaves the other archive unchanged');
 
   console.log('Published archive soft-delete HTTP contract tests passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  closeDatabase();
-  fs.rmSync(directory, { recursive: true, force: true });
+  try {
+    if (server?.listening) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server?.close((error) => error ? reject(error) : resolve()));
+    }
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      try {
+        clearPermissionCache?.();
+      } finally {
+        fs.rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  }
 }
+}), 60_000);

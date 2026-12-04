@@ -2,17 +2,27 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../tests/helpers/sanitized-test-environment.js';
 
+test('anonymous feedback migration and API permissions', async () => {
+  await withSanitizedTestEnvironment(async () => {
 const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-anonymous-feedback-'));
+let server: Server | undefined;
+let closeDatabase: (() => void) | undefined;
+
+try {
 process.env.XMT_DB_PATH = path.join(tempDir, 'test.db');
 process.env.JWT_SECRET = 'anonymous-feedback-contract-test-secret';
 
-const [{ default: app }, { initDatabase, db }, { executeInsert, queryOne }, { signToken }] = await Promise.all([
+const [{ default: app }, { initDatabase, db, closeDatabase: closeDatabaseConnection }, { executeInsert, queryOne }, { signToken }] = await Promise.all([
   import('../api/app.js'),
   import('../api/database/db.js'),
   import('../api/database/utils.js'),
   import('../api/utils/jwt.js'),
 ]);
+closeDatabase = closeDatabaseConnection;
 
 await db.execute(`
   CREATE TABLE anonymous_feedback (
@@ -55,13 +65,12 @@ const adminId = await executeInsert(`INSERT INTO users (username, password, role
 const memberToken = signToken({ userId: memberId, username: 'feedback_member', role: 'member' });
 const adminToken = signToken({ userId: adminId, username: 'feedback_admin', role: 'admin' });
 
-const server = app.listen(0, '127.0.0.1');
+server = app.listen(0, '127.0.0.1');
 await new Promise<void>((resolve) => server.once('listening', resolve));
 const address = server.address();
 assert(address && typeof address === 'object');
 const base = `http://127.0.0.1:${address.port}/api/anonymous-feedback`;
 
-try {
   const unauthenticated = await fetch(base, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'feature', content: '测试', needReply: false }) });
   assert.equal(unauthenticated.status, 401);
 
@@ -101,6 +110,11 @@ try {
   assert.equal(removed.status, 200);
   console.log('匿名意见箱迁移与 API 权限测试通过');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  if (server?.listening) {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+  closeDatabase?.();
   fs.rmSync(tempDir, { recursive: true, force: true });
 }
+  });
+});

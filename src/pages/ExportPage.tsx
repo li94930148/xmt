@@ -39,13 +39,20 @@ export default function ExportPage() {
       const anchor = document.createElement('a');
       anchor.href = url;
       anchor.download = filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      URL.revokeObjectURL(url);
+      try {
+        document.body.appendChild(anchor);
+        anchor.click();
+      } finally {
+        try {
+          anchor.remove();
+        } finally {
+          window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+        }
+      }
 
-      setExportFeedback({ kind: 'success', message: `${filename} 已开始下载。` });
-      addNotification({ title: '文件已生成', message: `${filename} 已开始下载。`, type: 'success' });
+      const message = `浏览器已收到 ${filename} 的下载请求；实际保存情况由浏览器控制。`;
+      setExportFeedback({ kind: 'success', message });
+      addNotification({ title: '下载请求已发起', message, type: 'success' });
     } catch (error) {
       const message = getUserFacingErrorMessage(error, '数据导出暂时失败，请检查连接后重试。');
       setExportFeedback({ kind: 'error', message });

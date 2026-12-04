@@ -1,4 +1,4 @@
-import express from 'express';
+import type { Response } from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
 import { beijingNow, beijingToday, queryAll, queryOne } from '../database/utils';
 import { authenticate } from '../middleware/auth';
@@ -6,8 +6,14 @@ import { userHasPermission } from '../middleware/permissions';
 import { canManageCreatorData } from '../services/creatorDataVisibility';
 import { getHomeMyRetroActionSummary, getHomeRetrospectiveSummary } from '../services/retrospectives';
 import { canEditAllContent, canViewAllContent } from '../utils/access';
+import { apiLogger } from '../observability/logger.js';
+import { sendSafeServerError, sendSuccess } from '../utils/response.js';
 
 const router = createAsyncRouter();
+router.use(['/home-attention', '/home-activity'], (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 const STALE_STAGE_DAYS = 2;
 const ATTENTION_LIMIT = 8;
 const TODAY_PUBLISHING_LIMIT = 8;
@@ -75,6 +81,16 @@ const latestCreatorSyncCte = `WITH latest_syncs AS (
 
 const creatorSyncAnomalyWhere = `rank = 1 AND status IN ('failed', 'partial_success')`;
 
+function logOptionalSummaryFallback(res: Response, operation: string, error: unknown) {
+  const requestId = res.getHeader('X-Request-ID');
+  apiLogger.warn({
+    requestId: typeof requestId === 'string' ? requestId : undefined,
+    module: 'api',
+    operation,
+    error: { code: 'OPTIONAL_SUMMARY_UNAVAILABLE', name: error instanceof Error ? error.name : typeof error },
+  }, 'api.home.optional_summary_fallback');
+}
+
 router.get('/home-attention', authenticate, async (req, res) => {
   try {
     const today = beijingToday();
@@ -88,16 +104,14 @@ router.get('/home-attention', authenticate, async (req, res) => {
     const productionReviewScope = canEditAllContent(req.user)
       ? { sql: '', params: [] as unknown[] }
       : { sql: ' AND (t.creator_id = ? OR t.assignee_id = ? OR p.operator_id = ?)', params: [req.user!.id, req.user!.id, req.user!.id] };
-    const retrospectiveSummary = getHomeRetrospectiveSummary(req.user).catch(() => ({
-      available: false,
-      total: 0,
-      tasks: [],
-    }));
-    const myRetroActionSummary = getHomeMyRetroActionSummary(req.user).catch(() => ({
-      available: false,
-      total: 0,
-      tasks: [],
-    }));
+    const retrospectiveSummary = getHomeRetrospectiveSummary(req.user).catch((error) => {
+      logOptionalSummaryFallback(res, 'dashboard:retrospectives-summary', error);
+      return { available: false, total: 0, tasks: [] };
+    });
+    const myRetroActionSummary = getHomeMyRetroActionSummary(req.user).catch((error) => {
+      logOptionalSummaryFallback(res, 'dashboard:retro-action-summary', error);
+      return { available: false, total: 0, tasks: [] };
+    });
     const [count, activeTopicRows, todayPublishingCount, todayPublishingRows, topics, topicStageRows, myDraftRows, syncAnomalyCount, syncAnomalyRows, productionReviewCount, productionReviewRows, retrospectives, myRetroActions] = await Promise.all([
       queryOne<{ overdue: number; due_soon: number; stalled: number; stage_time_unknown: number; total: number; active_total: number }>(
       `SELECT
@@ -249,7 +263,7 @@ router.get('/home-attention', authenticate, async (req, res) => {
       });
     }
 
-    return res.json({
+    return sendSuccess(res, {
       scope: canViewAllContent(req.user) ? 'all-visible-content' : 'personal',
       generated_at: now,
       stale_stage_days: STALE_STAGE_DAYS,
@@ -295,8 +309,8 @@ router.get('/home-attention', authenticate, async (req, res) => {
         })),
       },
     });
-  } catch {
-    return res.status(500).json({ message: '工作台摘要暂时无法读取，请重试。' });
+  } catch (error) {
+    return sendSafeServerError(res, '工作台摘要暂时无法读取，请重试。', 'dashboard:home-attention', error);
   }
 });
 
@@ -417,13 +431,13 @@ router.get('/home-activity', authenticate, async (req, res) => {
       }),
     ].sort((left, right) => Date.parse(right.occurred_at) - Date.parse(left.occurred_at)).slice(0, HOME_ACTIVITY_LIMIT);
 
-    return res.json({
+    return sendSuccess(res, {
       scope: canViewAllContent(req.user) ? 'all-visible-content' : 'personal',
       generated_at: beijingNow(),
       events,
     });
-  } catch {
-    return res.status(500).json({ message: '获取最近变化失败' });
+  } catch (error) {
+    return sendSafeServerError(res, '获取最近变化失败', 'dashboard:home-activity', error);
   }
 });
 

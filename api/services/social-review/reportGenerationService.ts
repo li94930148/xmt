@@ -2,19 +2,18 @@ import { beijingNow, execute, queryAll, queryOne } from '../../database/utils.js
 import { analyzeAccountHealth } from './accountHealthService.js';
 import { refreshAccountVideoContentFeatures } from './videoContentFeatureService.js';
 import { inspectSocialDataQuality } from './socialDataQualityService.js';
+import { addBjtCalendarDays, dateKeyBjt } from '../../../shared/time/index.js';
 
 export type ReportPeriod = '7d' | '30d' | '90d';
 
 function number(value: unknown) { return Number.isFinite(Number(value)) ? Number(value) : 0; }
-function dateOnly(date: Date) { return date.toISOString().slice(0, 10); }
 function rate(row: Record<string, unknown>) { const views = number(row.views); return views > 0 ? (number(row.likes) + number(row.comments) + number(row.shares) + number(row.collects)) / views : 0; }
 function metricRate(row: Record<string, unknown>, field: 'likes' | 'comments' | 'shares' | 'collects') { const views = number(row.views); return views > 0 && row[field] != null ? number(row[field]) / views : null; }
 
 function periodRange(period: ReportPeriod) {
   const days = Number(period.slice(0, -1));
-  const end = new Date();
-  const start = new Date(end.getTime() - (days - 1) * 86_400_000);
-  return { periodStart: dateOnly(start), periodEnd: dateOnly(end) };
+  const periodEnd = dateKeyBjt();
+  return { periodStart: addBjtCalendarDays(periodEnd, -(days - 1)), periodEnd };
 }
 
 async function reportVideos(accountId: number, periodStart: string, periodEnd: string) {

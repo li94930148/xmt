@@ -1,18 +1,14 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAppStore, useAuthStore } from '../store';
 import { getUsers } from '../api';
-import ContentEditor from '../components/ContentEditor';
 import { ChevronLeft, FileText, List, Send, Save, Eye, EyeOff } from 'lucide-react';
 import { useThemeStyles } from '../hooks/useThemeStyles';
-import { formatBeijingDate } from '../lib/utils';
-import { getPlatformLabel } from '../platform/platform-labels';
-import { normalizeLegacyEditorHtmlTheme } from '../utils/editorTheme';
-import { sanitizeHtml } from '../utils/sanitizeHtml';
 import { celebrateMilestone } from '../utils/confetti';
 import SimilarTopicReview from '../components/topics/SimilarTopicReview';
 import CreatorTopicSuggestionReference from '../components/topics/CreatorTopicSuggestionReference';
 import TopicDraftPicker from '../components/topics/TopicDraftPicker';
+import { AddTopicProgressSidebar } from '../components/topics/AddTopicProgressSidebar';
 import { findSimilarTopicsByTitle, normalizeTopicTitle, type SimilarTopic } from '../utils/topic-title-similarity';
 import { creatorTopicSuggestionSourceFromDraft } from '../utils/creatorTopicSuggestionSource';
 import { emitClientLog, safeClientErrorClass } from '../observability/client-logger';
@@ -22,6 +18,10 @@ import { useTopicCreateRecovery } from '../hooks/useTopicCreateRecovery';
 import type { TopicCreatePayload, TopicCreateRecovery } from '../utils/topicCreateRecovery';
 import type { User } from '../types';
 import { ActionButton } from '../components/studio';
+import DeferredContent from '../components/common/DeferredContent';
+
+const ContentEditor = lazy(() => import('../components/ContentEditor'));
+const SanitizedTopicHtml = lazy(() => import('../components/topic/SanitizedTopicHtml'));
 
 export default function AddTopic() {
   const navigate = useNavigate();
@@ -418,113 +418,42 @@ export default function AddTopic() {
             </div>
             <div className="p-6">
               {showPreview ? (
-                <div className={`editor-content-preview ${styles.bgTertiary} rounded-lg p-6 min-h-[400px] ${styles.textPrimary}`} dangerouslySetInnerHTML={{ __html: sanitizeHtml(normalizeLegacyEditorHtmlTheme(formData.outline)) }}></div>
+                <Suspense fallback={(
+                  <div role="status" className="min-h-[400px] rounded-lg bg-studio-surface-soft motion-safe:animate-pulse">
+                    <span className="sr-only">正在加载大纲预览…</span>
+                  </div>
+                )}>
+                  <SanitizedTopicHtml
+                    html={formData.outline}
+                    className={`editor-content-preview ${styles.bgTertiary} rounded-lg p-6 min-h-[400px] ${styles.textPrimary}`}
+                  />
+                </Suspense>
               ) : (
-                <ContentEditor
-                  writingGoalKey="topic:new"
-                  ariaLabel="选题大纲"
-                  value={formData.outline}
-                  onChange={(value) => setFormData({ ...formData, outline: value })}
-                  placeholder="请填写大纲内容..."
-                  mode="rich"
-                  readOnly={submitting || createRecovery.locked}
-                />
+                <DeferredContent
+                  fallback={<div aria-hidden="true" className="min-h-[400px] rounded-lg bg-studio-surface-soft motion-safe:animate-pulse" />}
+                >
+                  <Suspense fallback={(
+                    <div role="status" className="min-h-[400px] rounded-lg bg-studio-surface-soft motion-safe:animate-pulse">
+                      <span className="sr-only">正在加载大纲编辑器…</span>
+                    </div>
+                  )}>
+                    <ContentEditor
+                      writingGoalKey="topic:new"
+                      ariaLabel="选题大纲"
+                      value={formData.outline}
+                      onChange={(value) => setFormData({ ...formData, outline: value })}
+                      placeholder="请填写大纲内容..."
+                      mode="rich"
+                      readOnly={submitting || createRecovery.locked}
+                    />
+                  </Suspense>
+                </DeferredContent>
               )}
             </div>
           </div>
         </div>
 
-        <div className="space-y-6">
-          <div className={`${styles.bgSecondary} rounded-xl ${styles.border} overflow-hidden`}>
-            <div className={`px-6 py-4 border-b ${styles.border}`}>
-              <h3 className={`text-sm font-medium ${styles.textSecondary}`}>预览信息</h3>
-            </div>
-            <div className="p-4 space-y-4">
-              <div>
-                <p className={`text-xs text-studio-text-muted mb-1`}>选题标题</p>
-                <p className={`${styles.textPrimary} font-medium`}>{formData.title || '未输入标题'}</p>
-              </div>
-              <div>
-                <p className={`text-xs text-studio-text-muted mb-1`}>发布平台</p>
-                <p className={`${styles.textSecondary}`}>{getPlatformLabel(formData.platform) || '-'}</p>
-              </div>
-              <div>
-                <p className={`text-xs text-studio-text-muted mb-1`}>截止日期</p>
-                <p className={`${styles.textSecondary}`}>{formatBeijingDate(formData.deadline)}</p>
-              </div>
-              <div>
-                <p className={`text-xs text-studio-text-muted mb-1`}>负责人</p>
-                <p className={`${styles.textSecondary}`}>
-                  {formData.assignee_id 
-                    ? users.find(u => u.id === parseInt(formData.assignee_id))?.name || '已选择负责人（姓名暂不可用）'
-                    : '-'}
-                </p>
-              </div>
-              <div className={`pt-4 border-t ${styles.border}`}>
-                <p className={`text-xs text-studio-text-muted mb-1`}>状态</p>
-                <span className="inline-flex items-center gap-1 px-2 py-1 bg-studio-amber/20 text-studio-amber-contrast rounded-full text-xs">
-                  待审核
-                </span>
-              </div>
-              <div className={`pt-4 border-t ${styles.border}`}>
-                <p className={`text-xs text-studio-text-muted mb-1`}>创建人</p>
-                <p className={`${styles.textSecondary}`}>{authStore.user?.name}</p>
-              </div>
-            </div>
-          </div>
-
-          <div className={`${styles.bgSecondary} rounded-xl ${styles.border} overflow-hidden`}>
-            <div className={`px-6 py-4 border-b ${styles.border}`}>
-              <h3 className={`text-sm font-medium ${styles.textSecondary}`}>填写进度</h3>
-            </div>
-            <div className="p-4">
-              <div className="space-y-3">
-                <div>
-                  <div className={`flex justify-between text-xs mb-1`}>
-                    <span className={`${styles.textSecondary}`}>基本信息</span>
-                    <span className={`${formData.title ? 'text-studio-success-contrast' : 'text-studio-text-muted'}`}>
-                      {formData.title ? '已填写' : '未填写'}
-                    </span>
-                  </div>
-                  <div className={`h-1.5 ${styles.progressBg} rounded-full overflow-hidden`}>
-                    <div 
-                      className={`h-full rounded-full transition-all ${formData.title ? 'bg-studio-success' : 'bg-studio-surface-soft'}`}
-                      style={{ width: formData.title ? '100%' : '0%' }}
-                    ></div>
-                  </div>
-                </div>
-                <div>
-                  <div className={`flex justify-between text-xs mb-1`}>
-                    <span className={`${styles.textSecondary}`}>项目资料</span>
-                    <span className={`${formData.projectBackground || formData.targetAudience || formData.expectedGoal || formData.budget ? 'text-studio-success-contrast' : 'text-studio-text-muted'}`}>
-                      {formData.projectBackground || formData.targetAudience || formData.expectedGoal || formData.budget ? '已填写' : '未填写'}
-                    </span>
-                  </div>
-                  <div className={`h-1.5 ${styles.progressBg} rounded-full overflow-hidden`}>
-                    <div 
-                      className={`h-full rounded-full transition-all ${formData.projectBackground || formData.targetAudience || formData.expectedGoal || formData.budget ? 'bg-studio-success' : 'bg-studio-surface-soft'}`}
-                      style={{ width: formData.projectBackground || formData.targetAudience || formData.expectedGoal || formData.budget ? '100%' : '0%' }}
-                    ></div>
-                  </div>
-                </div>
-                <div>
-                  <div className={`flex justify-between text-xs mb-1`}>
-                    <span className={`${styles.textSecondary}`}>大纲结构</span>
-                    <span className={`${formData.outline.includes('请输入') ? 'text-studio-text-muted' : 'text-studio-success-contrast'}`}>
-                      {formData.outline.includes('请输入') ? '未填写' : '已填写'}
-                    </span>
-                  </div>
-                  <div className={`h-1.5 ${styles.progressBg} rounded-full overflow-hidden`}>
-                    <div 
-                      className={`h-full rounded-full transition-all ${formData.outline.includes('请输入') ? 'bg-studio-surface-soft' : 'bg-studio-success'}`}
-                      style={{ width: formData.outline.includes('请输入') ? '0%' : '100%' }}
-                    ></div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <AddTopicProgressSidebar formData={formData} users={users} creatorName={authStore.user?.name} styles={styles} />
       </div>
       <SimilarTopicReview
         open={similarTopicReview !== null}

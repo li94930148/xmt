@@ -3,14 +3,24 @@ import express from 'express';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('workflow template update is recoverable and baseline-safe', async () => withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-workflow-template-update-'));
 process.env.XMT_DB_PATH = path.join(directory, 'workflow-template-update.db');
 process.env.JWT_SECRET = 'workflow-template-update-test-secret';
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let server: Server | undefined;
+let clearPermissionCacheForCleanup: (() => void) | undefined;
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+try {
+const database = await import('../../api/database/db.js');
+closeDatabase = database.closeDatabase;
 const { execute, executeInsert, queryAll, queryOne } = await import('../../api/database/utils.js');
 const { clearPermissionCache } = await import('../../api/middleware/permissions.js');
+clearPermissionCacheForCleanup = clearPermissionCache;
 const { signToken } = await import('../../api/utils/jwt.js');
 const { default: workflowTemplatesRouter } = await import('../../api/routes/workflow-templates.js');
 const {
@@ -19,7 +29,7 @@ const {
   createWorkflowTemplateUpdateRequestFingerprint,
 } = await import('../../api/services/workflowTemplateUpdate.js');
 
-await initDatabase();
+await database.initDatabase();
 
 async function createUser(username: string, roleCode: string, withRolePermissions = true) {
   const userId = await executeInsert(
@@ -59,9 +69,13 @@ const otherTemplateId = await executeInsert(
 const app = express();
 app.use(express.json());
 app.use('/api/workflow-templates', workflowTemplatesRouter);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/workflow-templates`;
 const headers = (userId: number) => ({ authorization: `Bearer ${signToken({ userId })}`, 'content-type': 'application/json' });
@@ -80,7 +94,6 @@ const keyedUpdate = (userId: number, id: number, body: unknown, baseFingerprint:
   body: JSON.stringify({ ...(body as Record<string, unknown>), base_fingerprint: baseFingerprint }),
 });
 
-try {
   const unauthenticatedTemplateDetail = await fetch(`${base}/${templateId}`);
   assert.equal(unauthenticatedTemplateDetail.status, 401);
   assert.equal(unauthenticatedTemplateDetail.headers.get('cache-control'), 'no-store');
@@ -105,12 +118,17 @@ try {
   const initialDetailResponse = await fetch(`${base}/${templateId}`, { headers: headers(editorId) });
   assert.equal(initialDetailResponse.status, 200);
   assert.equal(initialDetailResponse.headers.get('cache-control'), 'no-store');
-  const initialDetail = await initialDetailResponse.json() as {
-    name: string;
-    description: string | null;
-    base_fingerprint: string;
-    nodes: Array<{ name: string; status_from: string; status_to: string; approver_type?: string | null; approver_value?: string | null; is_required?: boolean | number | null }>;
+  const initialDetailEnvelope = await initialDetailResponse.json() as {
+    success: boolean;
+    data: {
+      name: string;
+      description: string | null;
+      base_fingerprint: string;
+      nodes: Array<{ name: string; status_from: string; status_to: string; approver_type?: string | null; approver_value?: string | null; is_required?: boolean | number | null }>;
+    };
   };
+  assert.equal(initialDetailEnvelope.success, true);
+  const initialDetail = initialDetailEnvelope.data;
   assert.match(initialDetail.base_fingerprint, /^[0-9a-f]{64}$/);
   assert.deepEqual(initialDetail.nodes.map((node) => node.name), ['旧审核节点', '并列旧节点'],
     'detail ordering is stable for nodes with equal node_order');
@@ -131,7 +149,12 @@ try {
 
   const firstResponse = await keyedUpdate(editorId, templateId, { ...payload, client_request_id: requestId }, initialBaseFingerprint);
   assert.equal(firstResponse.status, 200, JSON.stringify(await firstResponse.clone().json()));
-  assert.deepEqual(await firstResponse.json(), { message: '审批流模板更新成功', idempotent_replay: false });
+  assert.equal(firstResponse.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await firstResponse.json(), {
+    success: true,
+    data: { idempotent_replay: false },
+    message: '审批流模板更新成功',
+  });
   const fingerprint = createWorkflowTemplateUpdateRequestFingerprint(payload, initialBaseFingerprint);
   const firstNodeRows = await queryAll<{ id: number; name: string; node_order: number }>(
     'SELECT id,name,node_order FROM workflow_nodes WHERE template_id=? ORDER BY node_order', [templateId],
@@ -142,23 +165,27 @@ try {
   const recoveredStatus = await fetch(statusUrl(templateId, requestId, fingerprint), { headers: headers(editorId) });
   assert.equal(recoveredStatus.status, 200);
   assert.equal(recoveredStatus.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await recoveredStatus.json(), { state: 'updated', templateId });
+  assert.deepEqual(await recoveredStatus.json(), { success: true, data: { state: 'updated', templateId } });
   const unknownStatus = await fetch(statusUrl(templateId, '8c5613f9-6d04-48d2-a11a-c54cb10b91f2', fingerprint), { headers: headers(editorId) });
   assert.equal(unknownStatus.status, 200);
   assert.equal(unknownStatus.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await unknownStatus.json(), { state: 'not_found' });
+  assert.deepEqual(await unknownStatus.json(), { success: true, data: { state: 'not_found' } });
   const hiddenStatus = await fetch(statusUrl(templateId, requestId, fingerprint), { headers: headers(otherEditorId) });
   assert.equal(hiddenStatus.status, 200, 'read-only lookup never exposes another actor receipt');
-  assert.deepEqual(await hiddenStatus.json(), { state: 'not_found' });
+  assert.deepEqual(await hiddenStatus.json(), { success: true, data: { state: 'not_found' } });
   const wrongTargetStatus = await fetch(statusUrl(otherTemplateId, requestId, fingerprint), { headers: headers(editorId) });
-  assert.deepEqual(await wrongTargetStatus.json(), { state: 'not_found' }, 'status is scoped to the target template');
+  assert.deepEqual(await wrongTargetStatus.json(), { success: true, data: { state: 'not_found' } }, 'status is scoped to the target template');
   const mismatchStatus = await fetch(statusUrl(templateId, requestId, 'f'.repeat(64)), { headers: headers(editorId) });
   assert.equal(mismatchStatus.status, 409);
   assert.equal(mismatchStatus.headers.get('cache-control'), 'no-store');
 
   const replay = await keyedUpdate(editorId, templateId, { ...payload, client_request_id: requestId }, initialBaseFingerprint);
   assert.equal(replay.status, 200);
-  assert.deepEqual(await replay.json(), { message: '审批流模板更新成功', idempotent_replay: true });
+  assert.deepEqual(await replay.json(), {
+    success: true,
+    data: { idempotent_replay: true },
+    message: '审批流模板更新成功',
+  });
   assert.deepEqual(
     await queryAll<{ id: number; name: string; node_order: number }>(
       'SELECT id,name,node_order FROM workflow_nodes WHERE template_id=? ORDER BY node_order', [templateId],
@@ -195,8 +222,12 @@ try {
     keyedUpdate(editorId, templateId, { ...concurrentPayload, client_request_id: concurrentId }, currentBaseFingerprint),
   ]);
   assert.deepEqual(concurrent.map((response) => response.status), [200, 200]);
-  const concurrentResults = await Promise.all(concurrent.map((response) => response.json() as Promise<{ idempotent_replay: boolean }>));
-  assert.deepEqual(concurrentResults.map((result) => result.idempotent_replay).sort(), [false, true]);
+  const concurrentResults = await Promise.all(concurrent.map((response) => response.json() as Promise<{
+    success: boolean;
+    data: { idempotent_replay: boolean };
+  }>));
+  assert.ok(concurrentResults.every((result) => result.success));
+  assert.deepEqual(concurrentResults.map((result) => result.data.idempotent_replay).sort(), [false, true]);
   assert.equal(Number((await queryOne<{ count: number }>(
     'SELECT COUNT(*) AS count FROM workflow_template_update_request_keys WHERE client_request_id=?', [concurrentId],
   ))?.count || 0), 1, 'concurrent same-key updates commit one receipt');
@@ -251,7 +282,12 @@ try {
   ))?.count || 0), receiptCountBeforeLegacyUpdate, 'legacy updates remain unkeyed and do not create receipts');
 
   const rollbackId = '8c5613f9-6d04-48d2-a11a-c54cb10b91f4';
-  const rollbackDetail = await fetch(`${base}/${templateId}`, { headers: headers(editorId) }).then((response) => response.json()) as { base_fingerprint: string };
+  const rollbackDetailEnvelope = await fetch(`${base}/${templateId}`, { headers: headers(editorId) }).then((response) => response.json()) as {
+    success: boolean;
+    data: { base_fingerprint: string };
+  };
+  assert.equal(rollbackDetailEnvelope.success, true);
+  const rollbackDetail = rollbackDetailEnvelope.data;
   await execute(`CREATE TRIGGER reject_workflow_template_update_receipt
     BEFORE INSERT ON workflow_template_update_request_keys
     WHEN NEW.client_request_id='${rollbackId}'
@@ -269,9 +305,23 @@ try {
   assert.equal(await queryOne('SELECT client_request_id FROM workflow_template_update_request_keys WHERE client_request_id=?', [rollbackId]), null);
   await execute('DROP TRIGGER reject_workflow_template_update_receipt');
 
-  console.log('Workflow-template update idempotency HTTP tests passed.');
 } finally {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  await closeDatabase();
-  fs.rmSync(directory, { recursive: true, force: true });
+  try {
+    try {
+      clearPermissionCacheForCleanup?.();
+    } finally {
+      const activeServer = server;
+      if (activeServer?.listening) {
+        activeServer.closeAllConnections();
+        await new Promise<void>((resolve, reject) => activeServer.close((error) => error ? reject(error) : resolve()));
+      }
+    }
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
 }
+}), 60_000);

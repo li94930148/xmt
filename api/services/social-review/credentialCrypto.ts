@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { readSocialReviewRuntimeConfig } from '../../config/social-review-runtime.js';
 
 type EncryptedEnvelope = {
   version?: number;
@@ -13,19 +14,15 @@ type EncryptedEnvelope = {
 const SAFE_ERROR = '采集凭据无法解密，请重新扫码登录。';
 
 function getSecretBuffers() {
-  const secret = process.env.SOCIAL_CREDENTIAL_SECRET || '';
+  const secret = readSocialReviewRuntimeConfig().credentialSecret;
   if (secret.length < 32) {
     throw new Error(SAFE_ERROR);
   }
 
   const candidates: Buffer[] = [crypto.createHash('sha256').update(secret).digest()];
-  try {
-    const decoded = Buffer.from(secret, 'base64');
-    if (decoded.length === 32) {
-      candidates.push(decoded);
-    }
-  } catch {
-    // 忽略无效 base64，保留字符串派生密钥
+  const decoded = Buffer.from(secret, 'base64');
+  if (decoded.length === 32) {
+    candidates.push(decoded);
   }
 
   return candidates;

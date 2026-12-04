@@ -1,43 +1,1801 @@
-import { latestChangelogEntry } from './latest-changelog-entry';
+import { recentChangelogEntries } from './changelog-recent';
+import type { ChangelogEntry } from './changelog-types';
 
-export interface ChangelogEntry {
-  version: string;
-  date: string;
-  title: string;
-  impactScope?: string[];
-  changes: {
-    type: 'feature' | 'improvement' | 'fix' | 'security';
-    description: string;
-  }[];
-}
+export type { ChangelogEntry } from './changelog-types';
 
 export const changelog: ChangelogEntry[] = [
-  latestChangelogEntry,
+  ...recentChangelogEntries,
+  {
+    version: '10.1.266',
+    date: '2026-12-04',
+    title: '内容协作操作反馈更统一',
+    impactScope: ['资料中心', '选题协作', '工作流', '复盘'],
+    changes: [
+      { type: 'improvement', description: '资料中心、选题、创作、拍摄、发布和复盘操作采用统一的成功结果格式。' },
+      { type: 'fix', description: '保留原状态码及旧页面读取的结果字段，现有操作方式不变。' },
+    ],
+  },
+  {
+    version: '10.1.265',
+    date: '2026-12-04',
+    title: '主题内容资产分页更统一',
+    impactScope: ['主题内容资产', '分页体验', '资产汇总', '访问范围'],
+    changes: [
+      { type: 'improvement', description: '主题内容资产列表补充统一分页信息，让浏览不同页的数据更一致。' },
+      { type: 'fix', description: '保持原有筛选、访问范围和汇总内容，现有页面继续正常使用。' },
+    ],
+  },
+  {
+    version: '10.1.264',
+    date: '2026-12-04',
+    title: '资料中心资源列表分页更统一',
+    impactScope: ['资料中心', '资源列表', '分页体验', '列表兼容'],
+    changes: [
+      { type: 'improvement', description: '统一资料列表与审计记录的分页信息，让页面浏览更加一致。' },
+      { type: 'fix', description: '保持原筛选、访问范围和缓存策略，现有页面继续正常使用。' },
+    ],
+  },
+  {
+    version: '10.1.263',
+    date: '2026-12-04',
+    title: '审批流模板异常恢复更清楚',
+    impactScope: ['审批流设计', '更新结果核实', '恢复标记', '编辑状态'],
+    changes: [
+      { type: 'improvement', description: '模板更新确认或拒绝后的恢复标记清理交由恢复流程管理。' },
+      { type: 'fix', description: '恢复标记无法确认清理时继续锁定模板操作；清理成功后才恢复编辑器并刷新模板列表。' },
+    ],
+  },
+  {
+    version: '10.1.262',
+    date: '2026-12-04',
+    title: '审批流模板更新准备更安全',
+    impactScope: ['审批流设计', '模板更新', '指纹核对', '账号切换'],
+    changes: [
+      { type: 'improvement', description: '更新前的节点校验、原模板指纹核对、请求编号生成和恢复请求准备交由独立流程管理。' },
+      { type: 'fix', description: '准备期间重复提交会被拦截；账号切换后丢弃旧的指纹计算结果，不会启动模板更新。' },
+    ],
+  },
+  {
+    version: '10.1.261',
+    date: '2026-12-04',
+    title: '审批流模板编辑更清晰',
+    impactScope: ['审批流设计', '模板编辑器', '节点配置', '恢复状态'],
+    changes: [
+      { type: 'improvement', description: '模板选择、编辑表单和节点增删改由独立状态流程管理，原有权限、提交和恢复规则保持不变。' },
+      { type: 'fix', description: '创建草稿、模板详情和异常恢复更新同一份编辑器状态；取消保留草稿，确认创建后清空。' },
+    ],
+  },
+  {
+    version: '10.1.260',
+    date: '2026-12-04',
+    title: '审批流模板切换更可靠',
+    impactScope: ['审批流设计', '模板选择', '账号切换', '恢复提示'],
+    changes: [
+      { type: 'improvement', description: '模板详情读取、加载状态和编辑器选中交由独立流程管理，页面保留权限及业务入口。' },
+      { type: 'fix', description: '账号切换后丢弃旧详情结果；A→B→A 时，旧请求不能覆盖新模板或结束新加载状态。' },
+    ],
+  },
+  {
+    version: '10.1.259',
+    date: '2026-12-04',
+    title: '审批流模板写入更安全',
+    impactScope: ['审批流设计', '模板创建', '模板更新', '模板删除', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '模板创建、更新和删除结果由独立流程管理，权限、节点规则和原操作入口保持不变。' },
+      { type: 'fix', description: '写入结果不明时只读核实；账号切换、重复点击或准备中编辑不会引发重复或过期写入。' },
+    ],
+  },
+  {
+    version: '10.1.258',
+    date: '2026-12-04',
+    title: '审批流程设计更清晰',
+    impactScope: ['审批流设计', '节点编辑', '风险校验'],
+    changes: [
+      { type: 'improvement', description: '审批节点配置、风险说明和流程预览集中在清晰的编辑窗口，原有入口和保存方式保持不变。' },
+      { type: 'fix', description: '节点风险提示与保存校验采用同一规则，避免提示和保存结果不一致。' },
+    ],
+  },
+  {
+    version: '10.1.257',
+    date: '2026-12-03',
+    title: '成片剧本版本保存更可靠',
+    impactScope: ['成片制作', '剧本保存', '版本记录', '账号切换', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '成片小版本/大版本保存、结果核实和手动恢复由独立流程负责，原有编辑器和保存按钮保持不变。' },
+      { type: 'fix', description: '切换账号或成片记录后，迟到响应不会覆盖当前内容或清除其他保存尝试的回执；快速重复触发仅发送一次写入。' },
+    ],
+  },
+  {
+    version: '10.1.256',
+    date: '2026-12-03',
+    title: '发布剧本保存结果更可靠',
+    impactScope: ['发布管理', '剧本保存', '版本来源', '账号切换', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '发布剧本保存、结果核实和手动恢复由独立流程负责，用户仍通过原有保存入口操作。' },
+      { type: 'fix', description: '切换账号或发布记录后，迟到响应不会覆盖当前内容或清除其他保存尝试的回执。' },
+    ],
+  },
+  {
+    version: '10.1.255',
+    date: '2026-12-03',
+    title: '成片状态更新更可靠',
+    impactScope: ['成片制作', '阶段状态', '剧本保存保护', '账号切换', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '成片阶段状态更新、结果核实和用户确认后重试由独立流程负责。' },
+      { type: 'fix', description: '更新前仍等待剧本同步并保存恢复回执；账号或成片切换后，迟到响应不会覆盖当前页面。' },
+    ],
+  },
+  {
+    version: '10.1.254',
+    date: '2026-12-03',
+    title: '拍摄计划操作可安全核实',
+    impactScope: ['成片制作', '删除', '完成流转', '账号切换', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '拍摄计划删除与成片完成的写入、回执恢复和只读状态核实移入独立流程。' },
+      { type: 'fix', description: '响应丢失时不重复提交；账号切换后只恢复当前账号回执，旧账号的迟到核实不会覆盖新账号状态。' },
+    ],
+  },
+  {
+    version: '10.1.253',
+    date: '2026-12-03',
+    title: '灵感创建记录可自动恢复',
+    impactScope: ['灵感池', '灵感创建', '账号隔离', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '灵感创建待处理回执、表单恢复、弹窗提示和核实门禁由创建流程统一初始化。' },
+      { type: 'fix', description: '页面启动时只恢复当前账号的创建内容；无匹配回执时不改变新建表单，未知状态仍禁止再次创建。' },
+    ],
+  },
+  {
+    version: '10.1.252',
+    date: '2026-12-03',
+    title: '灵感详情切换更可靠',
+    impactScope: ['灵感池', '详情读取', '评论草稿恢复', '并发请求'],
+    changes: [
+      { type: 'improvement', description: '详情加载、对应账号的评论草稿恢复和状态同步移入独立流程。' },
+      { type: 'fix', description: '快速切换不同灵感或关闭详情后，迟到的旧读取不会覆盖当前内容或清理新请求状态；读取失败仍给出原有提示。' },
+    ],
+  },
+  {
+    version: '10.1.251',
+    date: '2026-12-03',
+    title: '灵感创建异常可恢复',
+    impactScope: ['灵感池', '灵感创建', '异常恢复', '安全重试'],
+    changes: [
+      { type: 'improvement', description: '灵感创建、服务器状态核实和恢复处理移入独立流程；发送前保存原请求编号。' },
+      { type: 'fix', description: '结果不明确时暂停重复创建；只有只读核实确认未保存后才沿用原请求编号重试，已删除记录不会被重新创建。' },
+    ],
+  },
+  {
+    version: '10.1.250',
+    date: '2026-12-03',
+    title: '灵感删除状态更可靠',
+    impactScope: ['灵感池', '删除操作', '权限反馈', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '灵感删除、实时确认、只读状态核验和异常恢复移入独立流程。' },
+      { type: 'fix', description: '结果不明确时暂停再次删除；权限拒绝保留内容并明确提示，实时删除事件仍能核实迟到响应。' },
+    ],
+  },
+  {
+    version: '10.1.249',
+    date: '2026-12-03',
+    title: '灵感评论异常可恢复',
+    impactScope: ['灵感池', '评论讨论', '异常恢复', '账号切换'],
+    changes: [
+      { type: 'improvement', description: '评论提交、服务器结果核实和安全重试移入独立流程；提交前保存原请求编号。' },
+      { type: 'fix', description: '请求结果不明确时暂停重复提交；切换账号后不会把评论请求恢复到另一账号。' },
+    ],
+  },
+  {
+    version: '10.1.248',
+    date: '2026-12-03',
+    title: '灵感转选题恢复更稳妥',
+    impactScope: ['灵感池', '选题关联', '异常恢复', '相似选题复核'],
+    changes: [
+      { type: 'improvement', description: '灵感转选题的相似标题复核、写入、异常读回和安全重试由独立流程协调。' },
+      { type: 'fix', description: '结果不明时暂停重复转换；只读核实发现已有选题时打开关联，确认未创建后才恢复安全重试。' },
+    ],
+  },
+  {
+    version: '10.1.247',
+    date: '2026-12-03',
+    title: '灵感点赞恢复更完整',
+    impactScope: ['灵感池', '点赞状态', '异常恢复', '安全重试'],
+    changes: [
+      { type: 'improvement', description: '点赞写入、异常结果核实和安全重试编排移入独立流程；结果不明时暂停重复操作。' },
+      { type: 'fix', description: '服务器确认未处理后，重试继续沿用原请求编号；恢复核实与列表状态保持同步。' },
+    ],
+  },
+  {
+    version: '10.1.246',
+    date: '2026-12-03',
+    title: '灵感点赞恢复更可靠',
+    impactScope: ['灵感池', '点赞状态', '账号切换', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '灵感点赞的待核实记录和安全重试状态按账号恢复；服务器结果不明确时仍先只读核实，避免重复切换点赞。' },
+      { type: 'fix', description: '切换账号后只恢复当前账号的点赞回执，不会把另一账号的待处理状态带入页面。' },
+    ],
+  },
+  {
+    version: '10.1.245',
+    date: '2026-12-03',
+    title: '复盘详情更清晰',
+    impactScope: ['复盘详情', '操作确认', '页面加载', '状态提示'],
+    changes: [
+      { type: 'improvement', description: '复盘详情的页头、操作确认、状态面板和加载错误提示按职责整理，发布、归档和离开前的确认方式保持一致。' },
+      { type: 'fix', description: '确认弹窗的提示、按钮和等待状态统一呈现，重要操作仍由页面现有流程校验和执行。' },
+    ],
+  },
+  {
+    version: '10.1.244',
+    date: '2026-12-03',
+    title: '复盘导出更可靠',
+    impactScope: ['复盘详情', 'Markdown 导出', 'HTML 打印', '账号切换'],
+    changes: [
+      { type: 'improvement', description: '复盘 Markdown 下载和 HTML 打印页由独立流程处理；浏览器阻止打印窗口时会明确提示，并清理临时文件地址。' },
+      { type: 'fix', description: '切换账号或复盘后，迟到的旧导出不会触发下载、打印或清理新范围的加载状态。' },
+    ],
+  },
+  {
+    version: '10.1.243',
+    date: '2026-12-03',
+    title: '复盘发布和归档操作更可靠',
+    impactScope: ['复盘详情', '发布与归档', '异常核实', '账号切换'],
+    changes: [
+      { type: 'improvement', description: '发布和归档结果不明确时先只读核对服务器，不会自动重复提交；核实后可由用户重新确认操作。' },
+      { type: 'fix', description: '切换账号或复盘后，旧请求和旧核验结果不会覆盖当前内容或清理新范围的恢复锁。' },
+    ],
+  },
+  {
+    version: '10.1.242',
+    date: '2026-12-03',
+    title: '复盘指标快照恢复更可靠',
+    impactScope: ['复盘详情', '指标快照', '账号切换', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '指标快照生成和异常结果核实归入独立流程；结果不明确时先只读核对服务器，不会自动重复生成。' },
+      { type: 'fix', description: '切换账号或复盘后，旧请求和旧核验结果不会覆盖当前内容或释放新操作锁。' },
+    ],
+  },
+  {
+    version: '10.1.241',
+    date: '2026-12-03',
+    title: '复盘行动项处理更可靠',
+    impactScope: ['复盘详情', '行动项创建', '行动项更新', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '复盘行动项创建和更新的提交、结果核实与明确重试归入独立流程；结果不明确时先核对服务器，不会自动重复提交。' },
+      { type: 'fix', description: '切换账号或复盘后，旧请求的迟到结果不会覆盖当前内容；恢复记录仍按账号和行动项范围隔离。' },
+    ],
+  },
+  {
+    version: '10.1.240',
+    date: '2026-12-03',
+    title: '灵感池列表和分页更可靠',
+    impactScope: ['灵感池', '搜索与分类', '列表分页', '账号切换'],
+    changes: [
+      { type: 'improvement', description: '灵感池列表读取、分页状态、加载错误和页码回退整理为独立流程；切换账号或新请求开始后，迟到的旧结果不会覆盖当前列表。' },
+    ],
+  },
+  {
+    version: '10.1.239',
+    date: '2026-12-03',
+    title: '创作状态操作规则更易维护',
+    impactScope: ['创作详情', '状态更新', '版本保存', '审核与删除'],
+    changes: [
+      { type: 'improvement', description: '创作状态、审核、版本保存和删除共用独立的写入编排、转换校验与恢复记录规则；操作前会检查账号、正文、版本和流程是否匹配。' },
+      { type: 'improvement', description: '操作结果不明确时先核对服务器，不会自动重复提交；只有范围与内容一致的明确重试才可继续。' },
+    ],
+  },
+  {
+    version: '10.1.238',
+    date: '2026-12-03',
+    title: '切换账号时创作详情保持隔离',
+    impactScope: ['创作详情', '账号切换', '自动保存', '本机草稿'],
+    changes: [
+      { type: 'fix', description: '切换登录账号时，创作详情会清除上一账号的正文、历史版本和恢复提示，再读取当前账号内容。' },
+      { type: 'improvement', description: '本机草稿仍按账号分别保存；离开当前账号页面不会删除恢复稿，重新切回后仍可恢复。' },
+      { type: 'improvement', description: '自动保存结果不明确时先核对服务器状态，不会自动重复提交；本机恢复稿和明确重试继续有效。' },
+    ],
+  },
+  {
+    version: '10.1.237',
+    date: '2026-12-02',
+    title: '恢复核验与审批流操作更可靠',
+    impactScope: ['创作详情', '复盘详情', '灵感池', '审批流模板', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '复盘、灵感、创作详情和审批流的只读恢复核验更可靠；账号或稿件切换后，旧请求不会影响当前页面。' },
+    ],
+  },
+  {
+    version: '10.1.236',
+    date: '2026-12-02',
+    title: '切换账号后审批流内容保持隔离',
+    impactScope: ['审批流模板', '工作流日志', '账号切换'],
+    changes: [
+      { type: 'fix', description: '切换账号后，审批流模板和工作流日志会重新读取；旧账号的迟到结果不会混入当前页面。' },
+    ],
+  },
+  {
+    version: '10.1.235',
+    date: '2026-12-02',
+    title: '本机设置保存失败时更容易恢复',
+    impactScope: ['本机设置', '写作目标', '创作资料'],
+    changes: [
+      { type: 'improvement', description: '浏览器拒绝保存本机偏好时，会说明当前页面状态；恢复存储后可重试或再次调整以保存。' },
+    ],
+  },
+  {
+    version: '10.1.234',
+    date: '2026-11-30',
+    title: '版本更新说明更容易理解',
+    impactScope: ['版本更新', '功能说明'],
+    changes: [
+      { type: 'improvement', description: '版本更新说明改用日常业务语言描述实际功能变化，方便快速了解改进内容和操作影响。' },
+    ],
+  },
+  {
+    version: '10.1.233',
+    date: '2026-11-30',
+    title: '切换复盘记录时内容更准确',
+    impactScope: ['复盘详情', '日报风险', '记录切换', '读取重试'],
+    changes: [
+      { type: 'improvement', description: '切换复盘记录后，页面只显示当前记录对应的信息。复盘详情或日报风险暂时无法加载时，可单独重试，不影响另一部分内容。' },
+    ],
+  },
+  {
+    version: '10.1.232',
+    date: '2026-11-30',
+    title: '选题修改保护与灵感操作更清楚',
+    impactScope: ['选题详情', '灵感池', '评论提交', '离开保护'],
+    changes: [
+      { type: 'fix', description: '离开选题页面前会提醒保存尚未提交的修改；浏览器无法安全记录评论提交状态时，不会重复发送，并保留未提交内容；灵感创建和详情查看流程更清楚。' },
+    ],
+  },
+  {
+    version: '10.1.231',
+    date: '2026-11-30',
+    title: '选题保存与核实更可靠',
+    impactScope: ['选题详情', '剧本编辑', '保存核实'],
+    changes: [
+      { type: 'improvement', description: '编辑选题正文或剧本时可查看版本历史；切换账号或选题后不会混入上一个页面的信息，保存结果暂时不明时会先查看服务器当前内容，避免重复提交。' },
+    ],
+  },
+  {
+    version: '10.1.230',
+    date: '2026-11-30',
+    title: '选题负责人名单读取更可靠',
+    impactScope: ['选题详情', '负责人名单', '账号切换'],
+    changes: [
+      { type: 'fix', description: '账号或选题切换后，旧负责人名单不会覆盖当前页面；读取失败后可以手动重试。' },
+    ],
+  },
+  {
+    version: '10.1.229',
+    date: '2026-11-30',
+    title: '选题保存异常时更易恢复',
+    impactScope: ['选题详情', '聚合保存', '结果核实'],
+    changes: [
+      { type: 'improvement', description: '保存结果暂时无法确认时，可先查看服务器当前内容，再决定是否重试；切换账号或选题后，不会显示上一个页面的保存提示。' },
+    ],
+  },
+  {
+    version: '10.1.228',
+    date: '2026-11-30',
+    title: '选题审核恢复更可靠',
+    impactScope: ['选题详情', '审核提交', '结果核实'],
+    changes: [
+      { type: 'improvement', description: '选题审核提交、结果核实与明确重试按当前账号和选题隔离，保留离开页面和刷新保护。' },
+    ],
+  },
+  {
+    version: '10.1.227',
+    date: '2026-11-30',
+    title: '选题阶段记录更易补齐',
+    impactScope: ['选题详情', '阶段记录', '结果核实'],
+    changes: [
+      { type: 'improvement', description: '缺少阶段记录时，可在权限允许的范围内补齐；页面会先确认处理结果，避免重复提交或显示其他选题的信息。' },
+    ],
+  },
+  {
+    version: '10.1.226',
+    date: '2026-11-30',
+    title: '选题阶段更新更安全',
+    impactScope: ['选题详情', '阶段推进', '结果核实'],
+    changes: [
+      { type: 'improvement', description: '更新阶段遇到异常时，会先检查当前进度；切换账号或选题后不会混入旧页面结果，也不会因重复点击重复提交。' },
+    ],
+  },
+  {
+    version: '10.1.225',
+    date: '2026-11-30',
+    title: '选题进度和下一步操作更清楚',
+    impactScope: ['选题详情', '阶段进度', '操作与恢复提示'],
+    changes: [
+      { type: 'improvement', description: '选题详情会显示当前阶段、尚缺的环节和可执行的下一步操作；已有权限和操作条件保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.224',
+    date: '2026-11-30',
+    title: '开始创作时切换记录更安全',
+    impactScope: ['选题详情', '开始创作', '安全恢复'],
+    changes: [
+      { type: 'improvement', description: '开始创作时会再次确认当前账号和选题；切换页面期间不会误用旧记录，也不会重复创建稿件。' },
+    ],
+  },
+  {
+    version: '10.1.223',
+    date: '2026-11-30',
+    title: '创作新增和修改更易恢复',
+    impactScope: ['创作管理', '新增与编辑', '结果核实'],
+    changes: [
+      { type: 'improvement', description: '新增或修改创作遇到异常时，可以先查看当前记录再决定是否重试；切换账号后不会显示或应用其他账号的结果。' },
+    ],
+  },
+  {
+    version: '10.1.222',
+    date: '2026-11-30',
+    title: '创作列表和操作提示更清楚',
+    impactScope: ['创作管理', '列表读取', '结果核实'],
+    changes: [
+      { type: 'improvement', description: '创作列表分页和内容更新更清楚；搜索、操作结果和重试提示会显示在对应区域。' },
+    ],
+  },
+  {
+    version: '10.1.221',
+    date: '2026-11-30',
+    title: '创作列表分页更清楚',
+    impactScope: ['创作管理', '列表筛选', '分页与状态'],
+    changes: [
+      { type: 'improvement', description: '创作列表中的状态和分页操作更容易查看，查找内容时可以按页浏览。' },
+    ],
+  },
+  {
+    version: '10.1.220',
+    date: '2026-11-30',
+    title: '创作新增和编辑体验更一致',
+    impactScope: ['创作管理', '新增创作', '编辑创作'],
+    changes: [
+      { type: 'improvement', description: '新增和编辑创作时，表单内容、已有信息、关闭方式与提交行为保持一致。' },
+    ],
+  },
+  {
+    version: '10.1.219',
+    date: '2026-11-30',
+    title: '创作列表恢复记录职责清晰',
+    impactScope: ['创作管理', '创建与修改', '结果核实'],
+    changes: [
+      { type: 'improvement', description: '创作新增或修改遇到网络中断时，会保留当前操作结果供查看；确认尚未保存后，用户可明确选择重试。' },
+    ],
+  },
+  {
+    version: '10.1.218',
+    date: '2026-11-28',
+    title: '创作核实提示保持同步',
+    impactScope: ['选题详情', '开始创作', '操作核实'],
+    changes: [
+      { type: 'fix', description: '账号快速切回后，未确认的创作请求会及时显示核实提示，避免误以为可以重新创建。' },
+    ],
+  },
+  {
+    version: '10.1.217',
+    date: '2026-11-28',
+    title: '选题创作交接更可靠',
+    impactScope: ['选题详情', '开始创作', '操作核实'],
+    changes: [
+      { type: 'fix', description: '账号或选题切换后停止旧交接；未确认的创作请求保留核实记录，避免误操作或重复创建。' },
+    ],
+  },
+  {
+    version: '10.1.216',
+    date: '2026-11-28',
+    title: '阶段记录结果核实更可靠',
+    impactScope: ['选题详情', '阶段记录', '操作核实'],
+    changes: [
+      { type: 'fix', description: '阶段记录操作返回信息不完整或与选定阶段不一致时，先核实当前状态，避免误报成功。' },
+    ],
+  },
+  {
+    version: '10.1.215',
+    date: '2026-11-28',
+    title: '选题阶段补齐更可靠',
+    impactScope: ['选题详情', '阶段记录', '操作核实'],
+    changes: [
+      { type: 'fix', description: '补齐阶段记录时会核对当前阶段；请求结果不明确时先读取状态，避免误补或重复操作。' },
+    ],
+  },
+  {
+    version: '10.1.214',
+    date: '2026-11-28',
+    title: '灵感讨论与转选题更可靠',
+    impactScope: ['灵感池', '讨论区', '转选题'],
+    changes: [
+      { type: 'fix', description: '切换账号后，之前的评论和转选题操作不会继续使用新账号；重新打开详情时不会显示旧请求结果。' },
+    ],
+  },
+  {
+    version: '10.1.213',
+    date: '2026-11-28',
+    title: '灵感操作账号切换更安全',
+    impactScope: ['灵感池', '账号切换', '操作恢复'],
+    changes: [
+      { type: 'fix', description: '切换账号后，前一账号尚未确认的创建或删除结果不会影响新账号页面；原有创建恢复信息会保留。' },
+    ],
+  },
+  {
+    version: '10.1.212',
+    date: '2026-11-28',
+    title: '灵感筛选结果保持一致',
+    impactScope: ['灵感池', '搜索筛选', '状态核实'],
+    changes: [
+      { type: 'fix', description: '操作结果较晚返回时，灵感列表按当前筛选和页码刷新，避免显示先前的结果。' },
+    ],
+  },
+  {
+    version: '10.1.211',
+    date: '2026-11-28',
+    title: '灵感池支持完整翻页',
+    impactScope: ['灵感池', '搜索筛选'],
+    changes: [
+      { type: 'improvement', description: '灵感池支持逐页查看全部结果，搜索和分类筛选后可继续翻页；读取失败时保留上次结果并提供重试。' },
+    ],
+  },
+  {
+    version: '10.1.210',
+    date: '2026-11-28',
+    title: '选题编辑区结构更清楚',
+    impactScope: ['选题详情', '大纲编辑', '保存恢复'],
+    changes: [
+      { type: 'improvement', description: '选题大纲编辑、版本历史和保存提示更清楚；遇到问题时可按原方式恢复，权限和操作流程保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.209',
+    date: '2026-11-28',
+    title: '统计周期校验更一致',
+    impactScope: ['团队统计', '月度统计', '报表筛选'],
+    changes: [
+      { type: 'fix', description: '团队统计现在与月度、用户统计使用相同的年月校验，拒绝超范围、非整数和夹杂字符的周期参数。' },
+    ],
+  },
+  {
+    version: '10.1.208',
+    date: '2026-11-28',
+    title: '操作恢复和更新历史更清楚',
+    impactScope: ['资料中心', '恢复核实', '更新历史'],
+    changes: [
+      { type: 'fix', description: '资料创建、更新和分类操作的结果核实遇到故障时会给出明确提示，同时不暴露内部信息。' },
+      { type: 'improvement', description: '补齐产品内此前缺失的历史更新记录，便于连续查看每版内容。' },
+    ],
+  },
+  {
+    version: '10.1.207',
+    date: '2026-11-28',
+    title: '审批流恢复提示更清楚',
+    impactScope: ['审批流设计', '模板管理', '操作恢复'],
+    changes: [
+      { type: 'improvement', description: '模板创建、更新和删除异常时，核实提示与可用操作更清楚；保留账号范围和避免重复提交的保护。' },
+    ],
+  },
+  {
+    version: '10.1.206',
+    date: '2026-11-28',
+    title: '复盘发布与保存状态更清楚',
+    impactScope: ['复盘详情', '状态恢复', '行动项与指标快照'],
+    changes: [
+      { type: 'improvement', description: '复盘发布、归档、行动项和指标保存遇到异常时会清楚说明当前结果，并保留重新查看或确认的入口；屏幕阅读器也能听到状态变化。' },
+    ],
+  },
+  {
+    version: '10.1.205',
+    date: '2026-11-28',
+    title: '离开创作页面前保护资料草稿',
+    impactScope: ['创作', '资料草稿', '页面离开'],
+    changes: [{ type: 'improvement', description: '离开创作页面时先保护尚未确认的资料草稿，并提供清晰的继续、复制或放弃操作。' }],
+  },
+  {
+    version: '10.1.204',
+    date: '2026-11-28',
+    title: '审批流分析结果读取更稳定',
+    impactScope: ['审批流', '分析结果'],
+    changes: [{ type: 'fix', description: '审批流分析和决策建议遇到异常时提供统一提示，并保留原有统计内容和查看范围。' }],
+  },
+  {
+    version: '10.1.203',
+    date: '2026-11-28',
+    title: '稿件批注协作反馈更清楚',
+    impactScope: ['稿件协作', '批注', '建议处理'],
+    changes: [{ type: 'improvement', description: '批注、建议、回复和处理状态提供一致的反馈；历史版本和稿件查看范围保持原规则。' }],
+  },
+  {
+    version: '10.1.202',
+    date: '2026-11-28',
+    title: '成片制作操作反馈更统一',
+    impactScope: ['成片制作', '发布归档', '操作恢复'],
+    changes: [{ type: 'improvement', description: '成片计划创建、编辑、删除及发布归档同步提供一致反馈，保留原有权限和恢复流程。' }],
+  },
+  {
+    version: '10.1.201',
+    date: '2026-11-28',
+    title: '创作记录保存与恢复更可靠',
+    impactScope: ['内容创作', '版本历史', '操作恢复'],
+    changes: [{ type: 'improvement', description: '创作记录创建、编辑、删除及来源读取提供一致反馈，并继续保留原有访问范围与恢复规则。' }],
+  },
+  {
+    version: '10.1.200',
+    date: '2026-11-28',
+    title: '发布操作状态更清晰',
+    impactScope: ['发布管理', '抖音关联', '操作恢复'],
+    changes: [{ type: 'improvement', description: '发布记录及抖音关联、刷新和归档重试提供一致反馈，原有权限与重试方式保持不变。' }],
+  },
+  {
+    version: '10.1.199',
+    date: '2026-11-28',
+    title: '发布数据读取更一致',
+    impactScope: ['发布管理', '列表与详情', '数据读取'],
+    changes: [{ type: 'improvement', description: '发布列表、详情、平台候选与剧本版本信息采用一致的读取反馈，保留原有分页和权限范围。' }],
+  },
+  {
+    version: '10.1.198',
+    date: '2026-11-28',
+    title: '成片信息查询反馈更清楚',
+    impactScope: ['成片制作', '列表与详情', '访问范围'],
+    changes: [{ type: 'improvement', description: '成片列表、详情、剧本版本和创建结果核实提供一致反馈，继续按原有选题范围控制访问。' }],
+  },
+  {
+    version: '10.1.197',
+    date: '2026-11-28',
+    title: '创作记录和审批流日志读取更稳定',
+    impactScope: ['内容创作', '审批流', '日志读取'],
+    changes: [{ type: 'fix', description: '创作列表、详情和审批流日志读取提供一致结果，避免分析日志被误显示为空数据。' }],
+  },
+  {
+    version: '10.1.196',
+    date: '2026-11-28',
+    title: '历史版本浏览反馈更一致',
+    impactScope: ['内容创作', '历史版本', '权限提示'],
+    changes: [{ type: 'improvement', description: '创作历史读取使用一致的结果反馈，同时保留分页、正文裁剪和既有访问权限。' }],
+  },
+  {
+    version: '10.1.195',
+    date: '2026-11-28',
+    title: '资料插入正文反馈更清楚',
+    impactScope: ['内容创作', '资料库', '正文编辑'],
+    changes: [{ type: 'improvement', description: '从资料库插入正文时，已返回内容和无正文提醒均提供清晰反馈，并保留原有权限。' }],
+  },
+  {
+    version: '10.1.194',
+    date: '2026-11-28',
+    title: '工作流评论反馈更明确',
+    impactScope: ['审批流', '评论协作'],
+    changes: [{ type: 'improvement', description: '工作流评论查看、添加和删除提供一致反馈，保留现有评论内容和访问规则。' }],
+  },
+  {
+    version: '10.1.193',
+    date: '2026-11-28',
+    title: '创作页面结构更清晰',
+    impactScope: ['内容创作', '页面布局'],
+    changes: [{ type: 'improvement', description: '创作详情的编辑区、历史预览和操作提示按内容分区展示，原有权限和保存流程保持不变。' }],
+  },
+  {
+    version: '10.1.192',
+    date: '2026-11-28',
+    title: '创作详情信息更易浏览',
+    impactScope: ['内容创作', '版本信息', '操作提示'],
+    changes: [{ type: 'improvement', description: '创作标题、常用操作、版本信息和只读原因分区呈现，原有审核、删除和恢复操作保持不变。' }],
+  },
+  {
+    version: '10.1.191',
+    date: '2026-11-28',
+    title: '创作版本历史更便于浏览',
+    impactScope: ['内容创作', '历史版本'],
+    changes: [{ type: 'improvement', description: '创作版本历史独立展示，选择、读取、保存和审核仍按原有权限与流程执行。' }],
+  },
+  {
+    version: '10.1.190',
+    date: '2026-11-28',
+    title: '选题详情信息更清晰',
+    impactScope: ['选题管理', '背景与受众'],
+    changes: [{ type: 'improvement', description: '选题背景和目标受众信息更容易查看和编辑，保存规则保持不变。' }],
+  },
+  {
+    version: '10.1.189',
+    date: '2026-11-28',
+    title: '选题大纲历史更易查阅',
+    impactScope: ['选题管理', '大纲历史'],
+    changes: [{ type: 'improvement', description: '选题大纲版本历史单独呈现，读取权限、保存和来源定位规则保持原样。' }],
+  },
+  {
+    version: '10.1.188',
+    date: '2026-11-28',
+    title: '审批流模板信息更清楚',
+    impactScope: ['审批流', '模板管理'],
+    changes: [{ type: 'improvement', description: '审批流模板摘要更易浏览，编辑和删除仍由原有权限与保护流程控制。' }],
+  },
+  {
+    version: '10.1.187',
+    date: '2026-11-28',
+    title: '表格导出结果说明更准确',
+    impactScope: ['数据导出', '浏览器下载'],
+    changes: [{ type: 'improvement', description: '导出提示会说明已整理记录并发起下载，不再把下载请求误说成文件已保存。' }],
+  },
+  {
+    version: '10.1.186',
+    date: '2026-11-28',
+    title: '报告导出状态说明更准确',
+    impactScope: ['报告中心', '数据导出'],
+    changes: [{ type: 'improvement', description: '报告导出提示会准确说明浏览器已收到下载请求，不再误报文件已完成保存。' }],
+  },
+  {
+    version: '10.1.185',
+    date: '2026-11-28',
+    title: '复盘导出操作更清楚',
+    impactScope: ['复盘管理', '报告导出'],
+    changes: [{ type: 'improvement', description: '复盘导出和打印操作的提示更准确；浏览器阻止打开时会说明如何继续。' }],
+  },
+  {
+    version: '10.1.184',
+    date: '2026-11-28',
+    title: '复盘详情信息更清晰',
+    impactScope: ['数据复盘', '权限状态'],
+    changes: [{ type: 'improvement', description: '复盘详情摘要和权限状态分区展示，帮助更快理解当前复盘及可用操作。' }],
+  },
+  {
+    version: '10.1.183',
+    date: '2026-11-28',
+    title: '资料区尺寸调整更可靠',
+    impactScope: ['内容创作', '资料区布局'],
+    changes: [{ type: 'fix', description: '调整资料区大小时遇到本机保存故障，页面仍可继续使用并会明确反馈保存状态。' }],
+  },
+  {
+    version: '10.1.182',
+    date: '2026-11-28',
+    title: '个人外观偏好保存状态更准确',
+    impactScope: ['外观设置', '个人偏好'],
+    changes: [{ type: 'fix', description: '主题、字号和导航偏好保存失败时会明确提示，不再把未保存内容显示为已应用。' }],
+  },
+  {
+    version: '10.1.181',
+    date: '2026-11-28',
+    title: '写作目标保存反馈更明确',
+    impactScope: ['内容创作', '写作目标'],
+    changes: [{ type: 'fix', description: '写作目标保存或清除失败时明确提示，并保留页面中正在编辑的内容。' }],
+  },
+  {
+    version: '10.1.180',
+    date: '2026-11-28',
+    title: '外观设置保存反馈更清楚',
+    impactScope: ['外观设置', '主题预览'],
+    changes: [{ type: 'fix', description: '保存外观设置时提供明确结果；失败时保留当前预览，避免误显示为已应用。' }],
+  },
+  {
+    version: '10.1.179',
+    date: '2026-11-28',
+    title: '审核与导出操作提示更明确',
+    impactScope: ['选题审核', '编辑器导出'],
+    changes: [{ type: 'improvement', description: '审核表单与导出操作的状态提示更清楚，下载反馈准确说明已发起操作。' }],
+  },
+  {
+    version: '10.1.178',
+    date: '2026-11-28',
+    title: '成片编辑恢复更可靠',
+    impactScope: ['成片制作', '编辑恢复'],
+    changes: [{ type: 'improvement', description: '成片编辑和剧本版本恢复信息更易核对，原有写入与确认流程保持不变。' }],
+  },
+  {
+    version: '10.1.177',
+    date: '2026-11-27',
+    title: '选题阶段恢复更可靠',
+    impactScope: ['选题管理', '阶段恢复'],
+    changes: [{ type: 'improvement', description: '选题阶段变更后的恢复信息更易核对，原有状态和确认流程保持不变。' }],
+  },
+  {
+    version: '10.1.176',
+    date: '2026-11-27',
+    title: '模板恢复提示更一致',
+    impactScope: ['模板管理', '操作恢复'],
+    changes: [{ type: 'improvement', description: '模板异常恢复提示更集中一致；无法安全核实结果时仍会阻止重复操作。' }],
+  },
+  {
+    version: '10.1.175',
+    date: '2026-11-27',
+    title: '选题模板管理更清晰',
+    impactScope: ['选题管理', '模板管理'],
+    changes: [{ type: 'improvement', description: '选题模板状态、列表和异常恢复流程集中协调，创建、修改、删除和权限规则保持不变。' }],
+  },
+  {
+    version: '10.1.174',
+    date: '2026-11-27',
+    title: '工作台内容更易浏览',
+    impactScope: ['工作台', '今日任务', '选题关注'],
+    changes: [{ type: 'improvement', description: '今日任务、选题关注和最近变化分区展示，原有数据范围、权限与刷新方式保持不变。' }],
+  },
+  {
+    version: '10.1.173',
+    date: '2026-11-27',
+    title: '成就页面展示职责更清晰',
+    impactScope: ['成就系统', '排行榜', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '成就统计、成就列表、排行榜和最近动态的页面布局更清楚，浏览与筛选更方便。' },
+      { type: 'improvement', description: '管理员初始化和现有权限、数据恢复规则保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.172',
+    date: '2026-11-27',
+    title: '新建选题时可随时预览',
+    impactScope: ['选题提报', '本机草稿', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '填写选题时可以随时查看标题、平台、截止日期、负责人和填写进度；草稿仍按账号保存在当前设备，提交前由用户确认。' },
+    ],
+  },
+  {
+    version: '10.1.171',
+    date: '2026-11-27',
+    title: '日报草稿恢复更可靠',
+    impactScope: ['日报', '草稿恢复', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '恢复日报草稿时会核对当前账号、日期和已保存内容；切换账号或报告后不会混入其他记录，原有权限规则保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.170',
+    date: '2026-11-27',
+    title: '设置中心分类更清楚',
+    impactScope: ['系统设置', '通知偏好', '个人资料', '账号安全', '数据备份'],
+    changes: [
+      { type: 'improvement', description: '通知、个人资料、账号安全、系统管理和数据备份按类别显示；进入设置页时先打开当前需要的内容，原有权限和保存规则保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.169',
+    date: '2026-11-27',
+    title: '设置中心打开更快捷',
+    impactScope: ['系统设置', '通知偏好', '个人资料', '品牌管理', '登录页设置'],
+    changes: [
+      { type: 'improvement', description: '通知、个人资料、系统、品牌和登录页设置按类别显示；进入设置页时先打开当前需要的内容，减少等待。' },
+    ],
+  },
+  {
+    version: '10.1.168',
+    date: '2026-11-27',
+    title: '账号安全与外观设置更易维护',
+    impactScope: ['系统设置', '账号安全', '外观设置', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '账号安全和外观设置拆为独立受控面板，原有表单状态、权限检查和保存行为保持不变。' },
+      { type: 'improvement', description: '外观和动效选项按需加载，未打开该设置时不加载对应面板。' },
+    ],
+  },
+  {
+    version: '10.1.167',
+    date: '2026-11-27',
+    title: '备份管理结构更清晰',
+    impactScope: ['系统设置', '数据备份', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '数据备份列表、状态提示和操作按钮拆为独立面板，原有权限和备份操作流程保持不变。' },
+      { type: 'improvement', description: '删除结果恢复存储集中维护，继续按账号隔离并在读回验证后再提交删除。' },
+    ],
+  },
+  {
+    version: '10.1.166',
+    date: '2026-11-27',
+    title: '复盘异常恢复更可靠',
+    impactScope: ['复盘管理', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '复盘结论、行动项和快照的恢复信息会先核对完整性，避免状态异常时误操作或重复提交。' },
+    ],
+  },
+  {
+    version: '10.1.165',
+    date: '2026-11-27',
+    title: '审批流创建异常恢复更可靠',
+    impactScope: ['审批流管理', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '创建审批流程遇到结果不明时会先核实当前状态；保留原有权限，并要求明确确认后再重试。' },
+    ],
+  },
+  {
+    version: '10.1.164',
+    date: '2026-11-27',
+    title: '灵感操作异常恢复更可靠',
+    impactScope: ['灵感管理', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '投票、评论和创建遇到异常时，会先核实操作结果；原有权限、账号隔离和重试保护继续有效。' },
+    ],
+  },
+  {
+    version: '10.1.163',
+    date: '2026-11-27',
+    title: '创作版本和保存状态更清楚',
+    impactScope: ['创作管理', '版本历史', '异常恢复'],
+    changes: [
+      { type: 'improvement', description: '创作版本历史按状态和时间顺序显示；自动保存遇到异常时，会说明当前结果并提供查看或确认入口。' },
+    ],
+  },
+  {
+    version: '10.1.162',
+    date: '2026-11-27',
+    title: '状态核验流程更易维护',
+    impactScope: ['创作管理', '状态核验'],
+    changes: [
+      { type: 'improvement', description: '稿件状态确认、异常恢复和旧记录兼容按职责整理，现有编辑与核验流程保持不变。' },
+      { type: 'improvement', description: '请求结果不明确时，继续先核实服务端状态，避免重复提交。' },
+    ],
+  },
+  {
+    version: '10.1.161',
+    date: '2026-11-27',
+    title: '发布管理操作更清楚',
+    impactScope: ['发布管理', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '关联抖音作品、恢复未完成操作和编辑发布内容时，页面提示更清楚；原有权限和保存方式保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.160',
+    date: '2026-11-27',
+    title: '发布结果恢复更易维护',
+    impactScope: ['发布管理', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '发布创建与更新的恢复信息和安全重试集中维护，原有操作方式保持不变。' },
+      { type: 'improvement', description: '更新冲突保留编辑内容；结果不明确时先核实，避免重复写入。' },
+    ],
+  },
+  {
+    version: '10.1.159',
+    date: '2026-11-27',
+    title: '发布删除结果更容易确认',
+    impactScope: ['发布管理', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '发布记录删除遇到网络异常时，会先查看当前结果；结果确认前暂停其他修改，避免重复删除。' },
+    ],
+  },
+  {
+    version: '10.1.158',
+    date: '2026-11-27',
+    title: '发布管理更易维护',
+    impactScope: ['发布管理', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '发布结果核验和恢复标记按职责独立维护，发布列表、搜索、空状态和分页也拆出页面主体。' },
+      { type: 'improvement', description: '原有权限、请求方式、恢复标记和安全重试行为保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.157',
+    date: '2026-11-27',
+    title: '选题管理更易维护',
+    impactScope: ['选题管理', '页面维护'],
+    changes: [
+      { type: 'improvement', description: '选题页面的数据读取、操作状态和展示规则按职责整理，列表与看板的使用方式保持不变。' },
+      { type: 'improvement', description: '选题筛选、分页、权限、实时更新、审核、删除和结果核实流程保持一致。' },
+    ],
+  },
+  {
+    version: '10.1.156',
+    date: '2026-11-27',
+    title: '数据库维护更易理解',
+    impactScope: ['数据库', '系统维护'],
+    changes: [
+      { type: 'improvement', description: '数据库连接、分域建表、默认数据播种、迁移和索引按职责拆开，原有初始化顺序与数据保持不变。' },
+      { type: 'improvement', description: '原有数据库导入路径、连接设置和运行方式继续可用。' },
+    ],
+  },
+  {
+    version: '10.1.155',
+    date: '2026-11-27',
+    title: '复盘工作更易维护',
+    impactScope: ['复盘管理', '数据复盘', '行动项'],
+    changes: [
+      { type: 'improvement', description: '复盘读取、指标快照、行动项和导出逻辑按职责整理，原有数据与操作方式保持不变。' },
+      { type: 'improvement', description: '复盘权限、操作留痕和通知方式保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.154',
+    date: '2026-11-26',
+    title: '工作流维护更清楚',
+    impactScope: ['创作管理', '成片制作', '发布管理', '评论协作'],
+    changes: [
+      { type: 'improvement', description: '工作流相关功能按业务范围整理，原有操作路径、权限和反馈方式保持一致。' },
+      { type: 'improvement', description: '集中维护通用状态和版本历史逻辑，现有数据与使用方式保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.153',
+    date: '2026-11-26',
+    title: '日期统计统一按北京时间',
+    impactScope: ['日历', '统计', '日报归档'],
+    changes: [
+      { type: 'improvement', description: '日历、统计和日报归档默认日期统一按北京时间自然日确定，避免设备或服务时区影响周期。' },
+      { type: 'improvement', description: '跨月、闰年和跨年日期范围使用共享校验与计算规则。' },
+    ],
+  },
+  {
+    version: '10.1.152',
+    date: '2026-11-26',
+    title: '系统问题会及时报告',
+    impactScope: ['系统维护', '归档查看'],
+    changes: [
+      { type: 'improvement', description: '数据库升级遇到真实故障时会停止并报告，不再误当成字段已存在后继续运行。' },
+      { type: 'improvement', description: '损坏的旧归档内容会保留安全降级结果，同时记录诊断信息。' },
+    ],
+  },
+  {
+    version: '10.1.151',
+    date: '2026-11-26',
+    title: '标签保存反馈更准确',
+    impactScope: ['资料标签', '保存反馈'],
+    changes: [
+      { type: 'improvement', description: '重复添加已有标签会明确提示；保存失败时会提醒稍后重试。' },
+      { type: 'improvement', description: '其他资料故障不会再误报为标签已存在。' },
+    ],
+  },
+  {
+    version: '10.1.150',
+    date: '2026-11-26',
+    title: '日报总结操作结果更清晰',
+    impactScope: ['日报总结', '总结归档', '保存与恢复'],
+    changes: [
+      { type: 'improvement', description: '月报和年报保存、归档或恢复遇到冲突时，会明确说明当前结果，避免重复提交覆盖较新内容。' },
+      { type: 'improvement', description: '保留用户熟悉的提示和访问权限，并继续防止重复提交覆盖新内容。' },
+    ],
+  },
+  {
+    version: '10.1.149',
+    date: '2026-11-26',
+    title: '工作流操作结果更统一',
+    impactScope: ['创作流程', '成片制作', '发布管理', '操作结果提示'],
+    changes: [
+      { type: 'improvement', description: '创作、成片、发布和批注等操作的成功或失败提示更一致，遇到异常时更容易确认处理结果。' },
+      { type: 'improvement', description: '保留原有字段、分页、访问权限和恢复语义，并为工作流响应增加隐私缓存保护。' },
+    ],
+  },
+  {
+    version: '10.1.148',
+    date: '2026-11-26',
+    title: '资料中心操作结果更清晰',
+    impactScope: ['资料中心', '资料搜索', '操作反馈'],
+    changes: [
+      { type: 'improvement', description: '资料列表、搜索、详情、分类和关联结果统一提供成功或失败状态。' },
+      { type: 'improvement', description: '保留资料原有内容、分页信息、访问权限和操作规则。' },
+    ],
+  },
+  {
+    version: '10.1.147',
+    date: '2026-11-26',
+    title: '抖音账号授权和列表提示更清楚',
+    impactScope: ['抖音账号授权', '账号列表', '异常提示'],
+    changes: [
+      { type: 'improvement', description: '账号列表结果更清晰，授权异常、账号未找到、权限不足和停用同步入口都有稳定提示。' },
+      { type: 'improvement', description: '保留账号可见范围、页面隐私保护和抖音授权回调及平台通知行为。' },
+    ],
+  },
+  {
+    version: '10.1.146',
+    date: '2026-11-26',
+    title: '创作者数据操作结果更清楚',
+    impactScope: ['创作者中心', '抖音分析', '设备绑定', '异常提示'],
+    changes: [
+      { type: 'improvement', description: '创作者中心、抖音分析和设备绑定遇到异常时会显示清楚的处理结果。' },
+      { type: 'improvement', description: '保护安全日志中的内部信息；旧版采集工具继续可用，设备状态和数据更新方式保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.145',
+    date: '2026-11-26',
+    title: '创作者分析结果更清楚',
+    impactScope: ['创作者数据分析', '报告', '操作稳定性'],
+    changes: [
+      { type: 'improvement', description: '报告、趋势和作品分析遇到异常时会显示清楚提示，旧版本采集工具仍可正常使用。' },
+      { type: 'improvement', description: '创作者中心发生异常时会记录必要的安全信息并给出稳定提示，设备上传方式保持兼容。' },
+    ],
+  },
+  {
+    version: '10.1.144',
+    date: '2026-11-26',
+    title: '审批结果更清晰',
+    impactScope: ['选题审批', '工作流状态', '异常提示'],
+    changes: [
+      { type: 'improvement', description: '提交审批后会明确显示结果，并继续检查阶段顺序和发布任务是否完成。' },
+      { type: 'improvement', description: '遇到权限不足、阶段冲突或仍有待处理发布任务时，会说明原因和下一步处理方式。' },
+    ],
+  },
+  {
+    version: '10.1.143',
+    date: '2026-11-26',
+    title: '审批流模板操作结果更一致',
+    impactScope: ['审批流模板', '恢复核实', '操作结果提示'],
+    changes: [
+      { type: 'improvement', description: '创建、修改、删除和恢复确认会使用一致的结果提示。' },
+      { type: 'improvement', description: '保留权限范围、重复提交保护、阶段基线核对和安全恢复规则。' },
+    ],
+  },
+  {
+    version: '10.1.142',
+    date: '2026-11-26',
+    title: '备份操作结果更清晰',
+    impactScope: ['系统备份', '恢复核实', '操作结果提示'],
+    changes: [
+      { type: 'improvement', description: '创建备份、查看进度、下载清单和删除备份时，页面会明确显示处理结果。' },
+      { type: 'improvement', description: '保留操作者隔离、下载文件流、缓存保护和备份路径白名单。' },
+    ],
+  },
+  {
+    version: '10.1.141',
+    date: '2026-11-26',
+    title: '选题资料关联结果更一致',
+    impactScope: ['选题资料', '资料维度', '操作结果提示'],
+    changes: [
+      { type: 'improvement', description: '查看、关联或删除选题资料和素材维度时，页面会明确显示处理结果。' },
+      { type: 'improvement', description: '保留逐条编辑权限、异常提示和隐私保护；旧版页面继续可用。' },
+    ],
+  },
+  {
+    version: '10.1.140',
+    date: '2026-11-26',
+    title: '灵感写入结果更一致',
+    impactScope: ['灵感管理', '评论与投票', '操作结果提示'],
+    changes: [
+      { type: 'improvement', description: '创建灵感、评论、投票、删除或转为选题后，处理结果会清楚显示。' },
+      { type: 'improvement', description: '保留幂等结果、状态码、错误提示、权限边界和新旧客户端兼容。' },
+    ],
+  },
+  {
+    version: '10.1.139',
+    date: '2026-11-26',
+    title: '历史归档操作结果更清楚',
+    impactScope: ['资料中心', '归档管理', '操作结果提示'],
+    changes: [
+      { type: 'improvement', description: '查看、分类或移入回收站的历史归档时，页面会明确显示处理结果。' },
+      { type: 'improvement', description: '归档内容和访问权限保持不变，移入回收站的内容仍可恢复；旧版页面继续可用。' },
+    ],
+  },
+  {
+    version: '10.1.138',
+    date: '2026-11-26',
+    title: '成片资料草稿响应更一致',
+    impactScope: ['成片制作', '资料草稿', '保存结果提示'],
+    changes: [
+      { type: 'improvement', description: '成片资料草稿读取、保存和资料插入结果使用统一成功标记。' },
+      { type: 'improvement', description: '保留资料字段、逐条权限、并发冲突、缓存保护和旧错误提示字段。' },
+    ],
+  },
+  {
+    version: '10.1.137',
+    date: '2026-11-26',
+    title: '灵感读取结果更统一',
+    impactScope: ['灵感管理', '读取结果', '恢复操作'],
+    changes: [
+      { type: 'improvement', description: '灵感列表、详情和创建/投票状态核实使用统一的读取结果。' },
+      { type: 'improvement', description: '原有灵感内容、分页、账号隔离和恢复行为保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.136',
+    date: '2026-11-26',
+    title: '创建状态核实更可靠',
+    impactScope: ['审批流', '恢复操作', '状态核实'],
+    changes: [
+      { type: 'improvement', description: '审批流模板创建状态使用统一的读取结果。' },
+      { type: 'improvement', description: '原有账号隔离、恢复分支和已删除状态保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.135',
+    date: '2026-11-26',
+    title: '审批记录查看更清晰',
+    impactScope: ['审批流', '审批记录', '访问权限'],
+    changes: [
+      { type: 'improvement', description: '审批记录使用统一的读取结果。' },
+      { type: 'improvement', description: '原有记录内容和逐条选题查看范围保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.134',
+    date: '2026-11-26',
+    title: '审批流模板读取更一致',
+    impactScope: ['审批流', '模板管理', '读取结果'],
+    changes: [
+      { type: 'improvement', description: '审批流模板列表和详情使用统一的读取结果。' },
+      { type: 'improvement', description: '模板内容、当前访问范围和恢复操作保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.133',
+    date: '2026-11-26',
+    title: '资料目录信息更清晰',
+    impactScope: ['资料中心', '分类标签', '资料关联'],
+    changes: [
+      { type: 'improvement', description: '资料分类、标签、关联和文件清单使用统一的读取结果。' },
+      { type: 'improvement', description: '资料内容、当前访问范围和管理权限保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.132',
+    date: '2026-11-26',
+    title: '通知设置目录更安全',
+    impactScope: ['通知设置', '隐私保护', '浏览器缓存'],
+    changes: [
+      { type: 'security', description: '通知渠道和事件类型目录不会保存在浏览器缓存中。' },
+      { type: 'improvement', description: '现有登录要求和通知配置内容保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.131',
+    date: '2026-11-26',
+    title: '成员信息查看更安全',
+    impactScope: ['成员管理', '操作记录', '活动记录', '隐私保护'],
+    changes: [
+      { type: 'security', description: '成员资料、操作日志和活动日志不会保存在浏览器缓存中。' },
+      { type: 'improvement', description: '原有查看范围、搜索、分页和操作权限保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.130',
+    date: '2026-11-26',
+    title: '选题素材信息更安全',
+    impactScope: ['选题管理', '素材维度', '隐私保护'],
+    changes: [
+      { type: 'security', description: '选题中的城市、人物和项目维度不会保存在浏览器缓存中。' },
+      { type: 'improvement', description: '只有当前有权限查看的选题会返回对应信息，维度内容与记录方式保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.129',
+    date: '2026-11-26',
+    title: '创作者数据查看更安全',
+    impactScope: ['创作者中心', '抖音分析', '隐私保护'],
+    changes: [
+      { type: 'security', description: '创作者中心的账号信息、作品详情和封面图现在不会保存在浏览器缓存中。' },
+      { type: 'improvement', description: '账号可见范围和页面数据内容保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.128',
+    date: '2026-11-25',
+    title: '成片与发布内容不留缓存',
+    impactScope: ['成片制作', '发布管理', '隐私保护'],
+    changes: [
+      { type: 'security', description: '成片制作与发布列表、剧本版本历史和抖音作品候选查询响应（包括正文、匿名拒绝、权限拒绝和记录不存在）不会保存在浏览器或中间缓存。' },
+      { type: 'improvement', description: '选题可见范围、分页、列表内容、剧本版本记录和抖音候选读取权限保持原有规则。' },
+    ],
+  },
+  {
+    version: '10.1.127',
+    date: '2026-11-25',
+    title: '创作历史读取更安全',
+    impactScope: ['创作管理', '隐私保护', '缓存保护'],
+    changes: [
+      { type: 'security', description: '创作列表与版本历史响应（包括正文快照、匿名拒绝、权限拒绝和参数错误）不会保存在浏览器或中间缓存。' },
+      { type: 'improvement', description: '创作可见范围、分页、搜索和响应内容保持原有规则。' },
+    ],
+  },
+  {
+    version: '10.1.126',
+    date: '2026-11-25',
+    title: '认证故障会如实报告',
+    impactScope: ['身份认证', '错误处理', '旧版页面兼容'],
+    changes: [
+      { type: 'improvement', description: '用户和会话数据库故障会作为服务错误返回，不再误报为登录过期；认证失败仍使用原有登录提示。' },
+      { type: 'improvement', description: '管理诊断信息会保护隐私，旧版页面仍能正常使用，原有权限范围保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.125',
+    date: '2026-11-25',
+    title: '私有信息不会留在缓存',
+    impactScope: ['隐私保护', '权限管理', '私有数据'],
+    changes: [
+      { type: 'security', description: '个人、团队、账号、备份、资料、复盘和管理信息的读取响应不会保存在浏览器或代理缓存。' },
+      { type: 'improvement', description: '保留原有登录要求、权限范围和数据内容；公开系统设置仍按原有方式提供。' },
+    ],
+  },
+  {
+    version: '10.1.124',
+    date: '2026-11-23',
+    title: '日报操作结果更清楚',
+    impactScope: ['日报填写', '日报审核', '权限提示'],
+    changes: [
+      { type: 'improvement', description: '日报填写、提交、审核和模板操作的提示更一致，输入无效、权限不足或记录冲突时会显示明确说明。' },
+      { type: 'improvement', description: '个人、团队和归档数据仍按原有权限范围展示，现有日报流程保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.123',
+    date: '2026-11-23',
+    title: '日报读取不会留在缓存',
+    impactScope: ['日报', '隐私保护', '缓存保护'],
+    changes: [
+      { type: 'security', description: '日报及归档信息在登录前不会写入浏览器或代理缓存，保护个人和团队内容。' },
+      { type: 'improvement', description: '个人日报权限、提交内容和现有错误提示保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.122',
+    date: '2026-11-23',
+    title: '月报和年报读取更安全',
+    impactScope: ['月报', '年报', '隐私保护'],
+    changes: [
+      { type: 'improvement', description: '个人月报、年报响应和输入错误使用统一结果，页面提示仍兼容旧服务。' },
+      { type: 'security', description: '个人总结内容在登录前不会写入浏览器或代理缓存，减少敏感信息留存风险。' },
+    ],
+  },
+  {
+    version: '10.1.121',
+    date: '2026-11-23',
+    title: '选题关联资料读取更一致',
+    impactScope: ['选题管理', '资料关联', '旧版页面兼容'],
+    changes: [
+      { type: 'improvement', description: '选题关联资料的显示方式更一致，旧版页面仍可正常查看。' },
+      { type: 'improvement', description: '保留选题可见范围和本地恢复核实读取，未授权响应不缓存。' },
+    ],
+  },
+  {
+    version: '10.1.120',
+    date: '2026-11-23',
+    title: '日报读取和访问保护更安全',
+    impactScope: ['日报', '访问保护', '缓存保护'],
+    changes: [
+      { type: 'improvement', description: '兼容日报读取统一返回结果，按原权限保留个人数据范围。' },
+      { type: 'improvement', description: '未获授权时不会缓存日报内容；停用的记录无法修改，并会明确说明原因。' },
+    ],
+  },
+  {
+    version: '10.1.119',
+    date: '2026-11-23',
+    title: '数据导出结果更可靠',
+    impactScope: ['数据导出', '周报', '数据安全'],
+    changes: [
+      { type: 'improvement', description: '选题导出、数据分析导出和周报使用一致的读取结果，旧版页面仍可读取。' },
+      { type: 'improvement', description: '导出内容不保存在浏览器缓存，原有导出权限和指标口径保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.118',
+    date: '2026-11-23',
+    title: '认证与权限提示更一致',
+    impactScope: ['账号安全', '权限管理', '旧版页面兼容'],
+    changes: [
+      { type: 'improvement', description: '登录状态、密码修改要求和权限拒绝返回统一错误结果。' },
+      { type: 'improvement', description: '保留旧版页面中的提示文字、所需权限信息和原有使用方式。' },
+    ],
+  },
+  {
+    version: '10.1.117',
+    date: '2026-11-23',
+    title: '内容工作台读取更一致',
+    impactScope: ['内容生成', '内容 OS', '内容实验室'],
+    changes: [
+      { type: 'improvement', description: '内容摘要、标题、结构建议和协作洞察采用一致的读取结果。' },
+      { type: 'improvement', description: '生成建议和工作台状态不保存在浏览器缓存，页面仍兼容旧版服务响应。' },
+    ],
+  },
+  {
+    version: '10.1.116',
+    date: '2026-11-23',
+    title: '协作故事线读取更稳',
+    impactScope: ['协作故事线', '内容实验室', '旧版页面兼容'],
+    changes: [
+      { type: 'improvement', description: '协作事件说明和故事线采用一致的读取结果，旧版页面响应仍可使用。' },
+      { type: 'improvement', description: '协作分析和故事线读取不保存在浏览器缓存，读取异常会显示安全提示。' },
+    ],
+  },
+  {
+    version: '10.1.115',
+    date: '2026-11-23',
+    title: '协作分析读取更安全',
+    impactScope: ['内容洞察', '协作控制台', '旧版页面兼容'],
+    changes: [
+      { type: 'improvement', description: '内容洞察和协作时间轴、回放与统计采用一致的读取结果。' },
+      { type: 'improvement', description: '敏感分析结果不写入浏览器缓存，页面继续兼容旧版服务响应。' },
+    ],
+  },
+  {
+    version: '10.1.114',
+    date: '2026-11-23',
+    title: '首页工作台状态更清楚',
+    impactScope: ['首页工作台', '最近变化', '操作可靠性'],
+    changes: [
+      { type: 'improvement', description: '今日关注和最近变化会明确显示读取结果，无法加载时提供清楚提示。' },
+      { type: 'improvement', description: '工作台信息不保存在浏览器缓存，旧版服务响应仍可正常读取。' },
+    ],
+  },
+  {
+    version: '10.1.113',
+    date: '2026-11-23',
+    title: '总结保存结果可以安全核实',
+    impactScope: ['日报与总结', '保存恢复', '操作可靠性'],
+    changes: [
+      { type: 'improvement', description: '月报或年报保存遇到响应中断时，可以先核实是否已保存，避免重复提交。' },
+      { type: 'improvement', description: '请求内容冲突会明确提示；原有权限范围、保存记录和旧版数据兼容保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.112',
+    date: '2026-11-23',
+    title: '日历和统计结果更一致',
+    impactScope: ['排期日历', '数据统计', '操作可靠性'],
+    changes: [
+      { type: 'improvement', description: '日历和数据统计操作采用一致的结果格式，原有页面仍可读取旧格式。' },
+      { type: 'improvement', description: '个人日程与选题权限范围、统计数据口径和安全重试规则保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.111',
+    date: '2026-11-23',
+    title: '系统设置与番茄钟结果更一致',
+    impactScope: ['系统设置', '专注计时', '操作可靠性'],
+    changes: [
+      { type: 'improvement', description: '系统设置与番茄钟操作返回一致的成功或失败结果，页面仍兼容旧版数据。' },
+      { type: 'improvement', description: '重复完成的番茄钟仍显示已完成；排行榜继续隐藏其他普通成员的姓名。' },
+    ],
+  },
+  {
+    version: '10.1.110',
+    date: '2026-11-19',
+    title: '外观偏好恢复与动效清理更可靠',
+    impactScope: ['外观设置', '页面动效', '错误诊断'],
+    changes: [
+      { type: 'improvement', description: '外观偏好读取失败时仍使用内存中的默认设置，不会阻断页面显示。' },
+      { type: 'improvement', description: '动效清理失败会记录安全错误类别，并继续完成页面清理。' },
+    ],
+  },
+  {
+    version: '10.1.109',
+    date: '2026-11-18',
+    title: '日报和年度总结升级更可靠',
+    impactScope: ['日报归档', '年度总结', '数据可靠性'],
+    changes: [
+      { type: 'improvement', description: '升级旧版日报和年度总结时，系统会核对已有内容并明确报告异常。' },
+      { type: 'improvement', description: '原有总结内容和访问范围保持不变，重复运行不会重复添加字段。' },
+    ],
+  },
+  {
+    version: '10.1.108',
+    date: '2026-11-18',
+    title: '选题模板操作反馈更统一',
+    impactScope: ['选题模板', '操作可靠性', '系统管理'],
+    changes: [
+      { type: 'improvement', description: '选题模板列表、保存、编辑和删除统一显示操作结果，失败原因更清楚。' },
+      { type: 'improvement', description: '保存结果核实和重复提交处理更可靠，保留原有模板权限与并发规则。' },
+    ],
+  },
+  {
+    version: '10.1.107',
+    date: '2026-11-18',
+    title: '匿名意见处理结果更清楚',
+    impactScope: ['匿名意见', '意见管理', '操作稳定性'],
+    changes: [
+      { type: 'improvement', description: '匿名意见列表、提交、更新、删除和恢复确认会明确显示处理结果；现有页面仍可正常使用。' },
+      { type: 'security', description: '错误响应隐藏内部异常；匿名提交回执不自动过期，删除意见时清除对应提交回执。' },
+    ],
+  },
+  {
+    version: '10.1.106',
+    date: '2026-11-18',
+    title: '消息与成就操作结果更清楚',
+    impactScope: ['消息中心', '成就管理', '操作稳定性'],
+    changes: [
+      { type: 'improvement', description: '消息和成就操作会明确显示成功或失败；旧版页面仍可正常使用。' },
+      { type: 'security', description: '消息列表、未读计数和状态核实均禁用缓存；请求异常使用固定安全提示并记录错误类别。' },
+    ],
+  },
+  {
+    version: '10.1.105',
+    date: '2026-11-18',
+    title: '公告和通知操作结果更清楚',
+    impactScope: ['公告管理', '通知设置', '操作稳定性'],
+    changes: [
+      { type: 'improvement', description: '公告和通知设置会明确显示处理结果，升级期间新旧页面都能继续使用。' },
+      { type: 'improvement', description: '移动设备后台失败只记录安全错误类别，不记录设备令牌；公告创建和状态恢复继续支持安全重试。' },
+    ],
+  },
+  {
+    version: '10.1.104',
+    date: '2026-11-18',
+    title: '用户管理操作结果更清楚',
+    impactScope: ['角色权限', '操作稳定性', '系统安全'],
+    changes: [
+      { type: 'improvement', description: '查看用户、操作记录和成员变更时，页面会明确显示处理结果；旧版页面仍可使用。' },
+      { type: 'improvement', description: '用户变更异常只记录安全错误类别，并提供幂等请求冲突代码。' },
+    ],
+  },
+  {
+    version: '10.1.102',
+    date: '2026-11-18',
+    title: '编辑器和操作记录更可靠',
+    impactScope: ['内容生产', '角色权限', '页面操作'],
+    changes: [
+      { type: 'improvement', description: '角色权限变更纳入操作记录；只读稿件不再提前加载编辑工具。' },
+      { type: 'improvement', description: '通知关闭按钮在手机上更容易触达。' },
+    ],
+  },
+  {
+    version: '10.1.103',
+    date: '2026-11-18',
+    title: '角色与权限操作结果更清楚',
+    impactScope: ['角色权限', '操作稳定性', '系统安全'],
+    changes: [
+      { type: 'improvement', description: '管理角色和权限时会明确显示成功或失败；升级期间新旧页面都能继续使用。' },
+      { type: 'improvement', description: '服务器异常使用安全提示并记录错误类别，不返回内部细节。' },
+    ],
+  },
+  {
+    version: '10.1.101',
+    date: '2026-11-18',
+    title: '移动端更新说明更轻',
+    impactScope: ['移动端', '版本更新', '页面加载'],
+    changes: [
+      { type: 'improvement', description: '展开更新说明时只读取最近三个版本；设置中心仍可查看完整历史。' },
+    ],
+  },
+  {
+    version: '10.1.100',
+    date: '2026-11-18',
+    title: '运行配置集中管理',
+    impactScope: ['账号安全', '内容生产', '数据存储'],
+    changes: [
+      { type: 'improvement', description: '集中管理登录、抖音、浏览器与数据存储的运行设置，旧配置仍可继续使用。' },
+    ],
+  },
+  {
+    version: '10.1.99',
+    date: '2026-11-18',
+    title: '抖音平台配置更集中',
+    impactScope: ['抖音平台', '内容采集', '系统设置'],
+    changes: [
+      { type: 'improvement', description: '抖音开放平台凭据、Webhook 密钥和创作者报表模式统一由运行配置管理，同时保留原配置兼容。' },
+    ],
+  },
+  {
+    version: '10.1.98',
+    date: '2026-11-18',
+    title: '登录与内容采集设置更集中',
+    impactScope: ['登录', '内容采集', '系统设置'],
+    changes: [
+      { type: 'improvement', description: '统一维护登录验证、浏览器采集和采集计划设置，保留原有默认规则。' },
+    ],
+  },
+  {
+    version: '10.1.97',
+    date: '2026-11-18',
+    title: '登录设置读取更一致',
+    impactScope: ['登录安全', '系统设置'],
+    changes: [
+      { type: 'improvement', description: '登录相关的密钥与验证范围集中管理，保持现有登录规则。' },
+    ],
+  },
+  {
+    version: '10.1.96',
+    date: '2026-11-18',
+    title: '内容生产页面加载更轻',
+    impactScope: ['内容生产', '选题管理', '页面加载'],
+    changes: [
+      { type: 'improvement', description: '调整内容生产与选题页面的加载方式，减少初次打开页面所需的内容。' },
+    ],
+  },
+  {
+    version: '10.1.95',
+    date: '2026-11-18',
+    title: '选题详情首屏加载更轻',
+    impactScope: ['选题管理', '大纲编辑', '页面加载'],
+    changes: [
+      { type: 'improvement', description: '选题详情的大纲编辑器改为进入编辑模式时加载；预览和保存恢复行为保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.94',
+    date: '2026-11-18',
+    title: '选题与资料页面加载更轻',
+    impactScope: ['选题管理', '资料管理', '页面加载'],
+    changes: [
+      { type: 'improvement', description: '移动端选题列表先显示列表内容；看板和资料编辑、删除窗口在打开时再加载，原有操作保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.93',
+    date: '2026-11-17',
+    title: '发布管理页面加载更轻',
+    impactScope: ['生产管理', '发布管理', '系统稳定性'],
+    changes: [
+      { type: 'improvement', description: '发布管理中的编辑、抖音关联和删除窗口在用户打开时再加载；原有操作保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.92',
+    date: '2026-11-17',
+    title: '复盘页面加载更轻',
+    impactScope: ['生产管理', '发布管理', '系统稳定性'],
+    changes: [
+      { type: 'improvement', description: '复盘详情的确认窗口和行动项详情抽屉在需要时再加载；原有确认步骤保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.91',
+    date: '2026-11-17',
+    title: '移动端首屏加载更轻',
+    impactScope: ['移动端', '页面加载', '系统稳定性'],
+    changes: [
+      { type: 'improvement', description: '我的页面先展示账号与常用设置；展开“更新说明”时再读取最近版本，保留原有更新内容。' },
+    ],
+  },
+  {
+    version: '10.1.90',
+    date: '2026-11-17',
+    title: '自动检查覆盖更加完整',
+    impactScope: ['质量保障', '系统稳定性'],
+    changes: [
+      { type: 'improvement', description: '核心流程自动检查覆盖更加完整，帮助减少遗漏；日常业务操作方式保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.89',
+    date: '2026-11-17',
+    title: '生产与发布流程稳定性提升',
+    impactScope: ['生产管理', '发布管理', '系统稳定性'],
+    changes: [
+      { type: 'improvement', description: '完善选题资料访问、生产审阅、发布创建与灵感维护等流程的稳定性保障，增强失败时的恢复与重复提交保护；日常业务操作方式保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.88',
+    date: '2026-11-17',
+    title: '首页与生产流程稳定性保障完善',
+    impactScope: ['系统稳定性', '生产管理', '用户安全'],
+    changes: [
+      { type: 'improvement', description: '进一步完善首页概览、生产记录、资料草稿和用户会话安全的稳定性保障，降低信息缺失与重复处理风险；日常业务操作方式保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.87',
+    date: '2026-11-17',
+    title: '协作与同步稳定性检查完善',
+    impactScope: ['系统稳定性', '协作体验'],
+    changes: [
+      { type: 'improvement', description: '进一步完善协作内容保存、创作者同步、实时连接和后台任务的稳定性保障；日常业务操作方式保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.86',
+    date: '2026-11-17',
+    title: '创作者数据保护更可靠',
+    impactScope: ['质量保障', '创作者数据', '协作安全', '数据保护'],
+    changes: [
+      { type: 'improvement', description: '加强创作者数据、内容来源、协作权限、日报记录、官方导出和账号绑定的安全检查，降低异常操作影响数据的风险；不改变日常操作方式。' },
+    ],
+  },
+  {
+    version: '10.1.85',
+    date: '2026-11-17',
+    title: '账号与协作安全更可靠',
+    impactScope: ['质量保障', '身份认证', '协作与消息'],
+    changes: [
+      { type: 'improvement', description: '加强账号保护、协作文档权限、消息管理和匿名意见处理检查；不改变日常操作方式。' },
+    ],
+  },
+  {
+    version: '10.1.84',
+    date: '2026-11-17',
+    title: '认证与安全检查继续扩展',
+    impactScope: ['质量保障', '身份认证', '服务稳定性'],
+    changes: [
+      { type: 'improvement', description: '新增 5 项自动检查，覆盖认证流程、Cookie 安全、日历权限、创作者数据可见性和错误提示保护；不改变现有业务操作规则。' },
+    ],
+  },
+  {
+    version: '10.1.83',
+    date: '2026-11-17',
+    title: '备份与迁移检查更可靠',
+    impactScope: ['质量保障', '数据升级', '数据保护'],
+    changes: [
+      { type: 'improvement', description: '新增 3 项自动检查，覆盖备份恢复演练、迁移安全判定和回执记录盘点；仅使用隔离数据，不影响正式数据。' },
+    ],
+  },
+  {
+    version: '10.1.82',
+    date: '2026-11-17',
+    title: '核心流程检查更全面',
+    impactScope: ['质量保障', '数据升级', '服务稳定性'],
+    changes: [
+      { type: 'improvement', description: '新增 14 项业务检查，覆盖日报、角色权限、意见恢复和创作者账号范围；服务端检查提供完整结果报告，日常业务流程、权限和数据保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.81',
+    date: '2026-11-17',
+    title: '自动回归范围再次扩展',
+    impactScope: ['质量保障', '创作者工具', '内容生产'],
+    changes: [
+      { type: 'improvement', description: '新增 9 项自动回归，覆盖创作者建议、资源归档、拍摄与成片计划、工作流模板和复盘更新；异常时会清理临时服务与数据库，不影响业务数据。' },
+    ],
+  },
+  {
+    version: '10.1.80',
+    date: '2026-11-17',
+    title: '自动检查覆盖继续扩展',
+    impactScope: ['质量保障', '认证与协作', '内容生产'],
+    changes: [
+      { type: 'improvement', description: '新增 26 项自动检查场景，覆盖认证协作、成就和内容生产；异常时会自动清理临时资源，业务流程、权限和线上数据保持不变。' },
+    ],
+  },
+  {
+    version: '10.1.79',
+    date: '2026-11-17',
+    title: '安全与稳定性保障持续加强',
+    impactScope: ['质量保障', '认证与协作', '运维工具'],
+    changes: [
+      { type: 'improvement', description: '为账号保护、多人协作、备份和官方数据导出增加持续自动检查，异常时会清理临时内容，帮助及早发现问题；不改变业务流程或线上数据。' },
+    ],
+  },
+  {
+    version: '10.1.78',
+    date: '2026-11-17',
+    title: '数据库升级回归覆盖扩展',
+    impactScope: ['质量保障', '数据升级'],
+    changes: [
+      { type: 'improvement', description: '扩展资料、账号、消息、灵感和创作者数据升级前后的检查范围，降低升级影响现有业务数据的风险；不改变业务流程、权限或线上数据。' },
+    ],
+  },
+  {
+    version: '10.1.77',
+    date: '2026-11-12',
+    title: '操作保护增强，页面加载更轻快',
+    impactScope: ['质量保障', '页面加载', '服务稳定性'],
+    changes: [
+      { type: 'improvement', description: '加强选题通知、服务异常和匿名意见更新的重复操作保护，减少重复通知并安全处理错误。' },
+      { type: 'improvement', description: '日历创建和恢复表单在需要时再加载；未读消息数量刷新只加载所需内容。日历内容出现时的脚本样本为 490,924 字节，完整加载后为 544,335 字节，页面资源优化仍在继续。' },
+    ],
+  },
+  {
+    version: '10.1.76',
+    date: '2026-11-12',
+    title: '常用页面打开更轻快',
+    impactScope: ['页面加载', '选题管理', '设置中心'],
+    changes: [
+      { type: 'improvement', description: '选题看板、设置中心和辅助窗口会在需要时再加载，减少进入系统时的等待。' },
+    ],
+  },
+  {
+    version: '10.1.75',
+    date: '2026-11-05',
+    title: '首屏资源按需加载',
+    impactScope: ['页面加载', 'Studio 外壳'],
+    changes: [
+      { type: 'improvement', description: '优化登录、首页和番茄钟的首次显示速度；首页与实时数据会在需要时加载，减少进入系统时的等待。' },
+    ],
+  },
+  {
+    version: '10.1.74',
+    date: '2026-11-05',
+    title: '首屏加载体积优化',
+    impactScope: ['页面加载', 'Studio 外壳'],
+    changes: [
+      { type: 'improvement', description: '普通页面入口 JS 从 650.81 KB 降到 493.56 KB；全局页面进入过渡改用 CSS 并保留减少动态效果支持，Silk 与编辑器保持按需加载。' },
+    ],
+  },
   {
     version: '10.1.73',
     date: '2026-11-05',
-    title: '人员管理职责拆分',
+    title: '人员管理信息更清楚',
     impactScope: ['人员管理', '操作日志'],
     changes: [
-      { type: 'improvement', description: '人员管理的用户列表和操作日志拆为独立展示组件，数据、权限和安全恢复行为保持原有规则。' },
+      { type: 'improvement', description: '人员列表和操作日志分区显示，查找账号和查看操作记录更方便；数据范围与权限保持不变。' },
     ],
   },
   {
     version: '10.1.72',
     date: '2026-11-05',
-    title: '消息中心职责拆分',
+    title: '消息中心操作更清楚',
     impactScope: ['消息中心', '状态恢复'],
     changes: [
-      { type: 'improvement', description: '消息中心页面将消息读取和状态恢复逻辑移入专用 hook，筛选、已读、清空与恢复行为保持原有规则。' },
+      { type: 'improvement', description: '消息筛选、标记已读、清空和异常恢复时的状态提示更清楚，避免误操作。' },
     ],
   },
   {
     version: '10.1.71',
     date: '2026-11-05',
-    title: '匿名意见管理职责拆分',
+    title: '匿名意见管理操作更清楚',
     impactScope: ['匿名意见管理', '恢复处理'],
     changes: [
-      { type: 'improvement', description: '匿名意见管理页面将数据和恢复流程移入专用逻辑层，列表、回复与删除行为保持原有规则。' },
+      { type: 'improvement', description: '匿名意见列表、回复和删除提示更清楚；出现异常时可查看当前处理结果后再继续。' },
     ],
   },
   {
@@ -55,9 +1813,9 @@ export const changelog: ChangelogEntry[] = [
     title: '页面结构与日历浏览体验优化',
     impactScope: ['排期日历', '匿名意见管理', '键盘操作'],
     changes: [
-      { type: 'improvement', description: '排期日历页面完成职责拆分，保留原有日程展示、创建和恢复处理方式。' },
+      { type: 'improvement', description: '排期日历的日程展示、创建和异常恢复提示更清楚；键盘跨月浏览会把焦点带到对应日期，移动屏幕完整显示日期格。' },
       { type: 'improvement', description: '键盘跨月浏览会把焦点带到对应日期，移动屏幕完整显示日历日期格。' },
-      { type: 'improvement', description: '匿名意见管理列表展示独立整理，加载提示、空列表和操作入口保持原有状态与权限。' },
+      { type: 'improvement', description: '匿名意见列表的加载提示、空状态和操作入口更清楚，仍按原有权限显示。' },
     ],
   },
   {
@@ -86,7 +1844,7 @@ export const changelog: ChangelogEntry[] = [
     title: '页面资源按需加载与依赖来源核验',
     impactScope: ['页面加载', '编辑器', '文件导出'],
     changes: [
-      { type: 'improvement', description: '编辑器相关资源在进入对应功能时再加载，首页不再预先请求编辑器专属模块。' },
+      { type: 'improvement', description: '打开编辑功能时才准备相关内容，首页不再提前加载；文件导出也减少了对外部下载站点的依赖。' },
       { type: 'improvement', description: '文件导出依赖固定在仓库内并核对完整性，减少安装对外部下载站点的依赖。' },
     ],
   },
@@ -113,15 +1871,15 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '10.1.63',
     date: '2026-11-03',
-    title: '数据时间与服务安全改造',
+    title: '北京时间记录与账号安全增强',
     impactScope: ['数据库时间', '服务可用性', '错误保护'],
     changes: [
-      { type: 'fix', description: '账号、日报、选题、资源、Creator Agent 和 Creator Sync 等记录现在统一按北京时间保存。' },
+      { type: 'fix', description: '账号、日报、选题、资源和创作者数据同步记录现在统一按北京时间保存。' },
       { type: 'improvement', description: '文字或备注中有问号时不会影响时间记录，常规操作也更轻。' },
       { type: 'fix', description: '异步路由出错时会返回安全错误提示；进程遇到未处理拒绝时先降为不就绪，再有序关闭并等待进程管理器恢复。' },
       { type: 'security', description: '启动账号不再使用公开固定口令，首次创建时使用随机口令并要求修改。' },
-      { type: 'security', description: '抖音 OAuth 令牌使用独立加密密钥；生产启动前校验密钥，并提供带 dry-run、备份门禁和事务回滚的存量迁移工具。' },
-      { type: 'fix', description: 'Creator Agent 绑定、绑定结果确认和心跳共享操作时间，所有关联时间均按北京时间保存。' },
+      { type: 'security', description: '抖音账号授权信息使用独立密钥保护；更新前会确认安全条件和备份，遇到问题可恢复原状。' },
+      { type: 'fix', description: '创作者中心绑定、绑定结果确认和状态更新使用同一操作时间，相关记录均按北京时间保存。' },
       { type: 'improvement', description: '登录字段和首次改密字段显示 Studio 主题焦点环，增强键盘操作可见性。' },
     ],
   },
@@ -194,7 +1952,7 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '10.1.55',
     date: '2026-10-31',
-    title: '跨模块恢复状态防缓存',
+    title: '跨页面恢复状态避免过期',
     impactScope: ['灵感', '复盘', '成员管理', '创作', '拍摄', '发布'],
     changes: [
       { type: 'fix', description: '恢复写入结果时统一读取最新状态；服务端和浏览器均不缓存核实查询，减少刷新后的重复提交和错误状态。' },
@@ -268,10 +2026,10 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '10.1.47',
     date: '2026-10-31',
-    title: '首页跨模块待办摘要优化',
+    title: '首页待办概览更清楚',
     impactScope: ['管理首页', '移动端首页', '待办概览'],
     changes: [
-      { type: 'improvement', description: '管理首页的跨模块待办改为紧凑且便于触控的按钮，手机端自动换行；重复的选题卡点摘要及重点说明中的重复数量已移除。' },
+      { type: 'improvement', description: '管理首页汇总常用待办并提供直接入口；手机端操作区更紧凑，重复的选题提醒和数量已清理。' },
     ],
   },
   {
@@ -282,7 +2040,7 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       { type: 'security', description: '生产依赖 re2js 更新至 2.9.1、qs 更新至 6.17.1，并更新 postcss-selector-parser 至 6.1.5；完整依赖审计通过。' },
       { type: 'improvement', description: '设置中心主题选中态回归移开鼠标后读取样式，避免悬停状态干扰自动断言。' },
-      { type: 'fix', description: '发布接口先校验状态类型；数组等非字符串状态返回明确的 400 错误。' },
+      { type: 'fix', description: '保存发布状态前会检查输入格式；不符合要求时会说明原因，也不会修改现有状态。' },
     ],
   },
   {
@@ -785,7 +2543,7 @@ export const changelog: ChangelogEntry[] = [
     impactScope: ['发布归档', '资料中心', '数据保护'],
     changes: [
       { type: 'fix', description: '发布归档删除不再物理移除快照，改为事务内软删除并留下资料审计；旧归档列表和详情隐藏已删除项。' },
-      { type: 'improvement', description: '删除后的归档可由资料中心现有恢复接口还原，审计写入失败时删除状态回滚。' },
+      { type: 'improvement', description: '删除的资料仍可从资料中心恢复；如果操作记录无法保存，资料不会被删除。' },
     ],
   },
   {
@@ -811,7 +2569,7 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '9.6.137',
     date: '2026-10-29',
-    title: 'Creator Center 无障碍明细、主题令牌与写入恢复',
+    title: '创作者中心 无障碍明细、主题令牌与写入恢复',
     impactScope: ['创作者中心', '数据趋势', '作品复盘', '运营报告', '作品库', '内容实验室', '主题系统', '辅助技术', '发布恢复', '日历', '移动选题', '分析页', '日报'],
     changes: [
       { type: 'fix', description: '通用页面标题显示传入的说明文案；分析页说明在 1440px、390px 和 320px 浏览器页面检查中均可见。' },
@@ -1044,7 +2802,7 @@ export const changelog: ChangelogEntry[] = [
     version: '9.6.114',
     date: '2026-10-29',
     title: '绑定码安全重试标记前置核验',
-    impactScope: ['创作者中心', 'Creator Agent', '写入恢复'],
+    impactScope: ['创作者中心', '写入恢复'],
     changes: [
       { type: 'fix', description: '生成绑定码前会再次核对当前账号和申请；本机保存失败时明确提示尚未发送，并阻止生成绑定码。' },
     ],
@@ -1209,7 +2967,7 @@ export const changelog: ChangelogEntry[] = [
     title: '首页概览、日报归档和界面语义完善',
     impactScope: ['首页', '日报归档', '角色管理', '编辑器', '辅助技术'],
     changes: [
-      { type: 'improvement', description: '管理者桌面与移动首页集中显示现有权限范围内的跨模块待处理数量，并直达对应模块。' },
+      { type: 'improvement', description: '桌面和手机首页汇总当前用户有权查看的各类待处理事项，并提供对应入口。' },
       { type: 'improvement', description: '角色编码、角色名称和描述字段与可见标签关联，并补充稳定 id/name。' },
       { type: 'improvement', description: '编辑器各类子菜单统一使用编辑器层级令牌；工具栏下拉按可见滚动区域定位，触发按钮报告展开状态。' },
       { type: 'improvement', description: '数据导出的选项通过具名按钮组和按下状态报告类型与当前选择。' },
@@ -1408,10 +3166,10 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '9.6.77',
     date: '2026-10-29',
-    title: '当前挂载模块技术错误提示收口',
-    impactScope: ['资料中心', 'Creator 数据', '复盘恢复', '创作审核', '通知设置'],
+    title: '页面故障提示更清楚',
+    impactScope: ['资料中心', '创作者中心 数据', '复盘恢复', '创作审核', '通知设置'],
     changes: [
-      { type: 'improvement', description: '资料中心、Creator 数据、灵感转选题、复盘恢复、创作审核与通知设置中的网络/浏览器存储技术异常改为中文操作提示；保留可读业务原因、只读核实与已有写入保护。创作恢复信息未能安全保存时明确说明请求未发送。' },
+      { type: 'improvement', description: '资料、创作者数据、灵感、复盘、创作审核和通知设置遇到网络或浏览器存储问题时，会给出清楚的操作提示；无法安全保存恢复信息时会说明请求尚未发送。' },
     ],
   },
   {
@@ -1444,10 +3202,10 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '9.6.73',
     date: '2026-10-28',
-    title: '日报总结错误提示与 Creator 头像稳定性',
-    impactScope: ['月报/年报编辑', '总结归档', 'Creator 运营概览'],
+    title: '日报总结错误提示与 创作者中心 头像稳定性',
+    impactScope: ['月报/年报编辑', '总结归档', '创作者中心 运营概览'],
     changes: [
-      { type: 'improvement', description: '总结读取、结果核实和归档读取的技术异常改为中文提示，保留只读核实和未知写入锁定；日报与总结表单补齐稳定标识，Creator 首屏头像改为优先加载并明确宽高比例。' },
+      { type: 'improvement', description: '总结读取、结果核实和归档读取的技术异常改为中文提示，保留只读核实和未知写入锁定；日报与总结表单补齐稳定标识，创作者中心 首屏头像改为优先加载并明确宽高比例。' },
     ],
   },
   {
@@ -1778,10 +3536,10 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '9.6.36',
     date: '2026-10-28',
-    title: '角色权限模块辅助关系与触控尺寸',
+    title: '角色权限分组与触控尺寸完善',
     impactScope: ['角色权限', '可访问性'],
     changes: [
-      { type: 'improvement', description: '权限模块折叠状态关联到对应权限列表；全选与折叠按钮使用统一样式和至少 40px 触控高度。' },
+      { type: 'improvement', description: '权限分组的展开状态与对应权限列表保持一致；全选和折叠按钮样式统一，并适合触屏操作。' },
     ],
   },
   {
@@ -1814,10 +3572,10 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '9.6.32',
     date: '2026-10-28',
-    title: '角色权限模块键盘操作完善',
+    title: '角色权限分组键盘操作完善',
     impactScope: ['角色权限', '可访问性'],
     changes: [
-      { type: 'improvement', description: '权限模块折叠按钮报告展开状态并支持键盘操作，折叠不清除已有权限选择。' },
+      { type: 'improvement', description: '权限分组可用键盘展开和折叠，并会告知当前状态；折叠不会清除已有选择。' },
     ],
   },
   {
@@ -1973,7 +3731,7 @@ export const changelog: ChangelogEntry[] = [
     title: '移动日报草稿结果恢复',
     impactScope: ['移动端', '日报', '写入恢复'],
     changes: [
-      { type: 'fix', description: '移动日报保存结果不明时通过只读内容与版本核对恢复；仅在确认服务器仍为原状态后提供同载荷显式重试，并锁定冲突写入。' },
+      { type: 'fix', description: '移动日报保存结果不明时可查看当前内容和版本；确认服务器仍是原稿后，用户可选择保留原内容重试，发生冲突时暂停保存。' },
     ],
   },
   {
@@ -2115,7 +3873,7 @@ export const changelog: ChangelogEntry[] = [
     version: '9.6.0',
     date: '2026-10-28',
     title: '消息已读状态恢复',
-    impactScope: ['桌面消息中心', '移动消息中心', '消息状态接口'],
+    impactScope: ['桌面消息中心', '移动消息中心', '消息状态'],
     changes: [
       { type: 'fix', description: '标记消息已读后若响应丢失，先只读核实服务器状态；确认已读才继续跳转，避免误报或重复提交。' },
       { type: 'improvement', description: '暂时无法核实的消息会锁定后续未读写入，并提供只读重试；确认仍未读后才允许用户明确重试。' },
@@ -2175,9 +3933,9 @@ export const changelog: ChangelogEntry[] = [
     version: '9.4.12',
     date: '2026-10-27',
     title: '移动与桌面操作及卡片悬停反馈完善',
-    impactScope: ['移动工作中心', '移动选题列表', '移动成片列表', '移动主要操作', '桌面选题创建恢复', '桌面内容动态', 'Creator Center 趋势'],
+    impactScope: ['移动工作中心', '移动选题列表', '移动成片列表', '移动主要操作', '桌面选题创建恢复', '桌面内容动态', '创作者中心 趋势'],
     changes: [
-      { type: 'improvement', description: '移动工作中心、选题与成片列表卡片及主要操作，以及桌面选题创建恢复、内容动态查看和 Creator Center 趋势入口统一使用 Studio 悬停状态；启用减少动态效果时保留颜色反馈并取消位移，业务处理和权限规则保持不变。' },
+      { type: 'improvement', description: '移动工作中心、选题与成片列表卡片及主要操作，以及桌面选题创建恢复、内容动态查看和 创作者中心 趋势入口统一使用 Studio 悬停状态；启用减少动态效果时保留颜色反馈并取消位移，业务处理和权限规则保持不变。' },
     ],
   },
   {
@@ -2291,7 +4049,7 @@ export const changelog: ChangelogEntry[] = [
       { type: 'improvement', description: '内容洞察的协作文档选择框提供辅助名称，移动端影响力表格可完整滚动查看“判断”列，桌面端列完整显示。' },
       { type: 'improvement', description: '团队日报首读期间提供可访问的加载播报；仅在成功读取后才显示真实空状态。' },
       { type: 'improvement', description: '缺失或无效官方周期文件时，日报、周报、月报发布数回退窗口均按北京时间包含报告当天；有效官方日报仍采用平台“昨天”文件窗口。' },
-      { type: 'security', description: '更新存在风险的生产组件，并改进接口说明生成方式；生产环境依赖安全检查未发现漏洞。' },
+      { type: 'security', description: '更新存在风险的运行基础并改进使用说明；正式环境安全检查未发现其他已知漏洞。' },
     ],
   },
   {
@@ -2321,7 +4079,7 @@ export const changelog: ChangelogEntry[] = [
     impactScope: ['选题/资料/模板写入', '匿名意见管理', '月报与年报', '日历与编辑器', '抖音报告'],
     changes: [
       { type: 'fix', description: '审批流模板、资料分类、匿名意见管理状态/回复、旧选题模板和月/年报摘要在写入结果不明时先只读核实，仅确认未处理后才允许以同一请求编号和原内容显式重试。' },
-      { type: 'security', description: '新增 SAFE_EXPAND 迁移 061–065，为上述写入保存操作者隔离的幂等回执；月/年报并发冲突保留本地草稿，不覆盖服务器新版本。' },
+      { type: 'security', description: '月报和年报遇到多人同时修改时会保留未提交内容，不覆盖服务器上的较新版本。' },
       { type: 'improvement', description: '日历有事件日期提供日期、事件类型和标题描述；编辑器上下文菜单支持 Shift+F10、Context Menu 键以及键盘焦点导航。' },
       { type: 'fix', description: '无有效官方抖音周期文件时，日报/周报/月报发布数使用包含报告当天的北京时间自然日 1/7/30 日回退窗口；完整官方日报仍按“昨天”窗口统计。' },
     ],
@@ -2421,7 +4179,6 @@ export const changelog: ChangelogEntry[] = [
       { type: 'security', description: '复盘标题与结论更新使用操作者/复盘隔离回执和稳定版本比较；结果不明时只读核实，避免重复写入。' },
       { type: 'fix', description: '只有确认未处理时才可用原编号显式重试；并发冲突保留草稿和服务器当前值，本地恢复标记写入失败可重试修复。' },
       { type: 'improvement', description: '日报风险转行动项在失败时保留表单、确认重试后清空，并为控件提供稳定可访问名称。' },
-      { type: 'improvement', description: '新增 SAFE_EXPAND 迁移 057，仅在隔离临时数据库验证；回执暂未配置自动清理。' },
     ],
   },
   {
@@ -2432,7 +4189,6 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       { type: 'security', description: '更新使用操作者隔离请求回执和整行并发比较；旧客户端继续兼容，过期并发写入改为返回冲突而不覆盖新内容。' },
       { type: 'fix', description: '响应不明时只读核实；确认冲突后保留本地草稿和服务器最新值，用户显式确认后以新请求保存。' },
-      { type: 'improvement', description: '新增 SAFE_EXPAND 迁移 055、056；仅在隔离数据库验证，回执尚无自动清理策略。' },
     ],
   },
   {
@@ -2449,10 +4205,10 @@ export const changelog: ChangelogEntry[] = [
     version: '9.3.56',
     date: '2026-10-24',
     title: '内容流程与统计边界持续改进',
-    impactScope: ['成片制作', '内容资产', 'Creator Analytics', '日报', '创作只读权限'],
+    impactScope: ['成片制作', '内容资产', '创作者数据分析', '日报', '创作只读权限'],
     changes: [
       { type: 'improvement', description: '成片制作入口保留选题上下文，主题资产展示当前账号可访问的关联资料。' },
-      { type: 'fix', description: 'Creator Analytics 使用北京时间自然日窗口并排除未来数据；缺少粉丝基线时保持未知。' },
+      { type: 'fix', description: '创作者数据分析 使用北京时间自然日窗口并排除未来数据；缺少粉丝基线时保持未知。' },
       { type: 'security', description: '日报草稿结果不明时只读核实并锁定重写；只读创作正文展示真实原因并隐藏写入入口。' },
     ],
   },
@@ -2464,14 +4220,13 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       { type: 'security', description: '点赞/取消点赞新增操作者隔离的请求编号与目标状态；同编号重放不再重复切换，旧客户端仍兼容。' },
       { type: 'fix', description: '响应不确定或刷新后可只读核实；明确未提交时沿用原编号安全重试，并隔离账号切换后的迟到回包。' },
-      { type: 'improvement', description: '新增 SAFE_EXPAND 迁移 054；回执暂不自动清理，避免延迟重试再次执行。' },
     ],
   },
   {
     version: '9.3.54',
     date: '2026-10-24',
-    title: 'Creator Agent 绑定凭据响应恢复',
-    impactScope: ['Creator Agent 绑定', '凭据安全恢复', '设备重绑'],
+    title: '创作者中心 绑定凭据响应恢复',
+    impactScope: ['创作者中心 绑定', '凭据安全恢复', '设备重绑'],
     changes: [
       { type: 'security', description: '绑定结果还需通过随机恢复凭据核验；仅凭申请编号无法取回凭据，绑定和确认结果不会被缓存。' },
       { type: 'fix', description: '提交后若确认信息未送达，可通过原申请找回凭据；已有设备会保留旧凭据，直到新版本安全保存并确认新凭据。' },
@@ -2481,8 +4236,8 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '9.3.53',
     date: '2026-10-24',
-    title: 'Creator Agent 绑定码安全恢复',
-    impactScope: ['Creator Agent 绑定', '结果不确定恢复', '账号隔离'],
+    title: '创作者中心 绑定码安全恢复',
+    impactScope: ['创作者中心 绑定', '结果不确定恢复', '账号隔离'],
     changes: [
       { type: 'security', description: '绑定码创建支持按操作者、账号与规范化请求编号幂等恢复，专用加密密钥缺失或不匹配时拒绝服务。' },
       { type: 'fix', description: '响应丢失或刷新后可找回同一有效绑定码；会话标记不保存绑定码，并隔离不同账号的迟到响应。' },
@@ -2498,7 +4253,7 @@ export const changelog: ChangelogEntry[] = [
       { type: 'improvement', description: '移动创作列表每页最多读取 20 条稿件，并显示当前页码和总数。' },
       { type: 'fix', description: '切换账号时回到第一页并丢弃旧账号迟到回包；分页读取失败时保留上次成功内容并支持重试。' },
       { type: 'fix', description: '稿件总数缩减导致末页失效时，在同一读取流程内校正页码；校正失败保留与旧页码对应的内容，避免重复请求。' },
-      { type: 'improvement', description: '复用现有服务端权限范围与分页接口，不改变稿件写入或授权规则。' },
+      { type: 'improvement', description: '沿用现有访问权限和分页方式，不改变稿件保存或授权规则。' },
     ],
   },
   {
@@ -2509,7 +4264,7 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       { type: 'security', description: '批注/建议状态更新加入操作者隔离的幂等请求回执，并维持现有权限检查。' },
       { type: 'fix', description: '响应不确定时先只读核实，接受建议恢复仅重试状态写入，避免重复应用正文替换。' },
-      { type: 'improvement', description: '新增 SAFE_EXPAND 迁移 051，兼容未携带请求编号的旧客户端。' },
+      { type: 'improvement', description: '旧版客户端仍可正常提交批注和建议。' },
     ],
   },
   {
@@ -2528,9 +4283,8 @@ export const changelog: ChangelogEntry[] = [
     title: '稿件批注与建议创建安全恢复',
     impactScope: ['稿件批注与建议', '创建结果恢复', '数据库迁移'],
     changes: [
-      { type: 'security', description: '批注与建议创建使用操作者、稿件和载荷指纹绑定的请求编号；线程与结果账本同事务提交，旧客户端继续兼容。' },
-      { type: 'fix', description: '创建结果不明时先只读核实；只有确认未找到才允许沿用相同编号和原载荷显式重试，避免重复线程。' },
-      { type: 'improvement', description: '新增 SAFE_EXPAND 迁移 050 及并发、权限隔离、状态查询和事务回滚回归。' },
+      { type: 'security', description: '批注和建议会按当前用户与稿件保存处理结果，并防止重复创建；旧版页面仍可使用。' },
+      { type: 'fix', description: '创建结果不明时先查看当前记录；确认尚未创建后才允许用相同内容重试，避免重复创建。' },
     ],
   },
   {
@@ -2540,7 +4294,7 @@ export const changelog: ChangelogEntry[] = [
     impactScope: ['视觉外观', '动效性能', '预设配置'],
     changes: [
       { type: 'improvement', description: '首次使用和恢复默认时关闭装饰背景与额外动效，减少页面资源占用。' },
-      { type: 'fix', description: '命名视觉预设显式保留原有组件与页面应用范围，已有本地保存的用户偏好继续兼容。' },
+      { type: 'fix', description: '命名视觉预设继续应用于原有页面，已经保存的个人偏好保持兼容。' },
     ],
   },
   {
@@ -2551,7 +4305,6 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       { type: 'security', description: '批注回复使用操作者、稿件、线程和内容指纹绑定的请求编号；回复和结果账本原子提交，旧客户端继续兼容。' },
       { type: 'fix', description: '回复结果不明时先只读核实；只有确认未找到才允许沿用相同编号和原内容显式重试，避免重复回复。' },
-      { type: 'improvement', description: '新增 SAFE_EXPAND 迁移 049 及并发、权限隔离、状态查询和事务回滚回归。' },
     ],
   },
   {
@@ -2575,8 +4328,7 @@ export const changelog: ChangelogEntry[] = [
       { type: 'improvement', description: '灵感卡片改为文章语义，提供独立、可键盘访问的详情按钮，点赞和评论等动作不再嵌套在按钮角色容器中。' },
       { type: 'fix', description: '拍摄、发布详情的剧本历史读取失败提示采用亮暗主题安全文字色，实测对比度均高于 4.5:1。' },
       { type: 'fix', description: '侧栏登出按钮悬停文字改用主题安全色。' },
-      { type: 'security', description: '复盘行动项创建以 SAFE_EXPAND 迁移 047 记录操作者隔离的请求结果；响应不明或刷新后先只读核实，安全重试复用原请求编号和内容。' },
-      { type: 'security', description: '公告创建以 SAFE_EXPAND 迁移 048 保存操作者隔离的请求结果；响应不明或刷新后先只读核实，只有明确未创建才允许同编号、同内容显式重试。' },
+      { type: 'security', description: '复盘行动项和公告创建结果暂时无法确认时，可先查看当前记录；确认尚未创建后才允许重新提交。' },
     ],
   },
   {
@@ -2586,7 +4338,7 @@ export const changelog: ChangelogEntry[] = [
     impactScope: ['首页待办', '复盘日报风险联动', '匿名意见管理'],
     changes: [
       { type: 'fix', description: '已退回选题不再计入逾期或即将到期；匿名意见删除目标被其他操作先行删除时，结果明确为未确认成功并释放写锁。' },
-      { type: 'security', description: '匿名意见删除以 SAFE_EXPAND 迁移 046 记录操作者隔离的请求结果；不重复删除，也不把外部删除当作本次成功。' },
+      { type: 'security', description: '匿名意见删除结果暂时无法确认时，会先检查意见是否仍存在，避免重复删除或把他人操作误认为本次成功。' },
       { type: 'improvement', description: '复盘日报风险转行动项补齐辅助名称，并通过独立浏览器页面检查移动布局和恢复提示。' },
     ],
   },
@@ -2605,11 +4357,11 @@ export const changelog: ChangelogEntry[] = [
     version: '9.3.42',
     date: '2026-10-23',
     title: '移动消息安全恢复与账号隔离',
-    impactScope: ['移动消息中心', '消息恢复', '活动日志', 'CreatorReports'],
+    impactScope: ['移动消息中心', '消息恢复', '活动日志', '创作者报告'],
     changes: [
       { type: 'fix', description: '全部标记已读遇到响应不确定时可以只读核实并安全恢复；同一请求不会误改后来到达的消息。' },
       { type: 'security', description: '账号切换后旧的单条已读回包不会覆盖新账号的消息、未读状态、提示或导航。' },
-      { type: 'improvement', description: '活动日志成员筛选器补齐辅助技术名称，CreatorReports 删除入口达到移动触控尺寸要求。' },
+      { type: 'improvement', description: '活动日志成员筛选器补齐辅助技术名称，创作者报告 删除入口达到移动触控尺寸要求。' },
     ],
   },
   {
@@ -2773,7 +4525,7 @@ export const changelog: ChangelogEntry[] = [
     title: '创作子状态输入校验',
     impactScope: ['创作管理', '工作流数据完整性'],
     changes: [
-      { type: 'fix', description: '审批模板保存、阶段先后判断及工作流状态输入统一遵循共享状态机与合法枚举，非法载荷不会写入工作流记录或阶段历史。' },
+      { type: 'fix', description: '审批模板和阶段状态会按允许的流程检查；不符合规则的内容不会写入创作记录或阶段历史。' },
     ],
   },
   {
@@ -3067,7 +4819,7 @@ export const changelog: ChangelogEntry[] = [
     impactScope: ['排期日历', '创建幂等', '结果恢复'],
     changes: [
       { type: 'fix', description: '日历创建响应不明确时先核实原请求，已创建不重发；暂未找到时仅支持同编号显式重试。' },
-      { type: 'feature', description: '新增账号范围的创建请求账本和 SAFE_EXPAND 迁移 038，旧客户端保持兼容。' },
+      { type: 'feature', description: '日历创建遇到网络中断时可确认原操作结果；旧版客户端仍可正常使用。' },
     ],
   },
   {
@@ -3180,7 +4932,7 @@ export const changelog: ChangelogEntry[] = [
     version: '9.2.81',
     date: '2026-10-20',
     title: '抖音自动同步关联范围收敛',
-    impactScope: ['Creator Agent 同步', '发布管理', '逐条编辑权限'],
+    impactScope: ['创作者中心 同步', '发布管理', '逐条编辑权限'],
     changes: [
       { type: 'fix', description: '旧格式与标准协议同步后的自动关联均按账号所属用户的逐条编辑范围处理；范围外发布稿件不关联、不推进选题状态。' },
     ],
@@ -3576,7 +5328,7 @@ export const changelog: ChangelogEntry[] = [
     title: '备份管理 Studio 体验与重复创建保护',
     impactScope: ['备份管理', '响应式体验', '备份安全操作'],
     changes: [
-      { type: 'improvement', description: '备份管理页统一使用 Studio Atelier 共享页面壳、指标卡、按钮、加载/空状态和来源状态组件。' },
+      { type: 'improvement', description: '备份页面的卡片、按钮和状态提示与全站风格统一，并适配手机和桌面显示。' },
       { type: 'fix', description: '创建已确认但备份清单读回失败时，暂时禁止再次创建；成功重新核实清单后恢复操作。' },
       { type: 'improvement', description: '补充明暗主题与不同屏幕尺寸检查，并确认页面不会显示本机存储位置等内部信息。' },
     ],
@@ -3749,7 +5501,7 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '9.2.28',
     date: '2026-10-17',
-    title: '复盘模块暗色文字对比度',
+    title: '复盘暗色文字更清晰',
     impactScope: ['数据复盘', '个人行动项', '暗色主题可读性'],
     changes: [
       { type: 'fix', description: '复盘中心列表、个人行动项和详情页的说明文字改用 Studio 次级文字令牌，提升暗色磨砂背景上的可读性。' },
@@ -3852,7 +5604,7 @@ export const changelog: ChangelogEntry[] = [
     title: '移动工作台可继续处理自己的稿件',
     impactScope: ['移动工作台', '个人稿件任务'],
     changes: [
-      { type: 'improvement', description: '移动首页展示现有摘要接口提供的个人草稿和退回稿，并可直接继续写稿或处理退回内容。' },
+      { type: 'improvement', description: '移动首页显示个人草稿和退回稿，可直接继续写稿或处理退回内容。' },
     ],
   },
   {
@@ -4096,7 +5848,7 @@ export const changelog: ChangelogEntry[] = [
     version: '9.1.39',
     date: '2026-10-16',
     title: '让官方导出部分解析遗漏可见',
-    impactScope: ['Creator Agent', '官方导出', '数据质量提示'],
+    impactScope: ['创作者中心', '官方导出', '数据质量提示'],
     changes: [
       { type: 'improvement', description: '部分作品行未通过解析时，最近同步展示采集器报告的读取、接收、拒绝和重复数量及提示；质量摘要只作诊断，不覆盖指标事实。' },
       { type: 'fix', description: '官方导出回执在上传队列中保留质量报告，重试后仍可读取。' },
@@ -4108,7 +5860,7 @@ export const changelog: ChangelogEntry[] = [
     title: '修复成就检查挂起与导出数据静默漏收',
     impactScope: ['成就检查', '抖音官方导出', '数据质量'],
     changes: [
-      { type: 'fix', description: '已获得的成就只跳过当前项目，接口继续检查并授予后续符合条件的成就。' },
+      { type: 'fix', description: '已获得的成就只跳过当前项目；系统仍会继续检查并授予其他符合条件的成就。' },
       { type: 'fix', description: '官方导出解析失败或所有数据行均被拒绝时整批失败关闭，避免部分数据成功入库造成静默漏收。' },
     ],
   },
@@ -4287,9 +6039,9 @@ export const changelog: ChangelogEntry[] = [
     version: '9.1.20',
     date: '2026-10-15',
     title: '协作与同步异常恢复',
-    impactScope: ['Creator Agent 同步', '实时协作', '创作建议', '分布式任务'],
+    impactScope: ['创作者中心 同步', '实时协作', '创作建议', '分布式任务'],
     changes: [
-      { type: 'fix', description: 'Creator Agent 账号同步使用数据库时钟租约，失去运行进程后过期占用可自动结束并恢复重试。' },
+      { type: 'fix', description: '创作者中心 账号同步使用数据库时钟租约，失去运行进程后过期占用可自动结束并恢复重试。' },
       { type: 'fix', description: '实时协作遇到暂时中断或保存冲突时会保留内容并稍后重试；未标注时区的历史时间按北京时间读取。' },
       { type: 'fix', description: '分布式任务在等待当前续租结果后再报告完成或租约失效。' },
     ],
@@ -4333,7 +6085,7 @@ export const changelog: ChangelogEntry[] = [
     impactScope: ['日报与报告中心', '数据导出', '编辑器批注'],
     changes: [
       { type: 'fix', description: '日报填写与团队入口按实际权限展示；无提交权限时仍能只读查看已有日报，并说明下一步。' },
-      { type: 'improvement', description: '说明下载文件只包含对应模块的数据；状态和平台名称统一使用中文。' },
+      { type: 'improvement', description: '说明下载文件只包含所选业务的数据；状态和平台名称统一使用中文。' },
       { type: 'fix', description: '批注操作菜单脱离页面裁切，窄屏下保持可见；滚动或按 Escape 后关闭。' },
     ],
   },
@@ -4469,7 +6221,7 @@ export const changelog: ChangelogEntry[] = [
     title: '工作台入口与选题筛选体验优化',
     impactScope: ['桌面工作台', '选题管理', '可访问性'],
     changes: [
-      { type: 'fix', description: '首页任务区入口准确标注为“进入选题管理”，不再把选题列表说成全部跨模块任务。' },
+      { type: 'fix', description: '首页任务区入口准确标注为“进入选题管理”，不再把选题列表误称为全部待办。' },
       { type: 'improvement', description: '完善桌面列表/看板与移动选题筛选控件标识/名称、用户菜单账号/角色读屏名称，并为动画标题保留静态读屏文本。' },
     ],
   },
@@ -4543,7 +6295,7 @@ export const changelog: ChangelogEntry[] = [
     version: '9.0.2',
     date: '2026-10-13',
     title: '成片与发布历史版本来源直达',
-    impactScope: ['成片制作', '发布管理', '跨模块版本追溯'],
+    impactScope: ['成片制作', '发布管理', '版本历史来源'],
     changes: [
       { type: 'feature', description: '每条成片或发布剧本历史显示其保存时记录的创作来源版本，并可打开对应版本；来源缺失时明确不推断。' },
     ],
@@ -4609,7 +6361,7 @@ export const changelog: ChangelogEntry[] = [
     title: '移动日报重复操作保护',
     impactScope: ['移动工作台', '个人日报', '重复操作保护'],
     changes: [
-      { type: 'fix', description: '提交期间同步拦截重复点击；接口延迟时同一日报只会保存一次，失败后仍可明确重试。' },
+      { type: 'fix', description: '提交期间会阻止重复点击；保存响应稍有延迟时，同一日报仍只保存一次，失败后可明确重试。' },
     ],
   },
   {
@@ -4812,10 +6564,10 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '8.4.6',
     date: '2026-10-12',
-    title: '保护 Creator Center 账号范围与绑定码',
-    impactScope: ['Creator Dashboard', '账号切换', '一次性绑定码'],
+    title: '保护 创作者中心 账号范围与绑定码',
+    impactScope: ['创作者数据看板', '账号切换', '一次性绑定码'],
     changes: [
-      { type: 'fix', description: 'Creator Dashboard 账号切换期间不显示旧范围数据，并丢弃晚返回的旧账号请求。' },
+      { type: 'fix', description: '创作者数据看板 账号切换期间不显示旧范围数据，并丢弃晚返回的旧账号请求。' },
       { type: 'fix', description: '一次性绑定码创建使用同步锁防止快速重复请求，绑定码有效期按服务端返回的真实截止时间显示。' },
       { type: 'fix', description: '创建失败会显示错误并保留上次已确认的绑定码；明确重试成功后才替换为新码。' },
     ],
@@ -4824,7 +6576,7 @@ export const changelog: ChangelogEntry[] = [
     version: '8.4.5',
     date: '2026-10-12',
     title: '避免运营报告旧列表覆盖新结果',
-    impactScope: ['Creator Center 运营报告', '生成/删除互斥', '读取恢复'],
+    impactScope: ['创作者中心 运营报告', '生成/删除互斥', '读取恢复'],
     changes: [
       { type: 'fix', description: '报告列表重载期间锁定生成和删除；删除确认打开时禁止并行重载，避免读取与写入竞争。' },
       { type: 'fix', description: '忽略较早返回的列表响应；生成或删除确认后旧读取不会覆盖当前结果。' },
@@ -4837,7 +6589,7 @@ export const changelog: ChangelogEntry[] = [
     impactScope: ['站内消息', '批量已读反馈', '账号数据边界'],
     changes: [
       { type: 'fix', description: '单条已读按当前账号更新；批量已读拒绝格式错误的 ID 参数，有效 ID 去重，并且只更新当前账号的消息。' },
-      { type: 'fix', description: '接口及桌面成功提示显示服务端确认的实际更新数，不再按请求 ID 数量虚报。' },
+      { type: 'fix', description: '成功提示会显示服务器确认的实际更新数量，不再按提交条目数量误报。' },
       { type: 'fix', description: '已确认的已读/清空操作会使旧列表读取失效，避免过期汇总覆盖成功结果。' },
     ],
   },
@@ -4857,7 +6609,7 @@ export const changelog: ChangelogEntry[] = [
     title: '确保选题编辑及详情读回一起确认',
     impactScope: ['选题管理', '编辑反馈', '实时更新'],
     changes: [
-      { type: 'fix', description: '选题更新和详情读回现位于同一事务；若更新后的详情无法读取，写入整体回滚，避免接口报错但选题已经变更。' },
+      { type: 'fix', description: '选题更新后会同时检查详情；若无法确认新内容，系统会撤销本次修改，避免提示失败但实际已保存。' },
       { type: 'fix', description: '详情确认事务提交后才发送实时更新事件，失败时不会广播未确认的部分状态。' },
     ],
   },
@@ -5029,7 +6781,7 @@ export const changelog: ChangelogEntry[] = [
     version: '7.8.43',
     date: '2026-10-09',
     title: '创作者作品详情读取失败恢复',
-    impactScope: ['Creator Center', '作品复盘详情', '读取失败恢复'],
+    impactScope: ['创作者中心', '作品复盘详情', '读取失败恢复'],
     changes: [
       { type: 'fix', description: '详情读取失败可返回作品库或只读重试，不再停留在无恢复操作的通用错误页。' },
     ],
@@ -5038,7 +6790,7 @@ export const changelog: ChangelogEntry[] = [
     version: '7.8.42',
     date: '2026-10-09',
     title: '创作者作品列表读取失败恢复',
-    impactScope: ['Creator Center', '抖音作品库', '分页恢复'],
+    impactScope: ['创作者中心', '抖音作品库', '分页恢复'],
     changes: [
       { type: 'fix', description: '作品列表初次失败可重试，刷新保留已加载内容，分页失败可重试原游标。' },
     ],
@@ -5047,7 +6799,7 @@ export const changelog: ChangelogEntry[] = [
     version: '7.8.41',
     date: '2026-10-09',
     title: '创作者趋势读取失败恢复',
-    impactScope: ['Creator Center', '趋势中心', '读取失败恢复'],
+    impactScope: ['创作者中心', '趋势中心', '读取失败恢复'],
     changes: [
       { type: 'fix', description: '趋势读取失败可显式重试；同周期刷新失败保留已确认数据，切换周期不混显旧图表。' },
     ],
@@ -5056,7 +6808,7 @@ export const changelog: ChangelogEntry[] = [
     version: '7.8.40',
     date: '2026-10-09',
     title: '抖音数据驾驶舱分项读取恢复',
-    impactScope: ['Creator Center', '抖音数据驾驶舱', '读取失败恢复'],
+    impactScope: ['创作者中心', '抖音数据驾驶舱', '读取失败恢复'],
     changes: [
       { type: 'fix', description: '驾驶舱、同步记录和采集端状态独立恢复；不把未知状态显示成离线或零值。' },
     ],
@@ -5065,7 +6817,7 @@ export const changelog: ChangelogEntry[] = [
     version: '7.8.39',
     date: '2026-10-09',
     title: '运营报告列表读取状态修正',
-    impactScope: ['运营复盘报告', 'Creator Center', '读取失败恢复'],
+    impactScope: ['运营复盘报告', '创作者中心', '读取失败恢复'],
     changes: [
       { type: 'fix', description: '报告读取失败不再误示为空；账号范围与报告列表独立恢复。' },
     ],
@@ -5489,10 +7241,10 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '7.0.0',
     date: '2026-10-09',
-    title: '工作台阶段停留时间',
-    impactScope: ['工作台内容流', '选题阶段记录', '数据库迁移', '历史数据保护', '隔离回归'],
+    title: '工作台显示选题阶段停留时间',
+    impactScope: ['工作台内容流', '选题阶段记录', '历史数据保护'],
     changes: [
-      { type: 'improvement', description: '工作台阶段卡为最新三条选题展示停留时长；新建、灵感转选题及真实阶段迁移记录北京时间，普通内容编辑不重置。历史数据不从不一致的历史时间推算，缺少可信起点时显示“阶段时间待确认”。新增可空字段并由 SAFE_EXPAND 迁移添加。' },
+      { type: 'improvement', description: '工作台阶段卡为最新三条选题展示停留时长；新建、灵感转选题及阶段变化按北京时间记录，普通内容编辑不会重置。历史记录缺少可靠起点时显示“阶段时间待确认”，不会用不准确的时间推算。' },
     ],
   },
   {
@@ -5791,7 +7543,7 @@ export const changelog: ChangelogEntry[] = [
     version: '6.0.1',
     date: '2026-09-30',
     title: '官方导入并发验收',
-    impactScope: ['Creator Agent 官方导入', '多实例并发安全'],
+    impactScope: ['创作者中心 官方导入', '多实例并发安全'],
     changes: [
       { type: 'improvement', description: '补充双进程并发提交同一官方导出批次的回归验证；业务处理、数据库结构与用户操作均无变化。' },
     ],
@@ -5963,7 +7715,7 @@ export const changelog: ChangelogEntry[] = [
     impactScope: ['桌面与移动选题详情', '主题内容资产维度'],
     changes: [
       { type: 'improvement', description: '桌面和移动选题详情可直接登记、查看与移除城市、人物和项目；沿用既有选题权限、归属校验与操作历史，不自动关联历史资料。' },
-      { type: 'improvement', description: '窄屏下选题流程进度改为组件内横向滚动，避免桌面详情缩窄时造成页面横向溢出。' },
+      { type: 'improvement', description: '窄屏下可横向查看完整选题流程进度；桌面详情不会因进度内容过宽而出现整页横向滚动。' },
     ],
   },
   {
@@ -6006,7 +7758,7 @@ export const changelog: ChangelogEntry[] = [
     version: '3.3.49',
     date: '2026-09-28',
     title: '消息与人员列表分页',
-    impactScope: ['消息中心', '人员管理', '列表接口'],
+    impactScope: ['消息中心', '人员管理', '列表读取'],
     changes: [
       { type: 'improvement', description: '消息列表按页加载并在服务端筛选，准确显示全局计数并支持跨页全部已读；人员管理增加全范围服务端搜索和分页。' },
     ],
@@ -6033,7 +7785,7 @@ export const changelog: ChangelogEntry[] = [
     version: '3.3.46',
     date: '2026-09-28',
     title: '灵感转选题关联持久化',
-    impactScope: ['灵感池', '选题详情', '灵感转化接口'],
+    impactScope: ['灵感池', '选题详情', '灵感转化'],
     changes: [
       { type: 'fix', description: '转为选题时在事务中持久保存关联并防止重复创建；无可信关联的历史记录不自动猜测。' },
     ],
@@ -6267,7 +8019,7 @@ export const changelog: ChangelogEntry[] = [
     title: '业务数据失败和竞态保护',
     impactScope: ['成就系统', '资料搜索', '资料列表'],
     changes: [
-      { type: 'fix', description: '成就关键接口失败显示重试；资料搜索和列表仅接受最新请求结果。' },
+      { type: 'fix', description: '成就读取失败时显示重试入口；资料搜索和列表只显示最新一次查找结果。' },
     ],
   },
   {
@@ -6276,7 +8028,7 @@ export const changelog: ChangelogEntry[] = [
     title: '周报加载失败可重试',
     impactScope: ['报告中心周报'],
     changes: [
-      { type: 'fix', description: '周报接口失败显示明确错误及重试，不再伪装为暂无数据。' },
+      { type: 'fix', description: '周报加载失败时会明确说明并提供重试，不再误显示为暂无数据。' },
     ],
   },
   {
@@ -6511,32 +8263,32 @@ export const changelog: ChangelogEntry[] = [
       { type: 'improvement', description: '按钮、输入框、状态标签及加载和错误提示统一适配主题，提升明暗模式下的文字对比度。' },
       { type: 'improvement', description: '命令面板、模态与更新弹窗共用统一浮层入场编排，交互节奏更一致。' },
       { type: 'improvement', description: '登录页与首页驾驶舱按新视觉精修，编辑器工具栏 chrome 对齐系统材质。' },
-      { type: 'security', description: '需要修改密码的账号先完成改密才能使用业务接口；资料写入和协作编辑按授权范围检查。' },
+      { type: 'security', description: '需要修改密码的账号先完成改密才能使用业务功能；资料保存和协作编辑仍按授权范围检查。' },
       { type: 'fix', description: '番茄钟计时和统计接入服务端，旧抖音技术页转到运营中心，失效的社媒复盘入口停止开放。' },
     ],
   },
   { version: '3.0.5', date: '2026-09-22', title: '抖音周期指标可用性修复', impactScope: ['抖音运营中心'], changes: [{ type: 'fix', description: '周期卡片展示官方播放、互动值及粉丝基线缺失原因，官方作品导出不再伪造当日粉丝快照。' }] },
   { version: '3.0.4', date: '2026-09-21', title: '协作编辑与版本记录修复', impactScope: ['创作管理', '内容动态'], changes: [{ type: 'fix', description: '多人同时编辑时保留各自新增的内容；普通粘贴不再自动生成新版。' }, { type: 'fix', description: '版本记录按北京时间展示真实保存事件及操作人，历史快照不再重复显示为新版本。' }] },
-  { version: '3.0.3', date: '2026-09-21', title: '抖音定时官方导出稳定化', impactScope: ['Creator Agent', '抖音运营中心'], changes: [{ type: 'fix', description: '每日与 12 小时自动任务使用官方四文件采集路径，避免全量滚动异常阻断定时导出。' }] },
-  { version: '3.0.2', date: '2026-09-19', title: '抖音作品状态标量兼容', impactScope: ['Creator Agent', '抖音运营中心'], changes: [{ type: 'fix', description: '兼容抖音对象形态的作品状态，未知结构按缺失处理，避免普通作品快照部分失败。' }] },
-  { version: '3.0.1', date: '2026-09-17', title: '抖音作品数据导出定位修复', impactScope: ['Creator Agent', '抖音运营中心'], changes: [{ type: 'fix', description: '固定选择数据中心“作品数据”区域的导出按钮，避免误下载粉丝指标文件。' }] },
-  { version: '3.0.0', date: '2026-09-17', title: '抖音官方双导出与逐日口径', impactScope: ['抖音运营中心', '复盘报告', 'Creator Agent'], changes: [{ type: 'feature', description: '后台下载作品列表及昨天、近 7 天、近 30 天官方数据，按最新完整文件清洗。' }, { type: 'improvement', description: '周期计数按日求和，比例和平均播放时长按播放量加权，不再对日流量二次差分。' }] },
+  { version: '3.0.3', date: '2026-09-21', title: '抖音定时官方导出稳定化', impactScope: ['创作者中心', '抖音运营中心'], changes: [{ type: 'fix', description: '每日与 12 小时自动任务使用官方四文件采集路径，避免全量滚动异常阻断定时导出。' }] },
+  { version: '3.0.2', date: '2026-09-19', title: '抖音作品状态标量兼容', impactScope: ['创作者中心', '抖音运营中心'], changes: [{ type: 'fix', description: '兼容抖音对象形态的作品状态，未知结构按缺失处理，避免普通作品快照部分失败。' }] },
+  { version: '3.0.1', date: '2026-09-17', title: '抖音作品数据导出定位修复', impactScope: ['创作者中心', '抖音运营中心'], changes: [{ type: 'fix', description: '固定选择数据中心“作品数据”区域的导出按钮，避免误下载粉丝指标文件。' }] },
+  { version: '3.0.0', date: '2026-09-17', title: '抖音官方双导出与逐日口径', impactScope: ['抖音运营中心', '复盘报告', '创作者中心'], changes: [{ type: 'feature', description: '后台下载作品列表及昨天、近 7 天、近 30 天官方数据，按最新完整文件清洗。' }, { type: 'improvement', description: '周期计数按日求和，比例和平均播放时长按播放量加权，不再对日流量二次差分。' }] },
   { version: '2.22.3', date: '2026-09-17', title: '抖音官方增长口径保护', impactScope: ['抖音运营中心', '复盘报告'], changes: [{ type: 'fix', description: '官方累计指标不再与旧采集快照混算；缺少同口径基线时，播放和互动周期增长显示暂不可用。' }] },
   { version: '2.22.2', date: '2026-09-17', title: '抖音官方作品计数校准', impactScope: ['抖音运营中心', '复盘报告'], changes: [{ type: 'fix', description: '官方导出中播放为零且未提供播放指标行的作品，现在仍会计入官方作品总数。' }] },
-  { version: '2.22.1', date: '2026-09-16', title: '抖音官方数据校准', impactScope: ['抖音运营中心', '复盘报告', 'Creator Agent'], changes: [{ type: 'fix', description: '修复创作者中心实时粉丝字段漏采，粉丝总数不再停留在旧值。' }, { type: 'improvement', description: '作品数、累计播放和互动统一使用最新一次官方导出，多次导出不会叠加。' }, { type: 'improvement', description: '仅对标题与发布日期完全一致的作品校准明细；缺少可比快照时不再误算周期变化。' }] },
+  { version: '2.22.1', date: '2026-09-16', title: '抖音官方数据校准', impactScope: ['抖音运营中心', '复盘报告', '创作者中心'], changes: [{ type: 'fix', description: '修复创作者中心实时粉丝字段漏采，粉丝总数不再停留在旧值。' }, { type: 'improvement', description: '作品数、累计播放和互动统一使用最新一次官方导出，多次导出不会叠加。' }, { type: 'improvement', description: '仅对标题与发布日期完全一致的作品校准明细；缺少可比快照时不再误算周期变化。' }] },
   { version: '2.22.0', date: '2026-09-16', title: '抖音运营数据统一与复盘完善', impactScope: ['抖音运营中心', '复盘报告', '登录安全升级'], changes: [{ type: 'improvement', description: '运营概览、累计播放、粉丝、趋势和复盘报告统一读取同一套抖音标准化数据，缺失指标会明确标注。' }, { type: 'feature', description: '复盘报告支持账号范围内安全删除；下线没有真实数据来源的粉丝画像入口。' }, { type: 'fix', description: '登录安全升级只把真实外部监控抓取视为观测证据，不再把进程内指标误判为已接入监控。' }] },
   { version: '2.21.4', date: '2026-09-16', title: '管理与运营入口收敛', impactScope: ['内容动态', '登录安全升级', '备份管理', '抖音运营中心'], changes: [{ type: 'improvement', description: '内容记录和认证升级改为直接给出可理解、可执行的信息，抖音运营导航移除重复入口。' }, { type: 'fix', description: '备份管理可汇总应用、部署应急和服务器定时备份，并显示不可访问来源。' }] },
   { version: '2.21.3', date: '2026-09-15', title: '里程碑反馈优化', impactScope: ['日常使用'], changes: [{ type: 'improvement', description: '重要业务操作完成后增加轻量庆祝反馈，让阶段成果更容易被感知。' }] },
   { version: '2.21.2', date: '2026-09-15', title: '日常交互细节优化', impactScope: ['日常使用'], changes: [{ type: 'improvement', description: '优化常用页面的操作反馈与过渡体验。' }] },
   { version: '2.21.1', date: '2026-09-15', title: '发布与分析数据一致性修复', impactScope: ['发布管理', '数据分析', '权限与统计'], changes: [{ type: 'fix', description: '多日分析快照不再造成发布重复或跨日期覆盖，部分指标更新会保留其他字段。' }, { type: 'improvement', description: '发布页统计改为全量北京时间口径，抖音关联权威字段增加服务端保护。' }] },
-  { version: '2.21.0', date: '2026-09-12', title: '发布管理接入抖音作品数据', impactScope: ['发布管理', '抖音运营中心', 'Creator 数据同步'], changes: [{ type: 'feature', description: '发布稿件可自动或人工关联抖音作品，并支持候选搜索与解除关联。' }, { type: 'improvement', description: '关联后的发布时间、状态和互动指标实时以抖音运营中心为准，原稿件数据继续保留。' }] },
+  { version: '2.21.0', date: '2026-09-12', title: '发布管理接入抖音作品数据', impactScope: ['发布管理', '抖音运营中心', '创作者中心 数据同步'], changes: [{ type: 'feature', description: '发布稿件可自动或人工关联抖音作品，并支持候选搜索与解除关联。' }, { type: 'improvement', description: '关联后的发布时间、状态和互动指标实时以抖音运营中心为准，原稿件数据继续保留。' }] },
   { version: '2.20.25', date: '2026-09-12', title: '创作只读与首页数据联动', impactScope: ['创作管理', '首页驾驶舱', '抖音运营中心'], changes: [{ type: 'fix', description: '已审核稿件的创作资料严格只读，不再因自动保存连续提示失败。' }, { type: 'improvement', description: '首页聚合内容生产链路和抖音播放数据，并按最深业务阶段计算内容生产指数。' }] },
   { version: '2.20.24', date: '2026-09-11', title: '北京时间与活动日志保留', impactScope: ['系统时间', '活动日志', '日期展示'], changes: [{ type: 'fix', description: '活动日志统一按北京时间写入和显示，历史 UTC 记录在升级时校正。' }, { type: 'improvement', description: '活动日志仅保留最近 7 天，其他页面日期展示统一使用北京时间。' }] },
   { version: '2.20.23', date: '2026-09-11', title: '统一创作资料草稿', impactScope: ['创作管理', '资料库', '富文本编辑'], changes: [{ type: 'improvement', description: '创作资料简化为一份连续草稿，可直接输入、复制粘贴和自动保存。' }, { type: 'improvement', description: '添加资料直接打开资料库选择器，并把所选正文按光标位置插入草稿。' }] },
   { version: '2.20.22', date: '2026-09-10', title: '创作资料工作区', impactScope: ['创作管理', '资料库', '富文本编辑'], changes: [{ type: 'feature', description: '创作详情直接展示资料正文，支持从资料库批量生成独立快照及手动粘贴资料。' }, { type: 'improvement', description: '资料支持安全编辑、自动保存、独立删除，以及按用户记忆的工作区高度。' }] },
   { version: '2.20.21', date: '2026-09-10', title: '共享用户模型安全精简', impactScope: ['登录', '用户状态', '认证运行时'], changes: [{ type: 'security', description: '登录响应进入客户端用户状态前会丢弃密码字段，前后端共享用户模型不再声明密码。' }, { type: 'improvement', description: '删除无生产调用的认证模式辅助函数，并保留仍在灰度期使用的兼容能力。' }] },
   { version: '2.20.20', date: '2026-09-09', title: '权限与错误提示安全修复', impactScope: ['数据查看权限', '错误提示', '成员与操作记录'], changes: [{ type: 'security', description: '为数据分析查看补齐权限检查，未知异常只显示安全提示，不泄露内部信息。' }, { type: 'fix', description: '限制成员与操作记录的查询范围，并修复选题通知标题。' }] },
-  { version: '2.20.19', date: '2026-09-09', title: 'Creator 托管封面与重复作品合并', impactScope: ['Creator Agent', '作品库', '数据驾驶舱'], changes: [{ type: 'fix', description: '认证浏览器已加载的封面可安全同步并在生产端稳定显示。' }, { type: 'fix', description: '同标题、同发布时间但采集编号不同的同一作品合并展示。' }] },
+  { version: '2.20.19', date: '2026-09-09', title: '创作者中心 托管封面与重复作品合并', impactScope: ['创作者中心', '作品库', '数据驾驶舱'], changes: [{ type: 'fix', description: '认证浏览器已加载的封面可安全同步并在生产端稳定显示。' }, { type: 'fix', description: '同标题、同发布时间但采集编号不同的同一作品合并展示。' }] },
   { version: '2.20.18', date: '2026-09-08', title: '亮色主题对比度修复', impactScope: ['选题管理', '状态标签', '共享界面'], changes: [{ type: 'fix', description: '选题统计卡片和关联资料在亮色模式下恢复清晰背景与文字。' }, { type: 'improvement', description: '共享状态、平台、资源和提示控件统一使用深浅主题自适应高对比色。' }] },
   { version: '2.20.17', date: '2026-09-08', title: '登录与主题显示修复', impactScope: ['登录', '用户管理', '页面显示'], changes: [{ type: 'fix', description: '新建账号未填写姓名时，登录响应使用用户名作为显示名，不再误报服务暂时不可用。' }, { type: 'fix', description: '恢复生产页面的主题背景、卡片颜色和边框显示。' }] },
   { version: '2.20.16', date: '2026-09-07', title: '历史修复整合与依赖精简', impactScope: ['稳定性', '安全维护'], changes: [{ type: 'fix', description: '修复自动回归测试入口并隔离测试数据库。' }, { type: 'security', description: '更新受影响工具依赖，增加持续安全检查。' }, { type: 'improvement', description: '减少重复依赖，收敛源码检查范围。' }] },
@@ -6550,16 +8302,16 @@ export const changelog: ChangelogEntry[] = [
   ] },
   { version: '2.20.14', date: '2026-09-04', title: '总结归档详情完善', impactScope: ['日报系统', '月报', '年报'], changes: [{ type: 'fix', description: '月报、年报归档新增完整详情入口和分区内容展示。' }, { type: 'improvement', description: '详情支持长文本滚动、Esc 关闭，并保持现有权限边界。' }] },
   { version: '2.20.13', date: '2026-09-04', title: '总结归档正文显示修复', impactScope: ['日报系统', '月报', '年报'], changes: [{ type: 'fix', description: '修复月报、年报提交正文未被服务端读取，归档记录存在却显示为空的问题。' }, { type: 'improvement', description: '归档统一输出明确正文模型，并兼容仍在旧字段中的历史报告。' }] },
-  { version: '2.20.12', date: '2026-09-02', title: 'Creator 封面候选 403 诊断', impactScope: ['Creator Agent', '安全'], changes: [{ type: 'fix', description: '增加有限的 HEAD、Range GET 与固定 Creator Referer 对照，分类远端拒绝。' }, { type: 'security', description: '不转发认证信息、不保存候选或图片，并继续执行重定向与网络目标校验。' }] },
-  { version: '2.20.11', date: '2026-09-02', title: 'Creator 封面来源空作品诊断', impactScope: ['Creator Agent', '安全'], changes: [{ type: 'fix', description: '修复 Creator XHR 双重转义导致的来源未捕获，并拒绝相似域名。' }, { type: 'security', description: '空来源使用分阶段脱敏失败诊断，不再伪装为成功作品 0。' }] },
+  { version: '2.20.12', date: '2026-09-02', title: '封面来源异常更易排查', impactScope: ['创作者中心', '安全'], changes: [{ type: 'fix', description: '优化封面加载问题的排查方式，可辨别远端拒绝；不传递认证信息、不保存候选图片，并继续检查跳转和网络目标。' }] },
+  { version: '2.20.11', date: '2026-09-02', title: '作品封面来源识别修复', impactScope: ['创作者中心', '安全'], changes: [{ type: 'fix', description: '修复部分作品封面来源无法识别的问题，并拒绝相似域名。' }, { type: 'security', description: '来源缺失时会显示脱敏的失败原因，不再误报为成功采集到 0 个作品。' }] },
   { version: '2.20.10', date: '2026-09-02', title: '创作者助手启动与安全修复', impactScope: ['创作者助手', '安全'], changes: [{ type: 'fix', description: '修复正式安装版登录窗口空白问题，并分开处理账号识别和窗口显示。' }, { type: 'security', description: '连接检查失败时显示固定安全提示，窗口只接收必要的状态信息。' }] },
   { version: '2.20.9', date: '2026-09-01', title: '创作者助手账号信息保护', impactScope: ['创作者助手', '安全'], changes: [{ type: 'security', description: '窗口只接收简短账号标识和必要状态，不再传递完整绑定资料。' }] },
-  { version: '2.20.8', date: '2026-09-01', title: 'Creator 本地封面来源检查', impactScope: ['Creator Agent', '封面诊断'], changes: [{ type: 'feature', description: '新增独立本地封面候选检查，结果仅返回脱敏汇总。' }, { type: 'security', description: '检查路径不调用同步、上传、队列或官方导出下载。' }] },
-  { version: '2.20.7', date: '2026-08-31', title: 'Creator 作品封面 URL 完整性', impactScope: ['Creator 作品库', '同步兼容'], changes: [{ type: 'fix', description: '拒绝相对路径和无效封面 URL，避免浏览器加载失败。' }, { type: 'fix', description: '读取旧数据时从既有 raw 字段恢复可解析封面，并保留已有有效封面。' }] },
+  { version: '2.20.8', date: '2026-09-01', title: '创作者中心 本地封面来源检查', impactScope: ['创作者中心', '封面诊断'], changes: [{ type: 'feature', description: '新增独立本地封面候选检查，结果仅返回脱敏汇总。' }, { type: 'security', description: '检查路径不调用同步、上传、队列或官方导出下载。' }] },
+  { version: '2.20.7', date: '2026-08-31', title: '作品封面显示更可靠', impactScope: ['创作者作品库', '旧版数据兼容'], changes: [{ type: 'fix', description: '无法访问的封面地址不会再作为有效图片显示；读取旧数据时继续保留已保存的有效封面。' }] },
   { version: '2.20.6', date: '2026-08-31', title: '创作者助手登录与同步状态修复', impactScope: ['创作者助手', '桌面版'], changes: [{ type: 'fix', description: '登录状态不再受临时窗口开关影响；系统会根据实际登录情况提供同步操作。' }, { type: 'security', description: '开始同步前会再次确认登录、浏览器和账号绑定状态，窗口显示不能改变校验结果。' }] },
   {
     version: '2.20.5', date: '2026-08-31', title: '登录一致性与安全修复',
-    impactScope: ['Creator Agent', '拍摄与发布', '数据安全'],
+    impactScope: ['创作者中心', '拍摄与发布', '数据安全'],
     changes: [
       { type: 'fix', description: '关闭窗口或重启后按实际登录状态恢复；仅在登录会话有效时确认，无可用浏览器时暂停登录与同步并给出提示。' },
       { type: 'security', description: '异常提示不暴露内部细节；服务错误响应、连接保护和相关依赖完成安全加固，Excel 导入限制文件大小及内容规模。' },
@@ -6568,8 +8320,8 @@ export const changelog: ChangelogEntry[] = [
   },
   { version: '2.20.4', date: '2026-08-28', title: '创作者助手本地同步任务修复', impactScope: ['创作者助手', '本地数据安全'], changes: [{ type: 'fix', description: '统一保存待同步任务的内容格式，并核对保存结果，避免任务信息损坏。' }, { type: 'improvement', description: '旧版首次启动会先整理本地任务记录，并提供不含敏感信息的运行状态诊断。' }] },
   {
-    version: '2.20.3', date: '2026-08-28', title: 'Creator 官方导出本地安全同步',
-    impactScope: ['Creator Agent', '抖音数据', '数据安全'],
+    version: '2.20.3', date: '2026-08-28', title: '创作者中心 官方导出本地安全同步',
+    impactScope: ['创作者中心', '抖音数据', '数据安全'],
     changes: [
       { type: 'feature', description: '本地解析官方导出文件并上传标准化指标与质量摘要。' },
       { type: 'security', description: '原始 Excel 和浏览器登录资料不上传；批次、文件和业务指标均有幂等保护。' },
@@ -6594,15 +8346,15 @@ export const changelog: ChangelogEntry[] = [
   },
   {
     version: '2.20.0', date: '2026-08-18', title: '创作者数据采集能力完善',
-    impactScope: ['Creator Agent', '抖音采集', '本地安全'],
+    impactScope: ['创作者中心', '抖音采集', '本地安全'],
     changes: [
       { type: 'feature', description: '新增本地数据采集工具，并支持读取抖音账号能力清单。' },
       { type: 'security', description: '本地采集只输出必要的脱敏结果，不记录登录凭据。' },
     ],
   },
   {
-    version: '2.19.11', date: '2026-08-20', title: 'Creator Agent 上传协议安全收口',
-    impactScope: ['Creator Agent', '上传安全', 'Android'],
+    version: '2.19.11', date: '2026-08-20', title: '创作者中心 上传协议安全收口',
+    impactScope: ['创作者中心', '上传安全', 'Android'],
     changes: [
       { type: 'security', description: '创作者助手上传会校验版本、签名和时效，并拒绝重复请求。' },
       { type: 'security', description: '停用旧上传入口，避免绕过重复请求保护。' },
@@ -6803,7 +8555,7 @@ export const changelog: ChangelogEntry[] = [
     title: 'UI 应用补全升级',
     impactScope: ['首页', '选题', '工作流', '创作者中心'],
     changes: [
-      { type: 'improvement', description: '统一核心业务页面的视觉样式和组件体验。' },
+      { type: 'improvement', description: '统一核心业务页面的视觉样式和操作体验。' },
       { type: 'improvement', description: '统一首页卡片样式，并优化选题统计和重点列表的显示。' },
       { type: 'improvement', description: '统一工作流模板、步骤和预览样式，并优化创作者指标卡。' },
       { type: 'security', description: '本次不改变业务数据、权限和工作流规则。' },
@@ -6847,7 +8599,7 @@ export const changelog: ChangelogEntry[] = [
     date: '2026-07-30',
     title: '创作生产资料引用',
     changes: [
-      { type: 'feature', description: '生产详情新增参考资料模块，支持搜索、关联、查看和解除资料。' },
+      { type: 'feature', description: '生产详情新增参考资料区域，支持搜索、关联、查看和解除资料。' },
       { type: 'feature', description: '创作详情可关联参考资料，并在资料列表中显示关联关系。' },
       { type: 'security', description: '关联操作同时校验生产编辑范围和资料查看权限，普通查看用户保持只读。' },
       { type: 'improvement', description: '资料关联独立于编辑器、版本历史、协作编辑和保存流程，解除关联不删除资料。' },
@@ -6859,7 +8611,7 @@ export const changelog: ChangelogEntry[] = [
     title: '数据请求结果与错误提示统一',
     changes: [
       { type: 'feature', description: '统一数据读取与保存结果的说明方式，并提供清晰的错误信息和分页提示。' },
-      { type: 'feature', description: '为每次数据请求加入可查询的追踪编号，并补充接口使用说明。' },
+      { type: 'feature', description: '每次数据处理都可通过编号查询进度，相关使用帮助也更清楚。' },
       { type: 'improvement', description: '选题相关数据读取采用统一格式，便于后续页面保持一致的提示和分页体验。' },
       { type: 'security', description: '本次不改变现有权限、业务状态和数据处理规则。' },
     ],
@@ -6882,8 +8634,8 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       { type: 'fix', description: '修复粉丝总数没有正确保存的问题，并兼容常见数字格式和嵌套数据。' },
       { type: 'fix', description: '修复作品主封面在数据裁剪和规范化过程中丢失的问题，并避免缺失值覆盖有效封面。' },
-      { type: 'improvement', description: '移除账号健康度模块，将六个核心指标调整为两行三列并优化窄屏显示。' },
-      { type: 'improvement', description: '封面统一使用无 Referer 懒加载与失败占位，Creator Agent 继续作为唯一运营数据主链路。' },
+      { type: 'improvement', description: '移除账号健康度展示，将六个核心指标调整为两行三列并优化窄屏显示。' },
+      { type: 'improvement', description: '封面在需要时加载，失败时会显示占位内容；运营数据仍统一从创作者中心查看。' },
     ],
   },
   {
@@ -6891,7 +8643,7 @@ export const changelog: ChangelogEntry[] = [
     date: '2026-07-24',
     title: '数据可见性治理与作品库展示优化',
     changes: [
-      { type: 'improvement', description: 'Creator 数据查看权限与管理权限分离，具有查看权限的成员可读取已标准化同步的公开平台账号数据。' },
+      { type: 'improvement', description: '创作者中心 数据查看权限与管理权限分离，具有查看权限的成员可读取已标准化同步的公开平台账号数据。' },
       { type: 'security', description: '同步、绑定、授权管理仍仅限 admin 与 director，普通成员的操作权限不放大。' },
       { type: 'improvement', description: '作品库增加默认 20 条、最大 100 条的 cursor 分页和下一页加载。' },
       { type: 'fix', description: '统一读取抖音作品封面；作品库和首页重点作品图片加载失败时显示占位。' },
@@ -6929,7 +8681,7 @@ export const changelog: ChangelogEntry[] = [
   {
     version: '2.10.0',
     date: '2026-07-23',
-    title: 'Creator Data Center 运营分析',
+    title: '创作者数据中心 运营分析',
     changes: [
       { type: 'feature', description: '新增账号驾驶舱、作品库、作品复盘、趋势、粉丝分析和运营报告。' },
       { type: 'feature', description: '新增规则驱动的作品评分、账号健康度和日报、周报、月报能力。' },
@@ -6946,7 +8698,7 @@ export const changelog: ChangelogEntry[] = [
       { type: 'feature', description: '工作流系统升级：完成 Shadow Logging、Analytics、Decision、Enforcement、Explainability 能力建设，增强流程追踪、操作记录及后续 AI 自动化扩展能力。' },
       { type: 'improvement', description: '改进登录错误提示和频率保护、过多请求提示，并修复系统设置异常。' },
       { type: 'improvement', description: '改进实时协作连接复用、异常排查和断线恢复，提升正式环境稳定性。' },
-      { type: 'feature', description: '部署运维升级：完善 PM2 服务管理、Caddy 代理配置、健康检查接口、自动部署脚本与数据备份机制，提升生产环境可靠性。' },
+      { type: 'feature', description: '改进正式环境的服务管理、访问保护、状态检查、自动更新和数据备份，提升系统运行可靠性。' },
       { type: 'feature', description: '数据资料库建设：完成山东省情资料采集方案、泰安节点数据抓取、本地资料归档、目录结构保存、断点续爬和数据索引生成，为知识库与 AI 能力提供数据基础。' },
       { type: 'feature', description: '完成本地智能模型调研和验证，为后续智能内容助手、选题分析与私有知识库做好准备。' },
       { type: 'fix', description: '修复登录提示、实时协作连接、编辑器性能、版本历史、点赞频率保护和正式环境设置等问题。' },
@@ -6982,7 +8734,7 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       {
         type: 'security',
-        description: '继续收紧默认角色权限绑定与管理接口访问边界，避免 member、editor 在权限点迁移过程中出现实际能力放大。',
+        description: '继续收紧默认角色权限范围，避免普通成员和内容编辑者在权限调整过程中意外获得更多操作能力。',
       },
       {
         type: 'improvement',
@@ -6990,11 +8742,11 @@ export const changelog: ChangelogEntry[] = [
       },
       {
         type: 'feature',
-        description: '新增 PageHeader、PageToolbar、BaseModal、ConfirmModal、FormModal、LoadingState、ErrorState 等基础组件，为后续页面统一迁移提供低侵入骨架。',
+        description: '新增统一的页面标题、工具栏、弹窗、加载和空状态展示方式，为常用操作提供一致体验。',
       },
       {
         type: 'improvement',
-        description: 'Messages 页面完成第一批试点迁移，统一了页面头部、清空确认、加载态与空状态，同时保持原有消息读取与跳转逻辑不变。',
+        description: '消息页面统一了页面标题、清空确认、加载和空状态展示，同时保持原有消息读取与跳转方式。',
       },
       {
         type: 'fix',
@@ -7013,7 +8765,7 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       {
         type: 'feature',
-        description: '新增系统设置后端接口，统一管理系统名称、页签标题、Logo、品牌文案与登录页配置。',
+        description: '系统设置现可统一管理系统名称、页签标题、Logo、品牌文案和登录页内容。',
       },
       {
         type: 'security',
@@ -7044,7 +8796,7 @@ export const changelog: ChangelogEntry[] = [
     changes: [
       { type: 'fix', description: '修复资源和日历相关的数据更新异常。' },
       { type: 'security', description: '加强实时协作连接的登录身份核验。' },
-      { type: 'improvement', description: '补充接口异常处理，避免数据库失败后误报成功。' },
+      { type: 'improvement', description: '数据库出现故障时会明确显示操作失败，不再误报成功。' },
     ],
   },
   {
@@ -7070,8 +8822,8 @@ export const changelog: ChangelogEntry[] = [
     date: '2026-06-05',
     title: '编辑器迁移完成',
     changes: [
-      { type: 'feature', description: '引入新的编辑器组件与 Markdown 双向转换。' },
-      { type: 'improvement', description: '同步更新服务端接口和页面适配。' },
+      { type: 'feature', description: '升级文档编辑器，并支持与 Markdown 文本相互转换。' },
+      { type: 'improvement', description: '同步更新服务端处理和页面显示，保持原有操作方式。' },
     ],
   },
   {

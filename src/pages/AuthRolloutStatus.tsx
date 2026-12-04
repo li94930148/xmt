@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, ChevronDown, CircleDashed, RefreshCw, Shie
 import { getAuthRolloutStatus, type AuthRolloutStatusData } from '@/api/authRollout';
 import { GlassPanel, PageHeader, PageShell, StatusPill } from '@/components/studio';
 import { getAuthRolloutModeLabel, getExistingLoginReadiness } from './authRolloutPresentation';
+import { formatBjtDisplay } from '../../shared/time/index.js';
 
 type Check = { label: string; description: string; ready: boolean };
 type RiskEvent = AuthRolloutStatusData['risk']['events'][number];
@@ -41,7 +42,7 @@ function exporterLabel(source: AuthRolloutStatusData['exporters']['source'][numb
 }
 
 function formatTime(value: string) {
-  return new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+  return formatBjtDisplay(value, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 function ReadinessCheck({ check }: { check: Check }) {

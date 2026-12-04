@@ -8,8 +8,14 @@ import {
   orchestrateDocContext,
   resolveSystemState,
 } from '../../src/content/orchestrator/contentOSOrchestrator';
+import { sendSafeServerError, sendSuccess } from '../utils/response';
 
 const router = createAsyncRouter();
+
+router.use((_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 
 function timelineSources(docId: string) {
   return {
@@ -19,20 +25,32 @@ function timelineSources(docId: string) {
 
 router.get('/context/:docId', authenticate, requirePermission('analytics:view'), (req, res) => {
   const docId = decodeURIComponent(req.params.docId);
-  res.json(orchestrateDocContext(docId, timelineSources(docId)));
+  try {
+    return sendSuccess(res, orchestrateDocContext(docId, timelineSources(docId)));
+  } catch (error) {
+    return sendSafeServerError(res, '读取内容工作台上下文失败', 'content_orchestrator.context', error);
+  }
 });
 
 router.get('/insight/:docId', authenticate, requirePermission('analytics:view'), (req, res) => {
   const docId = decodeURIComponent(req.params.docId);
-  res.json(computeSystemInsight(docId, timelineSources(docId)));
+  try {
+    return sendSuccess(res, computeSystemInsight(docId, timelineSources(docId)));
+  } catch (error) {
+    return sendSafeServerError(res, '生成内容工作台洞察失败', 'content_orchestrator.insight', error);
+  }
 });
 
 router.get('/state/:docId', authenticate, requirePermission('analytics:view'), (req, res) => {
   const docId = decodeURIComponent(req.params.docId);
-  res.json({
-    docId,
-    state: resolveSystemState(docId, timelineSources(docId)),
-  });
+  try {
+    return sendSuccess(res, {
+      docId,
+      state: resolveSystemState(docId, timelineSources(docId)),
+    });
+  } catch (error) {
+    return sendSafeServerError(res, '读取内容工作台状态失败', 'content_orchestrator.state', error);
+  }
 });
 
 export default router;

@@ -3,18 +3,28 @@ import express from 'express';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('workflow template creation is idempotent and permission-scoped', async () => withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-workflow-template-create-'));
 process.env.XMT_DB_PATH = path.join(directory, 'workflow-template-create.db');
 process.env.JWT_SECRET = 'workflow-template-create-test-secret';
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let server: Server | undefined;
+let clearPermissionCacheForCleanup: (() => void) | undefined;
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+try {
+const database = await import('../../api/database/db.js');
+closeDatabase = database.closeDatabase;
 const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
 const { clearPermissionCache } = await import('../../api/middleware/permissions.js');
+clearPermissionCacheForCleanup = clearPermissionCache;
 const { signToken } = await import('../../api/utils/jwt.js');
 const { default: workflowTemplatesRouter } = await import('../../api/routes/workflow-templates.js');
 
-await initDatabase();
+await database.initDatabase();
 
 async function createUser(username: string, roleCode: string, withRolePermissions = true) {
   const userId = await executeInsert(
@@ -35,9 +45,13 @@ clearPermissionCache();
 const app = express();
 app.use(express.json());
 app.use('/api/workflow-templates', workflowTemplatesRouter);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/workflow-templates`;
 const headers = (userId: number) => ({ authorization: `Bearer ${signToken({ userId })}`, 'content-type': 'application/json' });
@@ -62,7 +76,6 @@ const keyedCreate = (userId: number, body: unknown) => fetch(base, {
   body: JSON.stringify(body),
 });
 
-try {
   const unauthenticatedStatus = await fetch(`${base}/create-requests/${requestId}`);
   assert.equal(unauthenticatedStatus.status, 401, 'request-status lookup requires authentication');
   assert.equal(unauthenticatedStatus.headers.get('cache-control'), 'no-store');
@@ -74,6 +87,9 @@ try {
   const missingFingerprint = await fetch(`${base}/create-requests/${requestId}`, { headers: headers(creatorId) });
   assert.equal(missingFingerprint.status, 400, 'status lookup requires a fingerprint');
   assert.equal(missingFingerprint.headers.get('cache-control'), 'no-store');
+  const missingFingerprintEnvelope = await missingFingerprint.json() as { success: boolean; code: string };
+  assert.equal(missingFingerprintEnvelope.success, false);
+  assert.equal(missingFingerprintEnvelope.code, 'VALIDATION_ERROR');
   const invalidFingerprint = await fetch(statusUrl(requestId, 'not-a-sha256'), { headers: headers(creatorId) });
   assert.equal(invalidFingerprint.status, 400, 'status lookup rejects non-64-digit fingerprints');
   assert.equal(invalidFingerprint.headers.get('cache-control'), 'no-store');
@@ -90,7 +106,11 @@ try {
 
   const first = await keyedCreate(creatorId, { ...payload, client_request_id: requestId });
   assert.equal(first.status, 200, JSON.stringify(await first.clone().json()));
-  const firstResult = await first.json() as { id: number; idempotent_replay?: boolean };
+  assert.equal(first.headers.get('cache-control'), 'no-store');
+  const firstEnvelope = await first.json() as { success: boolean; data: { id: number; idempotent_replay?: boolean }; message: string };
+  assert.equal(firstEnvelope.success, true);
+  assert.equal(firstEnvelope.message, '审批流模板创建成功');
+  const firstResult = firstEnvelope.data;
   assert.equal(firstResult.idempotent_replay, false);
   const ledger = await queryOne<{ request_fingerprint: string }>(
     'SELECT request_fingerprint FROM workflow_template_create_request_keys WHERE client_request_id=?', [requestId],
@@ -101,22 +121,32 @@ try {
   const confirmedStatus = await fetch(statusUrl(requestId, fingerprint), { headers: headers(creatorId) });
   assert.equal(confirmedStatus.status, 200);
   assert.equal(confirmedStatus.headers.get('cache-control'), 'no-store');
-  assert.equal((await confirmedStatus.json() as { templateId: number }).templateId, firstResult.id);
+  const confirmedStatusEnvelope = await confirmedStatus.json() as { success: boolean; data: { templateId: number } };
+  assert.equal(confirmedStatusEnvelope.success, true);
+  assert.equal(confirmedStatusEnvelope.data.templateId, firstResult.id);
 
   const mismatchedFingerprint = fingerprint === 'f'.repeat(64) ? 'e'.repeat(64) : 'f'.repeat(64);
   const payloadConflictStatus = await fetch(statusUrl(requestId, mismatchedFingerprint), { headers: headers(creatorId) });
   assert.equal(payloadConflictStatus.status, 409, 'the owner receives a conflict when the supplied payload fingerprint differs');
   assert.equal(payloadConflictStatus.headers.get('cache-control'), 'no-store');
+  const payloadConflictEnvelope = await payloadConflictStatus.json() as { success: boolean; code: string };
+  assert.equal(payloadConflictEnvelope.success, false);
+  assert.equal(payloadConflictEnvelope.code, 'WORKFLOW_TEMPLATE_CREATE_REQUEST_CONFLICT');
 
   const hiddenStatus = await fetch(statusUrl(requestId, mismatchedFingerprint), { headers: headers(otherCreatorId) });
   assert.equal(hiddenStatus.status, 404, 'another actor cannot discover a template-create result');
   assert.equal(hiddenStatus.headers.get('cache-control'), 'no-store');
+  const hiddenStatusEnvelope = await hiddenStatus.json() as { success: boolean; code: string };
+  assert.equal(hiddenStatusEnvelope.success, false);
+  assert.equal(hiddenStatusEnvelope.code, 'RESOURCE_NOT_FOUND');
   const readOnlyStatus = await fetch(statusUrl(requestId, fingerprint), { headers: headers(readOnlyId) });
   assert.equal(readOnlyStatus.status, 404, 'authenticated users can use the read-only query without gaining write access');
 
   const replay = await keyedCreate(creatorId, { ...payload, client_request_id: requestId });
   assert.equal(replay.status, 200);
-  const replayResult = await replay.json() as { id: number; idempotent_replay?: boolean };
+  const replayEnvelope = await replay.json() as { success: boolean; data: { id: number; idempotent_replay?: boolean } };
+  assert.equal(replayEnvelope.success, true);
+  const replayResult = replayEnvelope.data;
   assert.equal(replayResult.id, firstResult.id);
   assert.equal(replayResult.idempotent_replay, true);
   assert.equal(Number((await queryOne<{ count: number }>(
@@ -140,10 +170,12 @@ try {
   ]);
   assert.deepEqual(concurrentResponses.map((response) => response.status), [200, 200],
     'concurrent identical requests both succeed; the later transaction replays instead of conflicting');
-  const concurrentResults = await Promise.all(concurrentResponses.map((response) => response.json() as Promise<{
-    id: number;
-    idempotent_replay?: boolean;
+  const concurrentEnvelopes = await Promise.all(concurrentResponses.map((response) => response.json() as Promise<{
+    success: boolean;
+    data: { id: number; idempotent_replay?: boolean };
   }>));
+  assert.ok(concurrentEnvelopes.every((result) => result.success));
+  const concurrentResults = concurrentEnvelopes.map((result) => result.data);
   assert.equal(concurrentResults[0].id, concurrentResults[1].id,
     'concurrent same-key responses identify the same template');
   assert.deepEqual(concurrentResults.map((result) => result.idempotent_replay).sort(), [false, true],
@@ -172,7 +204,9 @@ try {
 
   const legacyCreate = await keyedCreate(creatorId, { ...payload, name: '旧客户端审批流' });
   assert.equal(legacyCreate.status, 200, 'legacy clients may continue creating without a request ID');
-  const legacyResult = await legacyCreate.json() as { id: number; idempotent_replay?: boolean };
+  const legacyEnvelope = await legacyCreate.json() as { success: boolean; data: { id: number; idempotent_replay?: boolean } };
+  assert.equal(legacyEnvelope.success, true);
+  const legacyResult = legacyEnvelope.data;
   assert.equal(typeof legacyResult.id, 'number');
   assert.equal('idempotent_replay' in legacyResult, false, 'the legacy response shape remains compatible');
 
@@ -194,16 +228,37 @@ try {
 
   const deleted = await fetch(`${base}/${firstResult.id}`, { method: 'DELETE', headers: headers(creatorId) });
   assert.equal(deleted.status, 200, 'creator retains the existing template delete path');
+  assert.equal(deleted.headers.get('cache-control'), 'no-store');
+  const deletedEnvelope = await deleted.json() as { success: boolean; data: Record<string, never>; message: string };
+  assert.deepEqual(deletedEnvelope, { success: true, data: {}, message: '审批流模板删除成功' });
   const deletedStatus = await fetch(statusUrl(requestId, fingerprint), { headers: headers(creatorId) });
   assert.equal(deletedStatus.status, 410, 'the status query reports a deleted template without clearing its tombstone');
   assert.equal(deletedStatus.headers.get('cache-control'), 'no-store');
+  const deletedStatusEnvelope = await deletedStatus.json() as { success: boolean; deleted: boolean; code: string };
+  assert.equal(deletedStatusEnvelope.success, false);
+  assert.equal(deletedStatusEnvelope.deleted, true);
+  assert.equal(deletedStatusEnvelope.code, 'RESOURCE_NOT_FOUND');
   const deletedReplay = await keyedCreate(creatorId, { ...payload, client_request_id: requestId });
   assert.equal(deletedReplay.status, 410, 'late replay cannot resurrect a deleted template');
   assert.equal(await queryOne('SELECT id FROM workflow_templates WHERE id=?', [firstResult.id]), null);
 } finally {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  await closeDatabase();
-  fs.rmSync(directory, { recursive: true, force: true });
+  try {
+    try {
+      clearPermissionCacheForCleanup?.();
+    } finally {
+      const activeServer = server;
+      if (activeServer?.listening) {
+        activeServer.closeAllConnections();
+        await new Promise<void>((resolve, reject) => activeServer.close((error) => error ? reject(error) : resolve()));
+      }
+    }
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
 }
 
-console.log('Workflow-template create idempotency HTTP tests passed.');
+}), 60_000);

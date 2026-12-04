@@ -20,7 +20,7 @@ XMT 现有编辑体系可分为三类，不应将它们视为同一迁移对象�
 
 |页面/字段|编辑器类型|保存方式|Autosave|协同|版本|Graceful dispose|权限|
 |-|-|-|-|-|-|-|-|
-|AddTopic / `outline`|ContentEditor legacy → RichTextEditor|`createTopic()` 提交或保存草稿|否|否|否|否|页面表单/创建权限|
+|AddTopic / `outline`|ContentEditor rich → Tiptap|`createTopic()` 显式提交；本机多草稿由页面草稿集合维护|否|否|否|否|页面表单/创建权限|
 |TopicDetail / `outline`|ContentEditor rich → Tiptap|页面“保存” → `updateTopic()`|否|否|否|否|`canEditTopic` 控制编辑入口|
 |ProductionDetail / `content`|ContentEditor rich + Production Adapter|Runtime → Adapter → 既有 `updateProduction(... version_action: 'none')`|是|是|Production 领域的 minor/major 与 history|是，受控导航|既有 `canEditProduction` 与历史版本只读|
 |ShootingDetail / `script_content`|ContentEditor rich + Shooting Adapter|Runtime → Adapter → `updateShooting({ script_content })`|是|是|无独立版本系统|是，受控导航|既有页面/workflow 可编辑范围|
@@ -40,7 +40,7 @@ XMT 现有编辑体系可分为三类，不应将它们视为同一迁移对象�
 
 - ContentEditor 业务页面调用：5 处（AddTopic、TopicDetail、ProductionDetail、ShootingDetail、PublishingDetail）。
 - RichTextEditor 业务直接调用：0 处；仅由 ContentEditor 的 `legacy` 分支调用。
-- legacy 模式业务使用：1 处（AddTopic 的 `outline`）。
+- legacy 模式业务使用：0 处（当前页面均未选择 legacy；AddTopic 已使用 rich 模式）。
 - 自定义 contentEditable 富文本：1 个实现（RichTextEditor）。
 - Tiptap 实现：1 个实现（`components/editor/Editor.tsx`），由 ContentEditor rich 模式统一承载。
 
@@ -56,16 +56,16 @@ XMT 现有编辑体系可分为三类，不应将它们视为同一迁移对象�
 
 |等级|对象|治理决定|条件与限制|
 |-|-|-|-|
-|A 保留|AddTopic `outline` 的 legacy 模式|短期保留|承载历史 HTML 兼容与既有创建表单；继续执行保存/刷新回归|
+|A 保留|ContentEditor 的 legacy 兼容入口|仅兼容保留|AddTopic 当前使用 rich 模式和本机多草稿，不再作为 legacy 业务入口；历史 HTML 内容仍需单独验证后才能删除兼容代码|
 |B 迁移|未来新建的长篇 HTML 富文本页面|禁止新接 RichTextEditor；优先 ContentEditor rich + 明确 Adapter/显式保存策略|先定义内容格式、保存语义、协同需求和权限边界；不直接复制 Production 代码|
 |B 迁移|TopicDetail、PublishingDetail|仅在独立任务中评估是否接 Adapter / graceful dispose|不能将手动保存直接改成 autosave；须先确认业务版本、草稿、失败 UX 与离开语义|
-|C 删除|当前无对象|不执行|只有 AddTopic 完成内容格式迁移、历史 HTML 兼容/回退方案和浏览器回归后，才可重新评估 RichTextEditor 删除|
+|C 删除|RichTextEditor legacy 实现|暂不执行|AddTopic 已迁入 rich 模式；仍需验证历史 HTML 兼容/回退并完成浏览器回归，之后再评估删除兼容实现|
 
 ## 5. Runtime 未来扩展边界
 
 ### Topic
 
-适合成为下一个**设计候选**，但不是直接实施候选。TopicDetail 当前为显式 `updateTopic()` 保存，AddTopic 为创建/草稿表单；二者需分别设计 Adapter 或保持 explicit-save bridge。前提是确认 `outline` 的 HTML 兼容、草稿创建、权限与未保存离开行为，且不引入 Production 版本规则。
+适合成为下一个**设计候选**，但不是直接实施候选。TopicDetail 当前为显式 `updateTopic()` 保存，AddTopic 使用 rich 编辑器但仍走创建/本机草稿流程；二者需分别设计保存桥接。前提是确认 `outline` 的 HTML 兼容、草稿创建、权限与未保存离开行为，且不引入 Production 版本规则。
 
 ### Publishing
 

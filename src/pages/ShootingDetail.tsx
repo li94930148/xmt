@@ -1,13 +1,9 @@
-import { useCallback, useMemo, useRef, useState, useEffect } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import PageHeading from '@/components/common/PageHeading';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAppStore, useAuthStore } from '../store';
-import { getShootingById, getShootingScriptVersions, syncShootingPublishedArchive, updateShooting } from '../api';
 import type { WorkflowDocumentVersion } from '../api';
-import { Shooting as ShootingType } from '../types';
 import { ChevronLeft, Calendar, MapPin, Camera, User as UserIcon, CheckCircle, Clock, FileText, ArrowRight, PanelRight, PanelRightClose } from 'lucide-react';
-import ContentEditor from '../components/ContentEditor';
-import EditorLeaveFailureDialog from '../components/editor/EditorLeaveFailureDialog';
 import { getCollaborationRoomId } from '../collaboration/core/events';
 import { createShootingEditorAdapter } from '../editor/adapters/shootingEditorAdapter';
 import { getTimelineView, recordTimelineEvent } from '../editor/timeline/unifiedContentTimeline';
@@ -19,7 +15,6 @@ import { editorStateLabel, useEditorEventState } from '../editor/state/editorSta
 import type { ContentEditorRuntimeHandle } from '../editor/contracts/contentEditorAdapter';
 import { useEditorLeaveGuard } from '../hooks/useEditorLeaveGuard';
 import { useRouteNavigationGuard, type RouteNavigationAttempt } from '../hooks/useRouteNavigationGuard';
-import { celebrateMilestone } from '../utils/confetti';
 import { useCompactEditorToolbar } from '../hooks/useCompactEditorToolbar';
 import { getWorkflowStatusLabel } from '../platform/workflow-status-labels';
 import { workflowScriptSourceLabel, workflowScriptSourceReference, workflowScriptSourceTimestamp } from '../utils/workflow-script-source';
@@ -27,242 +22,14 @@ import { productionSourceSnapshotHref } from '../lib/productionSourceSnapshot';
 import ActionButton from '../components/studio/ActionButton';
 import GlassPanel from '../components/studio/GlassPanel';
 import { usePermission } from '../hooks/usePermission';
-import { normalizeLegacyEditorHtmlTheme } from '../utils/editorTheme';
-import { sanitizeHtml } from '../utils/sanitizeHtml';
 import LoadingState from '../components/common/LoadingState';
+import { useShootingDetailStatusWorkflow, type ShootingDetailData } from './useShootingDetailStatusWorkflow';
+import { useShootingDetailScriptSaveWorkflow } from './useShootingDetailScriptSaveWorkflow';
 
-interface ShootingDetailData extends ShootingType {
-  production: {
-    id: number;
-    version: string;
-    content: string;
-    content_markdown: string;
-    status: string;
-    created_at?: string;
-    version_timestamp?: string;
-    operator_name: string;
-  } | null;
-  script_content?: string | null;
-  published_archive_script_sync_pending?: boolean | null;
-  can_sync_published_archive?: boolean;
-}
-
-type PendingShootingStatusVerification = {
-  id: number;
-  userId: number;
-  requestId: string;
-  topicTitle: string;
-  previousStatus: string;
-  targetStatus: string;
-  status: 'uncertain' | 'ready' | 'checking';
-  readError: string | null;
-};
-
-type ShootingScriptVersionAction = 'minor' | 'major';
-
-type PendingShootingScriptSaveVerification = {
-  shootingId: number;
-  userId: number;
-  requestId: string;
-  topicTitle: string;
-  scriptContent: string;
-  sourceProductionId: number | null;
-  sourceVersion: string | null;
-  originalScriptContent: string | null;
-  originalSourceProductionId: number | null;
-  originalSourceVersion: string | null;
-  expectedContent: string;
-  versionAction: ShootingScriptVersionAction;
-  baselineMaxVersionId: number;
-  status: 'uncertain' | 'checking';
-  readError: string | null;
-};
-
-type RecoveryMarkerRead<T> =
-  | { kind: 'missing' }
-  | { kind: 'ready'; value: T }
-  | { kind: 'blocked' };
-
-class ShootingRecoveryMarkerError extends Error {
-  constructor(message: string, readonly recoveryStateUnknown: boolean) {
-    super(message);
-    this.name = 'ShootingRecoveryMarkerError';
-  }
-}
-
-function shootingRecoveryFingerprint(marker: object) {
-  const serialized = JSON.stringify(marker) ?? '';
-  let hash = 2166136261;
-  for (let index = 0; index < serialized.length; index += 1) {
-    hash ^= serialized.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-  return `fnv1a-${(hash >>> 0).toString(16).padStart(8, '0')}`;
-}
-
-function hasValidShootingRecoveryFingerprint(marker: object) {
-  const record = marker as Record<string, unknown>;
-  if (record.integrity === undefined) return true; // Accept recovery records written by earlier app versions.
-  const { integrity, ...payload } = record;
-  return integrity === shootingRecoveryFingerprint(payload);
-}
-
-function serializeShootingRecoveryMarker<T extends object>(marker: T) {
-  return JSON.stringify({ ...marker, integrity: shootingRecoveryFingerprint(marker) });
-}
-
-function clearShootingRecoveryAttemptIfOwned(key: string, requestId: string) {
-  try {
-    const raw = sessionStorage.getItem(key);
-    if (raw === null) return true;
-    const marker = JSON.parse(raw) as { requestId?: unknown } | null;
-    if (marker?.requestId !== requestId) return false;
-    sessionStorage.removeItem(key);
-    return sessionStorage.getItem(key) === null;
-  } catch {
-    return false;
-  }
-}
-
-function shootingStatusVerificationKey(userId: number | undefined, shootingId: number | undefined) {
-  return userId && shootingId ? `xmt:shooting-status-pending:v1:user:${userId}:shooting:${shootingId}` : null;
-}
-
-function loadPendingShootingStatusVerification(userId: number | undefined, shootingId: number | undefined): RecoveryMarkerRead<PendingShootingStatusVerification> {
-  const key = shootingStatusVerificationKey(userId, shootingId);
-  if (!key || typeof window === 'undefined') return { kind: 'missing' };
-  try {
-    const raw = sessionStorage.getItem(key);
-    if (raw === null) return { kind: 'missing' };
-    const value = JSON.parse(raw) as Partial<PendingShootingStatusVerification> | null;
-    if (!value || typeof value !== 'object' || !hasValidShootingRecoveryFingerprint(value)
-      || value.userId !== userId || Number(value.id) !== shootingId
-      || typeof value.requestId !== 'string'
-      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.requestId)
-      || typeof value.topicTitle !== 'string' || typeof value.previousStatus !== 'string'
-      || typeof value.targetStatus !== 'string') return { kind: 'blocked' };
-    return { kind: 'ready', value: {
-      id: Number(value.id),
-      userId: Number(value.userId),
-      requestId: value.requestId,
-      topicTitle: value.topicTitle,
-      previousStatus: value.previousStatus,
-      targetStatus: value.targetStatus,
-      status: value.status === 'ready' ? 'ready' : 'uncertain',
-      readError: null,
-    } };
-  } catch {
-    return { kind: 'blocked' };
-  }
-}
-
-function persistPendingShootingStatusVerification(pending: PendingShootingStatusVerification) {
-  const key = shootingStatusVerificationKey(pending.userId, pending.id);
-  if (!key || typeof window === 'undefined') throw new Error('当前账号与成片记录尚未确认，无法安全保存恢复状态');
-  const marker = { ...pending, status: pending.status === 'ready' ? 'ready' : 'uncertain' };
-  const serialized = serializeShootingRecoveryMarker(marker);
-  try {
-    sessionStorage.setItem(key, serialized);
-    if (sessionStorage.getItem(key) !== serialized) throw new Error('read-back mismatch');
-  } catch {
-    const cleared = clearShootingRecoveryAttemptIfOwned(key, pending.requestId);
-    throw new ShootingRecoveryMarkerError(
-      `成片状态恢复信息未能${cleared ? '完整保存' : '完整保存或安全清理'}，本次未发送更新`,
-      !cleared,
-    );
-  }
-}
-
-function removeStoredShootingStatusVerification(pending: PendingShootingStatusVerification) {
-  const key = shootingStatusVerificationKey(pending.userId, pending.id);
-  if (!key || typeof window === 'undefined') return;
-  try {
-    const stored = JSON.parse(sessionStorage.getItem(key) || 'null') as { requestId?: unknown } | null;
-    if (stored?.requestId === pending.requestId) sessionStorage.removeItem(key);
-  } catch {
-    // The server read-back is authoritative even when this tab cannot clear its recovery marker.
-  }
-}
-
-function isDefinitiveShootingStatusRejection(error: unknown) {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === 'number' && status >= 400 && status < 500 && ![404, 408, 425, 429].includes(status);
-}
-
-function shootingScriptSaveVerificationKey(userId: number | undefined, shootingId: number | undefined) {
-  return userId && Number.isInteger(shootingId) && Number(shootingId) > 0
-    ? `xmt:shooting-script-save-pending:v1:user:${userId}:shooting:${shootingId}`
-    : null;
-}
-
-function loadPendingShootingScriptSaveVerification(userId: number | undefined, shootingId: number | undefined): RecoveryMarkerRead<PendingShootingScriptSaveVerification> {
-  const key = shootingScriptSaveVerificationKey(userId, shootingId);
-  if (!key || typeof window === 'undefined') return { kind: 'missing' };
-  try {
-    const raw = sessionStorage.getItem(key);
-    if (raw === null) return { kind: 'missing' };
-    const value = JSON.parse(raw) as Partial<PendingShootingScriptSaveVerification> | null;
-    const isNullableString = (candidate: unknown) => candidate === null || typeof candidate === 'string';
-    const isNullableNumber = (candidate: unknown) => candidate === null || (typeof candidate === 'number' && Number.isInteger(candidate) && candidate > 0);
-    if (!value || typeof value !== 'object' || !hasValidShootingRecoveryFingerprint(value)
-      || value.userId !== userId || value.shootingId !== shootingId
-      || typeof value.requestId !== 'string'
-      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value.requestId)
-      || typeof value.topicTitle !== 'string' || typeof value.scriptContent !== 'string' || typeof value.expectedContent !== 'string'
-      || !isNullableString(value.originalScriptContent) || !Number.isInteger(value.baselineMaxVersionId) || Number(value.baselineMaxVersionId) < 0
-      || !['minor', 'major'].includes(value.versionAction ?? '')
-      || !isNullableNumber(value.sourceProductionId) || !isNullableString(value.sourceVersion)
-      || !isNullableNumber(value.originalSourceProductionId) || !isNullableString(value.originalSourceVersion)) return { kind: 'blocked' };
-    return { kind: 'ready', value: { ...value, status: 'uncertain', readError: null } as PendingShootingScriptSaveVerification };
-  } catch {
-    return { kind: 'blocked' };
-  }
-}
-
-function persistPendingShootingScriptSaveVerification(pending: PendingShootingScriptSaveVerification) {
-  const key = shootingScriptSaveVerificationKey(pending.userId, pending.shootingId);
-  if (!key || typeof window === 'undefined') throw new Error('无法保存剧本版本操作的异常恢复信息；本次没有发送版本请求。');
-  const serialized = serializeShootingRecoveryMarker(pending);
-  try {
-    sessionStorage.setItem(key, serialized);
-    if (sessionStorage.getItem(key) !== serialized) throw new Error('read-back mismatch');
-  } catch {
-    const cleared = clearShootingRecoveryAttemptIfOwned(key, pending.requestId);
-    throw new ShootingRecoveryMarkerError(
-      `剧本版本恢复信息未能${cleared ? '完整保存' : '完整保存或安全清理'}；本次没有发送版本请求。`,
-      !cleared,
-    );
-  }
-}
-
-function removeStoredShootingScriptSaveVerification(pending: PendingShootingScriptSaveVerification) {
-  const key = shootingScriptSaveVerificationKey(pending.userId, pending.shootingId);
-  if (!key || typeof window === 'undefined') return;
-  try {
-    const stored = JSON.parse(sessionStorage.getItem(key) || 'null') as { requestId?: unknown } | null;
-    if (stored?.requestId === pending.requestId) sessionStorage.removeItem(key);
-  } catch {
-    // Server read-back remains authoritative even if session cleanup is unavailable.
-  }
-}
-
-function shootingScriptContentValue(value: unknown) {
-  return sanitizeHtml(typeof value === 'string' ? value : '');
-}
-
-function nullableShootingScriptContentValue(value: unknown) {
-  return value === null || value === undefined ? null : shootingScriptContentValue(value);
-}
-
-function shootingScriptSourceId(value: unknown) {
-  const id = value == null || value === '' ? null : Number(value);
-  return Number.isInteger(id) && Number(id) > 0 ? Number(id) : null;
-}
-
-function isDefinitiveShootingScriptSaveRejection(error: unknown) {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === 'number' && status >= 400 && status < 500 && ![408, 425, 429].includes(status);
-}
+const ContentEditor = lazy(() => import('../components/ContentEditor'));
+const EditorLeaveFailureDialog = lazy(() => import('../components/editor/EditorLeaveFailureDialog'));
+const SanitizedTopicHtml = lazy(() => import('../components/topic/SanitizedTopicHtml'));
+const loadShootingWorkflowApi = () => import('../api/workflow');
 
 const WORKFLOW_STEPS = [
   { key: 'topic', label: '选题提交', icon: FileText },
@@ -303,25 +70,9 @@ export default function ShootingDetail() {
   // 剧本编辑状态
   const [scriptContent, setScriptContent] = useState('');
   const [scriptVersions, setScriptVersions] = useState<WorkflowDocumentVersion[]>([]);
+  const [openScriptPreviewIds, setOpenScriptPreviewIds] = useState<Set<number>>(() => new Set());
   const [scriptVersionsLoading, setScriptVersionsLoading] = useState(false);
   const [scriptVersionsLoadError, setScriptVersionsLoadError] = useState(false);
-  const [savingScriptVersion, setSavingScriptVersion] = useState(false);
-  const saveScriptVersionInFlightRef = useRef(false);
-  const scriptSaveVerificationInFlightRef = useRef(false);
-  const [initialScriptSaveRecovery] = useState(() => loadPendingShootingScriptSaveVerification(authUserId, Number(id)));
-  const [pendingScriptSaveVerification, setPendingScriptSaveVerification] = useState<PendingShootingScriptSaveVerification | null>(
-    () => initialScriptSaveRecovery.kind === 'ready' ? initialScriptSaveRecovery.value : null,
-  );
-  const [scriptSaveRecoveryReadBlocked, setScriptSaveRecoveryReadBlocked] = useState(initialScriptSaveRecovery.kind === 'blocked');
-  const [scriptSaveVerificationLoading, setScriptSaveVerificationLoading] = useState(false);
-  const initialPendingScriptSaveRef = useRef(pendingScriptSaveVerification);
-  const restoredPendingScriptSaveStartedRef = useRef(false);
-  const [statusChangePending, setStatusChangePending] = useState(false);
-  const statusChangeInFlightRef = useRef(false);
-  const [pendingStatusVerification, setPendingStatusVerification] = useState<PendingShootingStatusVerification | null>(null);
-  const [statusRecoveryReadBlocked, setStatusRecoveryReadBlocked] = useState(false);
-  const [statusVerificationLoading, setStatusVerificationLoading] = useState(false);
-  const statusVerificationInFlightRef = useRef(false);
   const [archiveSyncPending, setArchiveSyncPending] = useState(false);
   const [archiveSyncRetrying, setArchiveSyncRetrying] = useState(false);
   const archiveSyncRetryInFlightRef = useRef(false);
@@ -331,12 +82,58 @@ export default function ShootingDetail() {
   const activeDocId = shooting ? getCollaborationRoomId('shooting', shooting.id) : undefined;
   const syncStatus = useEditorEventState(activeDocId);
   const runtimeHandleRef = useRef<ContentEditorRuntimeHandle | null>(null);
-  const hasPendingScriptSaveForCurrentRecord = Boolean(
-    pendingScriptSaveVerification
-    && pendingScriptSaveVerification.userId === authUserId
-    && pendingScriptSaveVerification.shootingId === Number(id),
-  );
-  const recoveryStorageReadBlocked = scriptSaveRecoveryReadBlocked || statusRecoveryReadBlocked;
+  const statusWorkflowGuardRef = useRef<{
+    pendingStatusVerification: unknown;
+    statusRecoveryStorageReadBlocked: boolean;
+  }>({ pendingStatusVerification: null, statusRecoveryStorageReadBlocked: false });
+  const scriptSaveWorkflow = useShootingDetailScriptSaveWorkflow({
+    actorId: authUserId,
+    recordId: id,
+    shooting,
+    setShooting,
+    currentShootingIdRef,
+    scriptContent,
+    setScriptContent,
+    setScriptVersions,
+    setScriptVersionsLoading,
+    setScriptVersionsLoadError,
+    setArchiveSyncPending,
+    runtimeHandleRef,
+    statusWorkflowGuardRef,
+    addNotification,
+  });
+  const {
+    pendingScriptSaveVerification,
+    scriptSaveRecoveryReadBlocked,
+    scriptSaveVerificationLoading,
+    savingScriptVersion,
+    hasPendingScriptSaveForCurrentRecord,
+    restoreForLoadedDetail,
+    verifyPendingShootingScriptSave,
+    handleSaveScriptVersion,
+  } = scriptSaveWorkflow;
+  const {
+    pendingStatusVerification,
+    statusChangePending,
+    statusVerificationLoading,
+    statusRecoveryReadBlocked: statusRecoveryStorageReadBlocked,
+    recoveryStorageReadBlocked,
+    handleStatusChange,
+    restoreStatusAfterDetailFailure,
+    restoreStatusForLoadedDetail,
+    verifyPendingShootingStatus,
+  } = useShootingDetailStatusWorkflow({
+    actorId: authUserId,
+    recordId: id,
+    shooting,
+    setShooting,
+    runtimeHandleRef,
+    hasPendingScriptSave: hasPendingScriptSaveForCurrentRecord,
+    scriptSaveRecoveryReadBlocked,
+    addNotification,
+    loadWorkflowApi: loadShootingWorkflowApi,
+  });
+  statusWorkflowGuardRef.current = { pendingStatusVerification, statusRecoveryStorageReadBlocked };
   const loadScriptVersions = useCallback(async (recordId: number, detailRequestId?: number) => {
     const requestId = ++scriptVersionRequestSequenceRef.current;
     const isCurrent = () => requestId === scriptVersionRequestSequenceRef.current
@@ -345,6 +142,7 @@ export default function ShootingDetail() {
     setScriptVersionsLoading(true);
     setScriptVersionsLoadError(false);
     try {
+      const { getShootingScriptVersions } = await loadShootingWorkflowApi();
       const versions = await getShootingScriptVersions(recordId);
       if (!isCurrent()) return null;
       setScriptVersions(versions);
@@ -359,110 +157,6 @@ export default function ShootingDetail() {
       if (isCurrent()) setScriptVersionsLoading(false);
     }
   }, []);
-  const verifyPendingShootingScriptSave = useCallback(async (pending: PendingShootingScriptSaveVerification): Promise<boolean> => {
-    if (scriptSaveVerificationInFlightRef.current) return false;
-    scriptSaveVerificationInFlightRef.current = true;
-    setScriptSaveVerificationLoading(true);
-    setPendingScriptSaveVerification({ ...pending, status: 'checking', readError: null });
-    try {
-      const [current, versions] = await Promise.all([
-        getShootingById(pending.shootingId) as Promise<ShootingDetailData>,
-        getShootingScriptVersions(pending.shootingId),
-      ]);
-      if (Number(currentShootingIdRef.current) !== pending.shootingId) return false;
-      if (!current || Number(current.id) !== pending.shootingId) throw new Error('服务器返回的成片记录与本次保存不一致');
-
-      const currentContent = nullableShootingScriptContentValue(current.script_content);
-      const expectedContent = shootingScriptContentValue(pending.scriptContent);
-      const originalContent = nullableShootingScriptContentValue(pending.originalScriptContent);
-      const currentSourceId = shootingScriptSourceId(current.script_source_production_id);
-      const currentSourceVersion = current.script_source_version ?? null;
-      const matchesTarget = currentContent !== null && currentContent === expectedContent
-        && currentSourceId === pending.sourceProductionId
-        && currentSourceVersion === pending.sourceVersion;
-      const matchesOriginal = currentContent === originalContent
-        && currentSourceId === pending.originalSourceProductionId
-        && currentSourceVersion === pending.originalSourceVersion;
-      const matchingVersion = versions.some((version) => Number(version.id) > pending.baselineMaxVersionId
-        && Number(version.is_baseline) !== 1
-        && version.change_type === pending.versionAction
-        && shootingScriptContentValue(version.content) === expectedContent
-        && shootingScriptSourceId(version.source_production_id) === pending.sourceProductionId
-        && (version.source_production_version ?? null) === pending.sourceVersion);
-      const hasNewVersion = versions.some((version) => Number(version.id) > pending.baselineMaxVersionId && Number(version.is_baseline) !== 1);
-      const applied = matchesTarget && matchingVersion;
-      const unchanged = matchesOriginal && !hasNewVersion;
-
-      removeStoredShootingScriptSaveVerification(pending);
-      setPendingScriptSaveVerification(null);
-      setShooting(current);
-      setArchiveSyncPending(current.published_archive_script_sync_pending === true);
-      setScriptVersions(versions);
-      setScriptVersionsLoadError(false);
-      if (applied) {
-        setScriptContent(current.script_content ?? current.production?.content ?? current.production?.content_markdown ?? '');
-        addNotification({
-          title: '版本保存结果已核实',
-          message: '服务器已确认本次剧本版本保存，没有重复提交。',
-          type: 'success',
-        });
-      } else if (unchanged) {
-        setScriptContent(pending.scriptContent);
-        addNotification({
-          title: '剧本版本尚未保存',
-          message: '服务器仍是请求前内容，编辑草稿已恢复；核对后请由你明确点击小版本或大版本保存重试。',
-          type: 'warning',
-        });
-      } else {
-        setScriptContent(pending.scriptContent);
-        addNotification({
-          title: '剧本版本状态已变化',
-          message: '已读取最新剧本和版本历史，并保留当前编辑草稿；请核对后再明确保存，不会自动重试。',
-          type: 'warning',
-        });
-      }
-      return applied;
-    } catch (error) {
-      if (Number(currentShootingIdRef.current) !== pending.shootingId) return false;
-      const readError = getUserFacingErrorMessage(error, '');
-      const uncertain = {
-        ...pending,
-        status: 'uncertain' as const,
-        readError: `剧本版本保存结果尚未确认，详情或版本历史暂时无法读取${readError ? `（${readError}）` : ''}。请只读核实，不要重复保存。`,
-      };
-      try { persistPendingShootingScriptSaveVerification(uncertain); } catch { /* Keep the in-memory lock even if storage is unavailable. */ }
-      setPendingScriptSaveVerification(uncertain);
-      setScriptContent(pending.scriptContent);
-      addNotification({
-        title: '剧本版本结果待核实',
-        message: '服务器详情或版本历史暂时无法读取；当前成片详情已锁定写入，请先只读核实。',
-        type: 'warning',
-      });
-      return false;
-    } finally {
-      scriptSaveVerificationInFlightRef.current = false;
-      setScriptSaveVerificationLoading(false);
-    }
-  }, [addNotification]);
-
-  useEffect(() => {
-    const recovery = loadPendingShootingScriptSaveVerification(authUserId, Number(id));
-    const pending = recovery.kind === 'ready' ? recovery.value : null;
-    setPendingScriptSaveVerification(pending);
-    setScriptSaveRecoveryReadBlocked(recovery.kind === 'blocked');
-    initialPendingScriptSaveRef.current = pending;
-    restoredPendingScriptSaveStartedRef.current = false;
-  }, [authUserId, id]);
-
-  useEffect(() => {
-    const pending = initialPendingScriptSaveRef.current;
-    if (restoredPendingScriptSaveStartedRef.current || !pending
-      || pending.userId !== authUserId || pending.shootingId !== Number(id)) return;
-    restoredPendingScriptSaveStartedRef.current = true;
-    initialPendingScriptSaveRef.current = null;
-    void verifyPendingShootingScriptSave(pending);
-  }, [authUserId, id, verifyPendingShootingScriptSave]);
-
   const {
     requestLeave,
     retry: retryLeave,
@@ -531,71 +225,6 @@ export default function ShootingDetail() {
     return () => window.removeEventListener('beforeunload', warnBeforeUnload);
   }, [hasPendingScriptSaveForCurrentRecord, savingScriptVersion]);
 
-  const applyShootingStatusReadback = useCallback((pending: PendingShootingStatusVerification, updated: ShootingDetailData) => {
-    if (!updated || Number(updated.id) !== pending.id || typeof updated.status !== 'string') {
-      throw new Error('服务器返回的成片记录与本次操作不一致');
-    }
-    const isCurrentPage = Number(currentShootingIdRef.current) === pending.id;
-    if (isCurrentPage) setShooting(updated);
-
-    if (updated.status === pending.targetStatus) {
-      removeStoredShootingStatusVerification(pending);
-      if (isCurrentPage) setPendingStatusVerification(null);
-      addNotification({
-        title: '服务器已确认状态更新',
-        message: `${pending.topicTitle}已更新为${getWorkflowStatusLabel('shooting', pending.targetStatus)}；没有重复提交。`,
-        type: 'success',
-      });
-      if (pending.targetStatus === 'completed') celebrateMilestone();
-      return 'applied' as const;
-    }
-
-    if (updated.status === pending.previousStatus) {
-      const ready = { ...pending, status: 'ready' as const, readError: null };
-      try { persistPendingShootingStatusVerification(ready); } catch { /* The original uncertain marker remains safe for reload recovery. */ }
-      if (isCurrentPage) setPendingStatusVerification(ready);
-      addNotification({
-        title: '状态尚未更新',
-        message: '服务器仍是原状态。核实结果已显示在页面；如仍需更新，请在页面明确确认后重试。',
-        type: 'warning',
-      });
-      return 'unchanged' as const;
-    }
-
-    removeStoredShootingStatusVerification(pending);
-    if (isCurrentPage) setPendingStatusVerification(null);
-    addNotification({
-      title: '服务器状态已变化',
-      message: `服务器当前状态为“${getWorkflowStatusLabel('shooting', updated.status)}”，与本次请求前后均不同；已采用服务器状态，请勿重复操作。`,
-      type: 'warning',
-    });
-    return 'changed' as const;
-  }, [addNotification]);
-
-  const verifyPendingShootingStatus = useCallback(async (pending: PendingShootingStatusVerification) => {
-    if (statusVerificationInFlightRef.current) return;
-    statusVerificationInFlightRef.current = true;
-    setStatusVerificationLoading(true);
-    const checking = { ...pending, status: 'checking' as const, readError: null };
-    setPendingStatusVerification(checking);
-    try {
-      const updated = await getShootingById(pending.id) as ShootingDetailData;
-      applyShootingStatusReadback(pending, updated);
-    } catch (error) {
-      const uncertain = { ...pending, status: 'uncertain' as const, readError: getUserFacingErrorMessage(error, '状态暂时无法核实，请稍后重试。') };
-      try { persistPendingShootingStatusVerification(uncertain); } catch { /* Keep the in-memory lock even if storage is unavailable. */ }
-      if (Number(currentShootingIdRef.current) === pending.id) setPendingStatusVerification(uncertain);
-      addNotification({
-        title: '状态仍待核实',
-        message: '只读查询暂不可用。页面已锁定相关写入；可以重新核实，期间不会自动重发状态更新。',
-        type: 'warning',
-      });
-    } finally {
-      statusVerificationInFlightRef.current = false;
-      setStatusVerificationLoading(false);
-    }
-  }, [addNotification, applyShootingStatusReadback]);
-
   const navigateFromShooting = useCallback((to: string) => {
     navigate(to, { state: { mobileReturnTo: `/shooting/${id}` } });
   }, [id, navigate]);
@@ -607,28 +236,17 @@ export default function ShootingDetail() {
       setLoading(true);
       setShooting(null);
       setScriptVersions([]);
+      setOpenScriptPreviewIds(new Set());
       setScriptVersionsLoading(false);
       setScriptVersionsLoadError(false);
       try {
+        const { getShootingById } = await loadShootingWorkflowApi();
         const result = await getShootingById(parseInt(id!));
         if (requestId !== detailRequestSequenceRef.current || Number(currentShootingIdRef.current) !== Number(id)) return;
         setShooting(result);
-        const statusRecovery = loadPendingShootingStatusVerification(authUserId, result.id);
-        const pendingStatus = statusRecovery.kind === 'ready' ? statusRecovery.value : null;
-        setStatusRecoveryReadBlocked(statusRecovery.kind === 'blocked');
-        if (pendingStatus) {
-          setPendingStatusVerification(pendingStatus);
-          applyShootingStatusReadback(pendingStatus, result);
-        } else {
-          setPendingStatusVerification(null);
-        }
-        const scriptRecovery = loadPendingShootingScriptSaveVerification(authUserId, result.id);
-        const pendingScriptSave = scriptRecovery.kind === 'ready' ? scriptRecovery.value : null;
-        setScriptSaveRecoveryReadBlocked(scriptRecovery.kind === 'blocked');
-        if (pendingScriptSave) {
-          setPendingScriptSaveVerification(pendingScriptSave);
-          setScriptContent(pendingScriptSave.scriptContent);
-        } else {
+        restoreStatusForLoadedDetail(result);
+        const scriptRecovery = restoreForLoadedDetail(result.id);
+        if (scriptRecovery.kind === 'missing') {
           void loadScriptVersions(result.id, requestId);
         }
         setArchiveSyncPending(result.published_archive_script_sync_pending === true);
@@ -639,21 +257,12 @@ export default function ShootingDetail() {
 
         // 初始化剧本内容：优先使用本地编辑版，其次使用创作管理审核通过的内容
         const content = result.script_content ?? result.production?.content ?? result.production?.content_markdown ?? '';
-        if (!pendingScriptSave) setScriptContent(content);
+        if (scriptRecovery.kind === 'missing') setScriptContent(content);
       } catch (error) {
         if (requestId === detailRequestSequenceRef.current && Number(currentShootingIdRef.current) === Number(id)) {
-          const statusRecovery = loadPendingShootingStatusVerification(authUserId, Number(id));
-          const scriptRecovery = loadPendingShootingScriptSaveVerification(authUserId, Number(id));
-          const pendingStatus = statusRecovery.kind === 'ready' ? statusRecovery.value : null;
-          const pendingScriptSave = scriptRecovery.kind === 'ready' ? scriptRecovery.value : null;
-          setStatusRecoveryReadBlocked(statusRecovery.kind === 'blocked');
-          setScriptSaveRecoveryReadBlocked(scriptRecovery.kind === 'blocked');
-          if (pendingStatus) {
-            setPendingStatusVerification({ ...pendingStatus, status: 'uncertain', readError: getUserFacingErrorMessage(error, '详情暂时无法读取，请重新核实状态。') });
-            addNotification({ title: '状态仍待核实', message: '详情读取失败；状态更新未重发。请通过页面中的只读操作重新核实。', type: 'warning' });
-          } else if (pendingScriptSave) {
-            setPendingScriptSaveVerification({ ...pendingScriptSave, status: 'uncertain', readError: getUserFacingErrorMessage(error, '详情暂时无法读取，请重新核实剧本保存结果。') });
-          } else {
+          const hasStatusRecovery = restoreStatusAfterDetailFailure(error, Number(id));
+          const scriptRecovery = restoreForLoadedDetail(Number(id));
+          if (!hasStatusRecovery && scriptRecovery.kind !== 'ready') {
             addNotification({ title: '获取数据失败', message: getUserFacingErrorMessage(error, '暂时无法读取成片详情，请稍后重试。'), type: 'error' });
           }
         }
@@ -667,7 +276,7 @@ export default function ShootingDetail() {
       detailRequestSequenceRef.current += 1;
       scriptVersionRequestSequenceRef.current += 1;
     };
-  }, [addNotification, applyShootingStatusReadback, authUserId, id, loadScriptVersions]);
+  }, [addNotification, id, loadScriptVersions, restoreForLoadedDetail, restoreStatusAfterDetailFailure, restoreStatusForLoadedDetail]);
 
   const shootingEditorAdapter = useMemo(() => {
     if (!shooting) return undefined;
@@ -683,21 +292,21 @@ export default function ShootingDetail() {
         immersive: true,
         pageScroll: false,
       },
-      persist: (content) => {
-        if (recoveryStorageReadBlocked) return Promise.reject(new Error('成片恢复记录暂时无法读取，请重新核对后再保存剧本。'));
-        if (pendingStatusVerification) return Promise.reject(new Error('成片状态仍待核实，确认服务器状态前不能保存剧本。'));
-        if (hasPendingScriptSaveForCurrentRecord) return Promise.reject(new Error('剧本版本结果仍待核实，确认服务器状态前不能保存剧本。'));
+      persist: async (content) => {
+        if (recoveryStorageReadBlocked) throw new Error('成片恢复记录暂时无法读取，请重新核对后再保存剧本。');
+        if (pendingStatusVerification) throw new Error('成片状态仍待核实，确认服务器状态前不能保存剧本。');
+        if (hasPendingScriptSaveForCurrentRecord) throw new Error('剧本版本结果仍待核实，确认服务器状态前不能保存剧本。');
         const saveSequence = ++archiveSyncSaveSequenceRef.current;
         const source = workflowScriptSourceReference(
           shooting.script_content,
           { id: shooting.script_source_production_id, version: shooting.script_source_version },
           shooting.production,
         );
-        return updateShooting(shooting.id, { script_content: content, ...source }).then((result) => {
-          if (saveSequence === archiveSyncSaveSequenceRef.current) {
-            setArchiveSyncPending(result.archiveSync === 'pending');
-          }
-        });
+        const { updateShooting } = await loadShootingWorkflowApi();
+        const result = await updateShooting(shooting.id, { script_content: content, ...source });
+        if (saveSequence === archiveSyncSaveSequenceRef.current) {
+          setArchiveSyncPending(result.archiveSync === 'pending');
+        }
       },
     });
   }, [hasPendingScriptSaveForCurrentRecord, pendingStatusVerification, recoveryStorageReadBlocked, savingScriptVersion, scriptContent, shooting]);
@@ -707,6 +316,7 @@ export default function ShootingDetail() {
     archiveSyncRetryInFlightRef.current = true;
     setArchiveSyncRetrying(true);
     try {
+      const { syncShootingPublishedArchive } = await loadShootingWorkflowApi();
       const result = await syncShootingPublishedArchive(shooting.id);
       setArchiveSyncPending(false);
       appStore.addNotification({
@@ -719,235 +329,6 @@ export default function ShootingDetail() {
     } finally {
       archiveSyncRetryInFlightRef.current = false;
       setArchiveSyncRetrying(false);
-    }
-  };
-
-  const handleSaveScriptVersion = async (versionAction: 'minor' | 'major') => {
-    if (!shooting || recoveryStorageReadBlocked || pendingStatusVerification || hasPendingScriptSaveForCurrentRecord || saveScriptVersionInFlightRef.current) return;
-    const requestedShootingId = shooting.id;
-    if (!authUserId || !Number.isInteger(authUserId)) {
-      appStore.addNotification({ title: '版本未提交', message: '登录状态尚未确认；为保证异常恢复安全，本次没有发送版本请求。', type: 'warning' });
-      return;
-    }
-    const requestedScriptContent = scriptContent;
-    saveScriptVersionInFlightRef.current = true;
-    setSavingScriptVersion(true);
-    let requestStarted = false;
-    let serverConfirmed = false;
-    try {
-      const flushResult = await runtimeHandleRef.current?.flush({ timeoutMs: 8000 });
-      if (flushResult && flushResult.status !== 'synced') {
-        throw new Error('当前修改尚未完成保存，请处理保存状态后重试。');
-      }
-      const [currentBeforeSave, baselineVersions] = await Promise.all([
-        getShootingById(requestedShootingId) as Promise<ShootingDetailData>,
-        getShootingScriptVersions(requestedShootingId),
-      ]);
-      if (Number(currentShootingIdRef.current) !== requestedShootingId) return;
-      if (!currentBeforeSave || Number(currentBeforeSave.id) !== requestedShootingId) {
-        throw new Error('成片记录与本次版本保存不一致；本次没有提交版本。');
-      }
-      const source = workflowScriptSourceReference(
-        currentBeforeSave.script_content,
-        { id: currentBeforeSave.script_source_production_id, version: currentBeforeSave.script_source_version },
-        currentBeforeSave.production,
-      );
-      const expectedContent = currentBeforeSave.script_content ?? currentBeforeSave.production?.content ?? currentBeforeSave.production?.content_markdown ?? '';
-      const pending: PendingShootingScriptSaveVerification = {
-        shootingId: requestedShootingId,
-        userId: authUserId,
-        requestId: crypto.randomUUID(),
-        topicTitle: currentBeforeSave.topic_title || `成片 ${requestedShootingId}`,
-        scriptContent: requestedScriptContent,
-        sourceProductionId: source.script_source_production_id ?? currentBeforeSave.script_source_production_id ?? null,
-        sourceVersion: source.script_source_version ?? currentBeforeSave.script_source_version ?? null,
-        originalScriptContent: currentBeforeSave.script_content ?? null,
-        originalSourceProductionId: currentBeforeSave.script_source_production_id ?? null,
-        originalSourceVersion: currentBeforeSave.script_source_version ?? null,
-        expectedContent,
-        versionAction,
-        baselineMaxVersionId: baselineVersions.reduce((max, version) => Math.max(max, Number(version.id) || 0), 0),
-        status: 'checking',
-        readError: null,
-      };
-      try {
-        persistPendingShootingScriptSaveVerification(pending);
-      } catch (error) {
-        if (error instanceof ShootingRecoveryMarkerError && error.recoveryStateUnknown) setScriptSaveRecoveryReadBlocked(true);
-        throw error;
-      }
-      setPendingScriptSaveVerification(pending);
-      requestStarted = true;
-
-      try {
-        const result = await updateShooting(requestedShootingId, {
-          script_content: requestedScriptContent,
-          expected_content: expectedContent,
-          version_action: versionAction,
-          ...source,
-        });
-        serverConfirmed = true;
-        removeStoredShootingScriptSaveVerification(pending);
-        setPendingScriptSaveVerification(null);
-        if (Number(currentShootingIdRef.current) !== requestedShootingId) {
-          appStore.addNotification({ title: '版本已保存', message: '服务端已确认版本；页面已切换，未用旧详情覆盖当前内容。', type: 'warning' });
-          return;
-        }
-        setArchiveSyncPending(result.archiveSync === 'pending');
-        setShooting((current) => current?.id === requestedShootingId ? {
-          ...current,
-          script_content: requestedScriptContent,
-          script_source_production_id: source.script_source_production_id ?? current.script_source_production_id,
-          script_source_version: source.script_source_version ?? current.script_source_version,
-        } : current);
-        const refreshedVersions = await loadScriptVersions(requestedShootingId);
-        if (Number(currentShootingIdRef.current) !== requestedShootingId) {
-          appStore.addNotification({ title: '版本已保存', message: '服务端已确认版本；页面已切换，未用旧详情覆盖当前内容。', type: 'warning' });
-          return;
-        }
-        appStore.addNotification({
-          title: refreshedVersions ? '版本已保存' : '版本已保存，历史列表未刷新',
-          message: refreshedVersions
-            ? `成片剧本已保存为${versionAction === 'major' ? '大版本' : '小版本'}`
-            : '服务端已确认版本；请重新加载查看历史，不要重复创建。',
-          type: refreshedVersions ? 'success' : 'warning',
-        });
-      } catch (error) {
-        if (isDefinitiveShootingScriptSaveRejection(error)) {
-          removeStoredShootingScriptSaveVerification(pending);
-          setPendingScriptSaveVerification(null);
-          appStore.addNotification({ title: '版本保存未生效', message: getUserFacingErrorMessage(error, '剧本版本保存失败，请检查后重试。'), type: 'error' });
-          return;
-        }
-        appStore.addNotification({ title: '正在核实剧本版本', message: '版本请求结果不确定，先只读核实成片详情和版本历史；不会自动重复提交。', type: 'warning' });
-        await verifyPendingShootingScriptSave(pending);
-      }
-    } catch (error) {
-      if (serverConfirmed) {
-        appStore.addNotification({ title: '版本已保存', message: '服务端已确认版本，但页面状态更新未完成；请重新加载确认，不要重复创建。', type: 'warning' });
-      } else {
-        appStore.addNotification({
-          title: requestStarted ? '版本结果待核实' : '版本未提交',
-          message: getUserFacingErrorMessage(error, requestStarted ? '剧本版本结果暂时无法确认，请先只读核实。' : '剧本版本未保存，请检查后重试。'),
-          type: requestStarted ? 'warning' : 'error',
-        });
-      }
-    } finally {
-      saveScriptVersionInFlightRef.current = false;
-      setSavingScriptVersion(false);
-    }
-  };
-  const handleStatusChange = async (newStatus: string, explicitRetry = false) => {
-    if (!shooting || statusChangeInFlightRef.current) return;
-    if (recoveryStorageReadBlocked) {
-      appStore.addNotification({ title: '未发送状态更新', message: '成片恢复记录暂时无法读取；请重新核对后再更新状态。', type: 'warning' });
-      return;
-    }
-    if (hasPendingScriptSaveForCurrentRecord) {
-      appStore.addNotification({ title: '剧本版本结果待核实', message: '请先核实上次剧本版本保存结果，再更新成片状态。', type: 'warning' });
-      return;
-    }
-    const retryingKnownUnchanged = explicitRetry
-      && pendingStatusVerification?.status === 'ready'
-      && pendingStatusVerification.targetStatus === newStatus
-      && pendingStatusVerification.previousStatus === shooting.status;
-    if (pendingStatusVerification && !retryingKnownUnchanged) return;
-    statusChangeInFlightRef.current = true;
-    setStatusChangePending(true);
-    const requestedShootingId = shooting.id;
-    const pending: PendingShootingStatusVerification = retryingKnownUnchanged && pendingStatusVerification ? pendingStatusVerification : {
-      id: requestedShootingId,
-      userId: Number(authUserId),
-      requestId: crypto.randomUUID(),
-      topicTitle: shooting.topic_title || `成片 ${requestedShootingId}`,
-      previousStatus: shooting.status,
-      targetStatus: newStatus,
-      status: 'uncertain' as const,
-      readError: null,
-    };
-
-    try {
-      try {
-        const flushResult = await runtimeHandleRef.current?.flush({ timeoutMs: 8000 });
-        if (flushResult && flushResult.status !== 'synced') {
-          throw new Error('剧本尚未保存完成；本次没有发送状态更新，请先处理剧本保存状态。');
-        }
-      } catch (error) {
-        appStore.addNotification({ title: '状态未更新', message: getUserFacingErrorMessage(error, '剧本尚未同步完成；本次没有发送状态更新，请稍后重试。'), type: 'warning' });
-        return;
-      }
-      try {
-        persistPendingShootingStatusVerification({ ...pending, status: 'uncertain', readError: null });
-      } catch (error) {
-        if (error instanceof ShootingRecoveryMarkerError && error.recoveryStateUnknown) setStatusRecoveryReadBlocked(true);
-        appStore.addNotification({ title: '未发送状态更新', message: getUserFacingErrorMessage(error, '无法保存状态恢复信息；本次没有发送状态更新。'), type: 'error' });
-        return;
-      }
-      setPendingStatusVerification({ ...pending, status: 'uncertain', readError: null });
-      try {
-        await updateShooting(requestedShootingId, {
-          topic_id: shooting.topic_id,
-          plan_date: shooting.plan_date || '',
-          location: shooting.location || '',
-          equipment: shooting.equipment || '',
-          status: newStatus
-        });
-      } catch (error) {
-        if (isDefinitiveShootingStatusRejection(error)) {
-          removeStoredShootingStatusVerification(pending);
-          setPendingStatusVerification(null);
-          appStore.addNotification({ title: '状态更新未生效', message: getUserFacingErrorMessage(error, '成片状态更新失败，请检查后重试。'), type: 'error' });
-          return;
-        }
-        appStore.addNotification({ title: '正在核实状态', message: '更新响应不确定，先只读查询服务器；不会自动重复提交。', type: 'warning' });
-        await verifyPendingShootingStatus(pending);
-        return;
-      }
-
-      removeStoredShootingStatusVerification(pending);
-      setPendingStatusVerification(null);
-
-      if (Number(currentShootingIdRef.current) !== requestedShootingId) {
-        appStore.addNotification({ title: '状态已更新', message: '服务端已确认更新；页面已切换，未用旧详情覆盖当前内容。', type: 'warning' });
-        if (newStatus === 'completed') celebrateMilestone();
-        return;
-      }
-
-      // The write is confirmed; keep the accepted status even if the follow-up read fails.
-      setShooting((current) => current?.id === requestedShootingId ? { ...current, status: newStatus } : current);
-
-      try {
-        const updated = await getShootingById(requestedShootingId);
-        if (Number(currentShootingIdRef.current) !== requestedShootingId) {
-          appStore.addNotification({ title: '状态已更新', message: '服务端已确认更新；页面已切换，未用旧详情覆盖当前内容。', type: 'warning' });
-          if (newStatus === 'completed') celebrateMilestone();
-          return;
-        }
-        setShooting((current) => current?.id === requestedShootingId ? updated : current);
-      } catch {
-        if (Number(currentShootingIdRef.current) !== requestedShootingId) {
-          if (newStatus === 'completed') celebrateMilestone();
-          return;
-        }
-        const message = '服务端已确认更新，但页面刷新失败。请重新加载确认，不要重复操作。';
-        if (newStatus === 'completed') {
-          appStore.addNotification({ title: '制作已完成', message: `${message} 成片已自动流转到发布管理。`, type: 'warning' });
-          celebrateMilestone();
-        } else {
-          appStore.addNotification({ title: '状态已更新', message, type: 'warning' });
-        }
-        return;
-      }
-
-      if (newStatus === 'completed') {
-        appStore.addNotification({ title: '制作完成', message: '成片制作已完成，自动流转到发布管理', type: 'success' });
-        celebrateMilestone();
-      } else {
-        appStore.addNotification({ title: '状态更新', message: '状态已更新', type: 'success' });
-      }
-    } finally {
-      statusChangeInFlightRef.current = false;
-      setStatusChangePending(false);
     }
   };
 
@@ -1377,20 +758,22 @@ export default function ShootingDetail() {
         )}
 
         <div className="min-w-0 flex-1">
-          <ContentEditor
-            ariaLabel="拍摄剧本正文"
-            value={scriptContent}
-            onChange={setScriptContent}
-            mode="rich"
-            collaborationKey={getCollaborationRoomId('shooting', shooting.id)}
-            persistenceStatus={syncStatus}
-            immersive
-            toolbarVariant={compactEditorToolbar ? 'basic' : 'full'}
-            className="h-full"
-            adapter={shootingEditorAdapter}
-            onRuntimeHandleChange={handleRuntimeHandleChange}
-            placeholder="开始编写剧本..."
-          />
+          <Suspense fallback={<LoadingState type="inline" text="正在加载剧本编辑器…" className="flex min-h-[300px] w-full justify-center" />}>
+            <ContentEditor
+              ariaLabel="拍摄剧本正文"
+              value={scriptContent}
+              onChange={setScriptContent}
+              mode="rich"
+              collaborationKey={getCollaborationRoomId('shooting', shooting.id)}
+              persistenceStatus={syncStatus}
+              immersive
+              toolbarVariant={compactEditorToolbar ? 'basic' : 'full'}
+              className="h-full"
+              adapter={shootingEditorAdapter}
+              onRuntimeHandleChange={handleRuntimeHandleChange}
+              placeholder="开始编写剧本..."
+            />
+          </Suspense>
         </div>
       </div>
 
@@ -1423,9 +806,27 @@ export default function ShootingDetail() {
                 ) : (
                   <p className="mt-2 text-xs text-studio-text-secondary">该版本的创作来源未记录</p>
                 )}
-                <details className="mt-2">
+                <details
+                  className="mt-2"
+                  onToggle={(event) => {
+                    const isOpen = event.currentTarget.open;
+                    setOpenScriptPreviewIds((current) => {
+                      const next = new Set(current);
+                      if (isOpen) next.add(version.id);
+                      else next.delete(version.id);
+                      return next;
+                    });
+                  }}
+                >
                   <summary className="min-h-10 cursor-pointer py-1 text-xs font-medium text-studio-primary-contrast focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-focus-ring">查看此版本正文</summary>
-                  <div className="editor-content-preview tiptap mt-2 max-h-80 overflow-auto rounded-lg border border-studio-border-soft bg-studio-surface-soft p-4 text-sm leading-relaxed text-studio-text-primary" dangerouslySetInnerHTML={{ __html: sanitizeHtml(normalizeLegacyEditorHtmlTheme(version.content)) }} />
+                  {openScriptPreviewIds.has(version.id) ? (
+                    <Suspense fallback={<div role="status" className="mt-2 rounded-lg border border-studio-border-soft bg-studio-surface-soft p-4 text-sm text-studio-text-secondary">正在准备安全预览…</div>}>
+                      <SanitizedTopicHtml
+                        html={version.content}
+                        className="editor-content-preview tiptap mt-2 max-h-80 overflow-auto rounded-lg border border-studio-border-soft bg-studio-surface-soft p-4 text-sm leading-relaxed text-studio-text-primary"
+                      />
+                    </Suspense>
+                  ) : null}
                 </details>
               </li>
             ))}
@@ -1433,14 +834,18 @@ export default function ShootingDetail() {
         ) : <p className="mt-3 rounded-xl border border-studio-border-soft bg-studio-surface-soft/50 p-3 text-xs text-studio-text-secondary">暂无已保存版本</p>}
       </GlassPanel>
 
-      <EditorLeaveFailureDialog
-        open={leaveGuardState === 'waiting_confirmation' && !leaveFailureDialogDismissed}
-        state={leaveGuardState}
-        result={leaveGuardResult}
-        onContinueEditing={handleContinueEditing}
-        onRetry={handleRetryLeave}
-        onDiscardAndLeave={handleDiscardAndLeave}
-      />
+      {leaveGuardState === 'waiting_confirmation' && !leaveFailureDialogDismissed ? (
+        <Suspense fallback={null}>
+          <EditorLeaveFailureDialog
+            open
+            state={leaveGuardState}
+            result={leaveGuardResult}
+            onContinueEditing={handleContinueEditing}
+            onRetry={handleRetryLeave}
+            onDiscardAndLeave={handleDiscardAndLeave}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

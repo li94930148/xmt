@@ -28,6 +28,8 @@ const root = path.resolve(import.meta.dirname, '../..');
 const source = fs.readFileSync(path.join(root, 'src/hooks/useSocket.ts'), 'utf8');
 assert.equal((source.match(/void refreshUnreadCount\(\)/g) ?? []).length, 2, 'connect and unread_count events share the guarded refresh');
 assert.match(source, /globalSocket === nextSocket[\s\S]*?currentAuth\.user\?\.id === user\.id[\s\S]*?currentAuth\.token === token/, 'a response must still belong to the active socket and authenticated user');
+assert.match(source, /import\(['"]\.\.\/api\/messages['"]\)/, 'unread-count recovery must load only the message API module');
+assert.doesNotMatch(source, /import\(['"]\.\.\/api['"]\)/, 'unread-count recovery must not pull the API barrel and unrelated route modules');
 
 const pendingReads: Array<ReturnType<typeof deferred<{ unreadCount: number }>>> = [];
 let unreadCount = -1;

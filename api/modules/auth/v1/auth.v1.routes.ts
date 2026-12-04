@@ -1,5 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createAsyncRouter } from '../../../middleware/async-router';
+import { noStoreResponse } from '../../../middleware/no-store.js';
 import { sendV1Error } from '../../../utils/response.js';
 import { AuthV1ServiceError, type AuthV1Service } from './auth.v1.service.js';
 import type { AuthV1Controller } from './auth.v1.controller.js';
@@ -50,10 +51,10 @@ export function createAuthV1Router(
   router.post('/login', controller.login);
   router.post('/refresh', controller.refresh);
   router.post('/logout', authenticate, controller.logout);
-  router.get('/sessions', authenticate, controller.sessions);
+  router.get('/sessions', noStoreResponse, authenticate, controller.sessions);
   router.post('/mobile/login', controller.mobileLogin);
   router.post('/mobile/refresh', controller.mobileRefresh);
   router.post('/mobile/logout', authenticate, controller.mobileLogout);
-  router.get('/mobile/session', authenticate, controller.mobileSession);
+  router.get('/mobile/session', noStoreResponse, authenticate, controller.mobileSession);
   return router;
 }

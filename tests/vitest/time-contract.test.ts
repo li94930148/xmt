@@ -4,12 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  addBjtCalendarDays,
+  BJT_SQLITE_OFFSET_MODIFIER,
+  daysInBjtMonth,
   dateKeyBjt,
   formatBjtApi,
+  isBjtDateKey,
   formatBjtDatabase,
   formatBjtDisplay,
   parseStoredBjt,
   rangeBjt,
+  weekdayBjt,
+  yearMonthBjt,
 } from '../../shared/time/index.js';
 
 describe('Beijing time contracts', () => {
@@ -19,6 +25,7 @@ describe('Beijing time contracts', () => {
     expect(formatBjtApi(instant)).toBe('2026-01-01T00:00:00+08:00');
     expect(dateKeyBjt('2025-12-31T15:59:59Z')).toBe('2025-12-31');
     expect(dateKeyBjt('2025-12-31T16:00:00Z')).toBe('2026-01-01');
+    expect(yearMonthBjt('2025-12-31T16:00:00Z')).toEqual({ year: 2026, month: 1 });
     expect(parseStoredBjt('2026-01-01 00:00:00')?.toISOString()).toBe('2025-12-31T16:00:00.000Z');
     expect(rangeBjt('2025-12-31', '2026-01-01').endExclusive).toBe('2026-01-02 00:00:00');
     expect(formatBjtDisplay('2026-01-01 23:59:59')).toMatch(/2026/);
@@ -41,6 +48,39 @@ describe('Beijing time contracts', () => {
       expect(formatBjtDatabase(parsed!)).toBe(stored);
       expect(formatBjtApi(parsed!)).toBe(`${stored.replace(' ', 'T')}+08:00`);
       expect(formatBjtDisplay(parsed!)).not.toBe('-');
+    }
+  });
+});
+
+describe('Beijing calendar date keys', () => {
+  it('validates Gregorian dates and shifts across month, leap-year, and year boundaries', () => {
+    expect(isBjtDateKey('2024-02-29')).toBe(true);
+    expect(isBjtDateKey('2026-02-29')).toBe(false);
+    expect(isBjtDateKey('2026-02-30')).toBe(false);
+    expect(isBjtDateKey('2026-13-01')).toBe(false);
+    expect(isBjtDateKey('2026-2-01')).toBe(false);
+    expect(addBjtCalendarDays('2024-02-28', 1)).toBe('2024-02-29');
+    expect(addBjtCalendarDays('2024-02-29', 1)).toBe('2024-03-01');
+    expect(addBjtCalendarDays('2026-03-01', -1)).toBe('2026-02-28');
+    expect(addBjtCalendarDays('2025-12-31', 1)).toBe('2026-01-01');
+    expect(weekdayBjt('2024-02-29')).toBe(4);
+    expect(daysInBjtMonth(2024, 2)).toBe(29);
+    expect(daysInBjtMonth(2026, 2)).toBe(28);
+    expect(daysInBjtMonth(2026, 12)).toBe(31);
+    expect(() => daysInBjtMonth(2026, 13)).toThrow();
+    expect(() => addBjtCalendarDays('2026-02-30', 1)).toThrow();
+    expect(() => addBjtCalendarDays('2026-01-01', 1.5)).toThrow();
+    expect(BJT_SQLITE_OFFSET_MODIFIER).toBe('+8 hours');
+    expect(() => rangeBjt('2026-02-30')).toThrow();
+  });
+
+  it('uses the same calendar-day result under different host timezones', () => {
+    for (const timezone of ['America/New_York', 'Europe/London', 'Asia/Tokyo']) {
+      const output = execFileSync(process.execPath, [
+        '--import', 'tsx', '-e',
+        "import { addBjtCalendarDays } from './shared/time/index.ts'; process.stdout.write(addBjtCalendarDays('2024-02-28', 1));",
+      ], { cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, TZ: timezone } });
+      expect(output).toBe('2024-02-29');
     }
   });
 });

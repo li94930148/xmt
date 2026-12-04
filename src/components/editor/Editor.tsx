@@ -19,13 +19,10 @@ import type { SocketYjsProvider } from '../../collaboration/yjs/SocketYjsProvide
 import type { CollaborationUserPresence } from '../../collaboration/core/events';
 import { editorStateLabel, useEditorEventState, type EditorState } from '../../editor/state/editorStateManager';
 import { emitEditorState } from '../../editor/state/editorStateEventBus';
-import Toolbar from './Toolbar';
 import FindReplacePanel from './FindReplacePanel';
 import WritingMetrics from './WritingMetrics';
 import { countWritingCharacters } from './writingMetricUtils';
-import BubbleMenuBar from './BubbleMenu';
 
-import EditorContextMenu from './ContextMenu';
 import TableOfContents from './TableOfContents';
 import { createEditorExtensions } from './extensions/editorExtensions';
 import type { FormatPainterMode } from './formatPainter';
@@ -54,6 +51,32 @@ interface EditorProps {
   onCommandHandleChange?: (handle: EditorCommandHandle | null) => void;
   toolbarVariant?: 'full' | 'basic';
   toolbarStickyTop?: string | number;
+}
+
+type EditorChromeModules = {
+  Toolbar: typeof import('./Toolbar').default;
+  BubbleMenuBar: typeof import('./BubbleMenu').default;
+  EditorContextMenu: typeof import('./ContextMenu').default;
+};
+
+let editorChromeLoadPromise: Promise<EditorChromeModules> | null = null;
+
+function loadEditorChrome() {
+  if (!editorChromeLoadPromise) {
+    editorChromeLoadPromise = Promise.all([
+      import('./Toolbar'),
+      import('./BubbleMenu'),
+      import('./ContextMenu'),
+    ]).then(([toolbar, bubbleMenu, contextMenu]) => ({
+      Toolbar: toolbar.default,
+      BubbleMenuBar: bubbleMenu.default,
+      EditorContextMenu: contextMenu.default,
+    })).catch((error: unknown) => {
+      editorChromeLoadPromise = null;
+      throw error;
+    });
+  }
+  return editorChromeLoadPromise;
 }
 
 export interface EditorCommandHandle {
@@ -132,7 +155,32 @@ function findReviewAnchorRange(editor: TiptapEditor, anchor: EditorReviewAnchor,
   return null;
 }
 
-export default function Editor({
+export default function Editor(props: EditorProps) {
+  const [editingChrome, setEditingChrome] = useState<EditorChromeModules | null>(null);
+  const [editingChromeError, setEditingChromeError] = useState<unknown>(null);
+
+  useEffect(() => {
+    if (props.readOnly || editingChrome) return;
+    let active = true;
+    void loadEditorChrome().then(
+      (modules) => { if (active) setEditingChrome(modules); },
+      (error: unknown) => { if (active) setEditingChromeError(error); },
+    );
+    return () => { active = false; };
+  }, [editingChrome, props.readOnly]);
+
+  if (!props.readOnly && editingChromeError) throw editingChromeError;
+
+  return (
+    <EditorBody
+      {...props}
+      editingChrome={props.readOnly ? null : editingChrome}
+      editingChromeLoading={!props.readOnly && !editingChrome}
+    />
+  );
+}
+
+function EditorBody({
   value,
   onChange,
   onSave,
@@ -147,7 +195,12 @@ export default function Editor({
   onCommandHandleChange,
   toolbarVariant = 'full',
   toolbarStickyTop,
-}: EditorProps) {
+  editingChrome,
+  editingChromeLoading,
+}: EditorProps & { editingChrome: EditorChromeModules | null; editingChromeLoading: boolean }) {
+  const ToolbarComponent = editingChrome?.Toolbar;
+  const BubbleMenuComponent = editingChrome?.BubbleMenuBar;
+  const EditorContextMenuComponent = editingChrome?.EditorContextMenu;
   const isDark = useAppStore((s) => s.theme) === 'dark';
   const lastValueRef = useRef(value);
   const [saveStatus, setSaveStatus] = useState<Extract<EditorState, 'idle' | 'saving' | 'synced' | 'conflicted'>>('idle');
@@ -243,7 +296,7 @@ export default function Editor({
       ...baseExtensions.slice(1),
     ],
     content: collaboration?.provider ? '' : value || '',
-    editable: !readOnly,
+    editable: !readOnly && !editingChromeLoading,
     onUpdate: ({ editor, transaction }) => {
       const html = editor.getHTML();
       if (html === lastValueRef.current) return;
@@ -564,8 +617,8 @@ export default function Editor({
 
   // 只读模式切换
   useEffect(() => {
-    if (editor) editor.setEditable(!readOnly);
-  }, [editor, readOnly]);
+    if (editor) editor.setEditable(!readOnly && !editingChromeLoading);
+  }, [editor, editingChromeLoading, readOnly]);
 
   // 全屏模式
   useEffect(() => {
@@ -664,6 +717,8 @@ export default function Editor({
     <div
       ref={containerRef}
       className={`${containerClass} ${
+        editingChromeLoading ? 'relative isolate' : ''
+      } ${
         immersive
           ? isDark
             ? 'bg-[var(--editor-bg)]'
@@ -676,6 +731,7 @@ export default function Editor({
         height: isFullscreen ? '100vh' : undefined,
         minHeight: isFullscreen ? '100vh' : '0',
       }}
+      aria-busy={editingChromeLoading}
     >
       {/* 工具栏 - overflow-visible 确保下拉菜单不被裁剪 */}
       <div
@@ -686,8 +742,8 @@ export default function Editor({
         style={{ top: isFullscreen ? 0 : toolbarStickyTop ?? 'calc(var(--xmt-app-topbar-height, 0px) + 1px)' }}
       >
         <div className="min-w-0 w-full sm:w-auto sm:flex-1">
-          {editor && !readOnly && (
-            <Toolbar
+          {editor && !readOnly && ToolbarComponent ? (
+            <ToolbarComponent
               editor={editor}
               variant={toolbarVariant}
               onAddComment={handleAddComment}
@@ -697,7 +753,9 @@ export default function Editor({
               isFullscreen={isFullscreen}
               onFormatPainterModeChange={setFormatPainterMode}
             />
-          )}
+          ) : editor && !readOnly && editingChromeLoading ? (
+            <div aria-hidden="true" className="editor-toolbar min-h-[56px] max-[700px]:min-h-[112px]" />
+          ) : null}
         </div>
         <div className="flex w-full sm:w-auto items-center justify-end gap-2 px-3 py-1 sm:py-0 shrink-0">
           {editor && (
@@ -772,8 +830,8 @@ export default function Editor({
           className="relative min-w-0 max-w-full bg-[var(--editor-bg)] text-[var(--editor-fg)]"
         >
           {/* BubbleMenu */}
-          {editor && !readOnly && !focusMode && (
-            <BubbleMenuBar editor={editor} onAddComment={handleAddComment} contextMenuOpen={contextMenuOpen} />
+          {editor && !readOnly && !focusMode && BubbleMenuComponent && (
+            <BubbleMenuComponent editor={editor} onAddComment={handleAddComment} contextMenuOpen={contextMenuOpen} />
           )}
           <div className="relative min-h-full min-w-0 max-w-full">
             <EditorContent editor={editor} className={formatPainterMode === 'idle' ? undefined : 'cursor-copy'} />
@@ -803,8 +861,8 @@ export default function Editor({
       </div>
 
       {/* 右键菜单 */}
-      {editor && !readOnly && !focusMode && (
-        <EditorContextMenu
+      {editor && !readOnly && !focusMode && EditorContextMenuComponent && (
+        <EditorContextMenuComponent
           editor={editor}
           onAddComment={handleAddComment}
           onEditComment={handleEditComment}
@@ -815,7 +873,7 @@ export default function Editor({
 
       {/* 批注点击气泡：点击带批注文字后显示编辑/删除 */}
       {clickedComment && !focusMode && createPortal(
-        <div
+      <div
           ref={commentMenuRef}
           role="group"
           aria-label="批注操作"
@@ -1201,6 +1259,11 @@ export default function Editor({
           box-shadow: 0 2px 6px rgb(15 23 42 / 16%);
         }
       `}</style>
+      {editingChromeLoading ? (
+        <div className="absolute inset-0 z-page-overlay flex items-center justify-center bg-[var(--editor-panel)]/95 px-4 text-sm text-studio-text-secondary" role="status" aria-live="polite">
+          正在加载编辑工具…
+        </div>
+      ) : null}
     </div>
   );
 }

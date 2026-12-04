@@ -1,16 +1,12 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Bell, Menu, Moon, Search, Settings, Sun, User, LogOut, ChevronRight } from 'lucide-react';
 import { getMe, getPublicSystemSettings, getUnreadCount, registerMobileDevice } from '../api';
+import { emitClientLog, safeClientErrorClass } from '../observability/client-logger';
 import { useAuthStore, useAppStore, useMessageStore } from '../store';
 import { buildBreadcrumbs } from '../config/navigation';
 import Sidebar from './Sidebar';
 import { WritingFocusContext } from './layout/WritingFocusContext';
-import CommandPalette from './CommandPalette';
-import KeyboardHelp from './KeyboardHelp';
-import UpdateNotification from './UpdateNotification';
-import AnnouncementStrip from './AnnouncementStrip';
-import { useSocket } from '../hooks/useSocket';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
 import { usePermission } from '../hooks/usePermission';
 import { getRoleDisplayName } from '../lib/roles';
@@ -27,6 +23,13 @@ import { StatusBar, Style } from '@capacitor/status-bar';
 import LoadingState from './common/LoadingState';
 
 declare const __APP_VERSION__: string;
+
+const RealtimeConnection = lazy(() => import('./layout/RealtimeConnection'));
+const CommandPalette = lazy(() => import('./CommandPalette'));
+const KeyboardHelp = lazy(() => import('./KeyboardHelp'));
+const UpdateNotification = lazy(() => import('./UpdateNotification'));
+const AnnouncementStrip = lazy(() => import('./AnnouncementStrip'));
+const WEB_REALTIME_CONNECT_DELAY_MS = 800;
 
 interface Notification {
   id: number;
@@ -56,7 +59,12 @@ function NotificationItem({ notification }: { notification: Notification }) {
   const style = typeStyles[notification.type] || typeStyles.info;
 
   return (
-    <div className={`pointer-events-none studio-sheen relative max-w-sm overflow-hidden rounded-card border p-4 shadow-floating backdrop-blur-xl ${style.bg} ${style.border}`}>
+    <div
+      role={notification.type === 'error' ? 'alert' : 'status'}
+      aria-live={notification.type === 'error' ? 'assertive' : 'polite'}
+      aria-atomic="true"
+      className={`pointer-events-none studio-sheen relative max-w-sm overflow-hidden rounded-card border p-4 shadow-floating backdrop-blur-xl ${style.bg} ${style.border}`}
+    >
       <div className="relative z-[1] flex items-start gap-3">
         <div className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${style.bg} ${style.text}`}>
           {style.icon}
@@ -68,8 +76,9 @@ function NotificationItem({ notification }: { notification: Notification }) {
           </p>
         </div>
         <button
+          type="button"
           onClick={() => removeNotification(notification.id)}
-          className="pointer-events-auto flex-shrink-0 text-current opacity-40 transition hover:opacity-80"
+          className="pointer-events-auto xmt-btn xmt-btn-ghost h-10 w-10 min-h-10 min-w-10 shrink-0 !p-0 text-current opacity-40 transition hover:opacity-80"
           aria-label="关闭通知"
         >
           <span className="text-sm">&times;</span>
@@ -149,20 +158,38 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
   const sidebarCollapsed = useAppStore((state) => state.sidebarCollapsed);
   const toggleSidebar = useAppStore((state) => state.toggleSidebar);
   const notifications = useAppStore((state) => state.notifications);
+  const addNotification = useAppStore((state) => state.addNotification);
   const theme = useAppStore((state) => state.theme);
   const toggleTheme = useAppStore((state) => state.toggleTheme);
   const fontSize = useAppStore((state) => state.fontSize);
   const setSystemSettings = useAppStore((state) => state.setSystemSettings);
+  const handleToggleSidebar = () => {
+    if (!toggleSidebar()) addNotification({ title: '设置未保存到本机', message: '导航布局已在当前页面更新，但浏览器未能保存；刷新后可能恢复先前布局。', type: 'warning' });
+  };
+  const handleToggleTheme = () => {
+    if (!toggleTheme()) addNotification({ title: '设置未保存到本机', message: '主题已应用于当前页面，但浏览器未能保存；刷新后可能恢复先前主题。', type: 'warning' });
+  };
   const { hasPermission } = usePermission();
 
   const unreadCount = useMessageStore((state) => state.unreadCount);
   const setUnreadCount = useMessageStore((state) => state.setUnreadCount);
+  const [realtimeEnabled, setRealtimeEnabled] = useState(() => isAndroid());
 
-  useSocket();
+  useEffect(() => {
+    if (realtimeEnabled || loading) return;
+
+    // Let the authenticated web shell paint before loading its non-blocking socket transport.
+    const timer = window.setTimeout(() => setRealtimeEnabled(true), WEB_REALTIME_CONNECT_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [loading, realtimeEnabled]);
 
   useEffect(() => {
     if (!isAndroid() || !token) return;
-    void registerMobileDevice().catch(() => undefined);
+    void registerMobileDevice().catch((error) => emitClientLog({
+      event: 'runtime.mobile_device_register_failed',
+      level: 'warn',
+      fields: { errorClass: safeClientErrorClass(error) },
+    }));
   }, [token]);
 
   // The global transport redirects after a 401. Native refresh credentials are
@@ -383,7 +410,7 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
     >
       {!writingFocused && <Sidebar
         collapsed={sidebarCollapsed}
-        onToggle={toggleSidebar}
+        onToggle={handleToggleSidebar}
         theme={theme}
         mobileOpen={mobileNavOpen}
         onMobileClose={() => {
@@ -437,7 +464,7 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
             </button>
 
             <button
-              onClick={toggleTheme}
+              onClick={handleToggleTheme}
               className="xmt-btn xmt-btn-ghost h-10 w-10 shrink-0 !p-0 hover:!text-studio-amber"
               title={theme === 'dark' ? '切换到亮色模式' : '切换到暗色模式'}
               aria-label="切换主题"
@@ -498,12 +525,14 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
           </div>
         </Topbar>}
 
-        {!writingFocused && isHomeRoute ? <AnnouncementStrip /> : null}
+        {!writingFocused && isHomeRoute ? <Suspense fallback={null}><AnnouncementStrip /></Suspense> : null}
 
         {showUpdateNotification && !writingFocused && (
           <div className="px-4 pt-3 sm:px-6">
             <div className="mx-auto max-w-7xl">
-              <UpdateNotification onClose={handleCloseUpdateNotification} onGoToChangelog={handleGoToChangelog} />
+              <Suspense fallback={null}>
+                <UpdateNotification onClose={handleCloseUpdateNotification} onGoToChangelog={handleGoToChangelog} />
+              </Suspense>
             </div>
           </div>
         )}
@@ -524,8 +553,21 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
         ))}
       </div>
 
-      <CommandPalette isOpen={showCmdPalette} onClose={() => setShowCmdPalette(false)} />
-      <KeyboardHelp isOpen={showHelp} onClose={() => setShowHelp(false)} />
+      {showCmdPalette ? (
+        <Suspense fallback={null}>
+          <CommandPalette isOpen onClose={() => setShowCmdPalette(false)} />
+        </Suspense>
+      ) : null}
+      {showHelp ? (
+        <Suspense fallback={null}>
+          <KeyboardHelp isOpen onClose={() => setShowHelp(false)} />
+        </Suspense>
+      ) : null}
+      {realtimeEnabled ? (
+        <Suspense fallback={null}>
+          <RealtimeConnection />
+        </Suspense>
+      ) : null}
     </AppShell>
     </WritingFocusContext.Provider>
   );

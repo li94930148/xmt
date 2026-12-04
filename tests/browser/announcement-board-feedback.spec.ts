@@ -97,7 +97,7 @@ app.post('/__qa/options', (req, res) => {
   }
   res.json({ ready: true });
 });
-app.get('/api/permissions/my', (_req, res) => res.json([]));
+app.get('/api/permissions/my', (_req, res) => res.json({ success: true, data: [] }));
 app.get('/api/announcements', (_req, res) => {
   listRequests += 1;
   if (failNextListCount > 0) {
@@ -110,7 +110,7 @@ app.get('/api/announcements', (_req, res) => {
     res.status(503).json({ message: '隔离公告列表暂不可用' });
     return;
   }
-  res.json({ data: announcements });
+  res.json({ success: true, data: announcements });
 });
 app.get('/api/announcements/create-request/:requestId', (req, res) => {
   statusRequests += 1;
@@ -127,14 +127,14 @@ app.get('/api/announcements/create-request/:requestId', (req, res) => {
   }
   const result = createRequestResults.get(req.params.requestId);
   if (!result) {
-    res.json({ state: 'not_found' });
+    res.json({ success: true, data: { state: 'not_found' } });
     return;
   }
   if (!announcements.some((item) => item.id === result.id)) {
-    res.json({ state: 'deleted' });
+    res.json({ success: true, data: { state: 'deleted' } });
     return;
   }
-  res.json({ state: 'committed', announcementId: result.id });
+  res.json({ success: true, data: { state: 'committed', announcementId: result.id } });
 });
 app.post('/api/announcements', async (req, res) => {
   createRequests += 1;
@@ -179,7 +179,11 @@ app.post('/api/announcements', async (req, res) => {
     res.status(503).json({ message: '模拟服务端已提交但响应丢失' });
     return;
   }
-  res.status(prior ? 200 : 201).json({ message: '公告创建成功', id: createdId, idempotent_replay: Boolean(prior) });
+  res.status(prior ? 200 : 201).json({
+    success: true,
+    data: { id: createdId, idempotent_replay: Boolean(prior) },
+    message: '公告创建成功',
+  });
 });
 app.delete('/api/announcements/:id', async (req, res) => {
   deleteRequests += 1;
@@ -195,7 +199,7 @@ app.delete('/api/announcements/:id', async (req, res) => {
     res.status(503).json({ message: '模拟服务端已提交但删除响应丢失' });
     return;
   }
-  res.json({ message: '公告删除成功' });
+  res.json({ success: true, message: '公告删除成功' });
 });
 
 const server = http.createServer(app);

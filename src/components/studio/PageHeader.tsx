@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import { twMerge } from 'tailwind-merge';
 import PageHeading from '../common/PageHeading';
 
 export default function StudioPageHeader({
@@ -21,7 +20,7 @@ export default function StudioPageHeader({
           <p className="mt-1.5 max-w-2xl text-sm leading-relaxed text-studio-text-secondary">{description}</p>
         ) : null}
       </div>
-      {actions ? <div className={twMerge('flex flex-wrap items-center gap-2.5')}>{actions}</div> : null}
+      {actions ? <div className="flex flex-wrap items-center gap-2.5">{actions}</div> : null}
     </div>
   );
 }

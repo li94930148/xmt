@@ -11,7 +11,11 @@ import { io as createSocketClient, type Socket } from 'socket.io-client';
 import { createClient } from 'redis';
 import * as Y from 'yjs';
 import { COLLABORATION_EVENTS } from '../../src/collaboration/core/events.js';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('Redis Streams collaboration integration covers multi-instance recovery and persistence', async () =>
+  withSanitizedTestEnvironment(async () => {
 const redisServer = process.env.REDIS_SERVER_PATH || 'redis-server';
 const redisCheck = spawnSync(redisServer, ['--version'], { encoding: 'utf8' });
 assert.equal(redisCheck.status, 0, `Redis server is required for this integration test: ${redisCheck.stderr || redisCheck.error?.message || 'not found'}`);
@@ -482,7 +486,9 @@ try {
     headers: { authorization: `Bearer ${ownerAToken}` },
   });
   assert.equal(recoveredUnreadResponse.status, 200);
-  assert.equal(Number((await recoveredUnreadResponse.json() as { unreadCount: number }).unreadCount), 1, 'the unread counter can be restored from persisted messages after reconnect');
+  const recoveredUnread = await recoveredUnreadResponse.json() as { success: boolean; data: { unreadCount: number } };
+  assert.equal(recoveredUnread.success, true, 'unread counts use the standardized response envelope');
+  assert.equal(Number(recoveredUnread.data.unreadCount), 1, 'the unread counter can be restored from persisted messages after reconnect');
 
   const syncAEvent = waitForSocketEvent<{ roomId?: string; update?: number[] }>(clientA, COLLABORATION_EVENTS.SYNC);
   clientA.emit(COLLABORATION_EVENTS.JOIN, {
@@ -616,3 +622,6 @@ try {
   }
   fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 }
+  }),
+  240_000,
+);

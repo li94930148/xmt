@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { getRuntimeEnvironment } from '../config/runtime-environment.js';
 
 export type BackupSourceId = 'application' | 'emergency' | 'scheduled' | `extra-${number}`;
 
@@ -35,7 +36,7 @@ function splitExtraDirectories(value: string | undefined) {
   return (value || '').split(path.delimiter).map((item) => item.trim()).filter(Boolean);
 }
 
-export function getBackupSources(dbPath: string, env: NodeJS.ProcessEnv = process.env): BackupSource[] {
+export function getBackupSources(dbPath: string, env: NodeJS.ProcessEnv = getRuntimeEnvironment()): BackupSource[] {
   const candidates: BackupSource[] = [
     { id: 'application', label: '应用内备份', directory: path.join(path.dirname(dbPath), 'backups'), deletable: true },
     { id: 'emergency', label: '部署应急备份', directory: env.XMT_EMERGENCY_BACKUP_DIR?.trim() || path.join(process.cwd(), 'emergency-backup'), deletable: false },

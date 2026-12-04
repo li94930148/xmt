@@ -2,12 +2,15 @@ import express from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
 import { beijingNow, queryOne, runInTransaction } from '../database/utils';
 import { authenticate } from '../middleware/auth';
+import { noStoreResponse } from '../middleware/no-store';
 import { requireAllPermissions, requirePermission } from '../middleware/permissions';
+import { sendCompatibleApiError, sendSuccess } from '../utils/response';
 import { canEditProduction, canViewProduction } from '../utils/access';
 import { getScopedResource, positiveInteger } from '../services/resourceCenter';
 import { MATERIAL_HTML_MAX_LENGTH, plainTextToSafeHtml, sanitizeRichText } from '../utils/sanitize-rich-text';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 const MAX_LIBRARY_MATERIALS_PER_REQUEST = 50;
 
 type ProductionScope = {
@@ -37,18 +40,18 @@ async function getProductionScope(id: number) {
 
 async function requireVisibleProduction(req: express.Request, res: express.Response) {
   const productionId = positiveInteger(req.params.id);
-  if (!productionId) { res.status(400).json({ message: '创作 ID 无效' }); return null; }
+  if (!productionId) { sendCompatibleApiError(res, '创作 ID 无效', 400, 'VALIDATION_ERROR'); return null; }
   const production = await getProductionScope(productionId);
-  if (!production) { res.status(404).json({ message: '创作记录不存在' }); return null; }
-  if (!canViewProduction(req.user, production)) { res.status(403).json({ message: '无权查看该创作记录' }); return null; }
+  if (!production) { sendCompatibleApiError(res, '创作记录不存在', 404, 'RESOURCE_NOT_FOUND'); return null; }
+  if (!canViewProduction(req.user, production)) { sendCompatibleApiError(res, '无权查看该创作记录', 403, 'PERMISSION_DENIED'); return null; }
   return { productionId, production };
 }
 
 async function requireEditableProduction(req: express.Request, res: express.Response) {
   const access = await requireVisibleProduction(req, res);
   if (!access) return null;
-  if (!canEditProduction(req.user, access.production)) { res.status(403).json({ message: '无权修改该创作记录' }); return null; }
-  if (access.production.status === 'approved') { res.status(423).json({ message: '已通过审核的稿件为只读状态' }); return null; }
+  if (!canEditProduction(req.user, access.production)) { sendCompatibleApiError(res, '无权修改该创作记录', 403, 'PERMISSION_DENIED'); return null; }
+  if (access.production.status === 'approved') { sendCompatibleApiError(res, '已通过审核的稿件为只读状态', 423, 'INVALID_STATUS'); return null; }
   return access;
 }
 
@@ -68,16 +71,16 @@ router.get('/:id/material-draft', authenticate, requirePermission('production:vi
   const access = await requireVisibleProduction(req, res);
   if (!access) return;
   const draft = await queryOne<MaterialDraftRow>('SELECT * FROM production_material_drafts WHERE production_id=?', [access.productionId]);
-  return res.json({ data: mapDraft(access.productionId, draft) });
+  return sendSuccess(res, mapDraft(access.productionId, draft));
 });
 
 router.put('/:id/material-draft', authenticate, requirePermission('production:update'), async (req, res) => {
   const access = await requireEditableProduction(req, res);
   if (!access) return;
   const revision = Number(req.body.revision);
-  if (!Number.isInteger(revision) || revision < 0) return res.status(400).json({ message: '草稿版本无效' });
+  if (!Number.isInteger(revision) || revision < 0) return sendCompatibleApiError(res, '草稿版本无效', 400, 'VALIDATION_ERROR');
   const rawHtml = String(req.body.content_html ?? '');
-  if (rawHtml.length > MATERIAL_HTML_MAX_LENGTH) return res.status(413).json({ message: '创作资料草稿过长' });
+  if (rawHtml.length > MATERIAL_HTML_MAX_LENGTH) return sendCompatibleApiError(res, '创作资料草稿过长', 413, 'VALIDATION_ERROR');
   const contentHtml = sanitizeRichText(rawHtml);
   const updatedAt = beijingNow();
 
@@ -115,17 +118,17 @@ router.put('/:id/material-draft', authenticate, requirePermission('production:up
       updated_at: updatedAt,
     } satisfies MaterialDraftRow;
   });
-  if (outcome === 'conflict') return res.status(409).json({ message: '创作资料草稿已被其他人更新，请刷新后重试' });
-  return res.json({ data: mapDraft(access.productionId, outcome) });
+  if (outcome === 'conflict') return sendCompatibleApiError(res, '创作资料草稿已被其他人更新，请刷新后重试', 409, 'CONFLICT');
+  return sendSuccess(res, mapDraft(access.productionId, outcome));
 });
 
 router.post('/:id/material-draft/resources', authenticate, requireAllPermissions('production:update', 'resource:view'), async (req, res) => {
   const access = await requireEditableProduction(req, res);
   if (!access) return;
-  const input: unknown[] = Array.isArray(req.body.resource_ids) ? req.body.resource_ids : [];
+  const input: unknown[] = Array.isArray(req.body?.resource_ids) ? req.body.resource_ids : [];
   const resourceIds = input.map(positiveInteger);
   if (resourceIds.some((id) => id === null) || resourceIds.length === 0 || resourceIds.length > MAX_LIBRARY_MATERIALS_PER_REQUEST) {
-    return res.status(400).json({ message: `资料 ID 无效或一次超过 ${MAX_LIBRARY_MATERIALS_PER_REQUEST} 条` });
+    return sendCompatibleApiError(res, `资料 ID 无效或一次超过 ${MAX_LIBRARY_MATERIALS_PER_REQUEST} 条`, 400, 'VALIDATION_ERROR');
   }
 
   const data: Array<{ resource_id: number; title: string; content_html: string }> = [];
@@ -133,7 +136,7 @@ router.post('/:id/material-draft/resources', authenticate, requireAllPermissions
   for (const resourceId of resourceIds as number[]) {
     const resource = await getScopedResource(resourceId, req.user);
     if (!resource || resource.status === 'deleted' || resource.deleted_at) {
-      return res.status(404).json({ message: `资料 ${resourceId} 不存在或无权访问` });
+      return sendCompatibleApiError(res, `资料 ${resourceId} 不存在或无权访问`, 404, 'RESOURCE_NOT_FOUND');
     }
     const body = String(resource.content_text ?? '');
     if (!body.trim()) {
@@ -143,11 +146,10 @@ router.post('/:id/material-draft/resources', authenticate, requireAllPermissions
     data.push({ resource_id: resourceId, title: String(resource.title || resource.name || `资料 ${resourceId}`), content_html: plainTextToSafeHtml(body) });
   }
 
-  return res.json({
+  return sendSuccess(res, {
     data,
     empty_resource_ids: emptyResourceIds,
-    message: data.length === 0 ? '该资料暂无可插入的正文内容。' : undefined,
-  });
+  }, data.length === 0 ? '该资料暂无可插入的正文内容。' : undefined);
 });
 
 export default router;

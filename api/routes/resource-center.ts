@@ -2,10 +2,12 @@ import express from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
 import { createHash } from 'node:crypto';
 import { authenticate } from '../middleware/auth';
+import { noStoreResponse } from '../middleware/no-store';
 import { requireAllPermissions, requirePermission } from '../middleware/permissions';
-import { sendSafeServerError } from '../utils/response';
+import { sendCompatibleApiError, sendSafeServerError, sendSuccess, sendSuccessWithPagination } from '../utils/response';
+import { apiLogger } from '../observability/logger.js';
 import { canEditTopic, canViewAllContent } from '../utils/access';
-import { execute, executeInsert, queryAll, queryOne, runInTransaction, type TransactionContext } from '../database/utils';
+import { DatabaseError, execute, executeInsert, queryAll, queryOne, runInTransaction, type TransactionContext } from '../database/utils';
 import { getPublishingMetricFacts } from '../services/publishingMetrics';
 import { sanitizeRichText } from '../utils/sanitize-rich-text';
 import {
@@ -40,6 +42,65 @@ const router = createAsyncRouter();
 const RESOURCE_CREATE_REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const RESOURCE_UPDATE_REQUEST_ID_PATTERN = RESOURCE_CREATE_REQUEST_ID_PATTERN;
 const RESOURCE_CATEGORY_MUTATION_REQUEST_ID_PATTERN = RESOURCE_CREATE_REQUEST_ID_PATTERN;
+
+function isResourceTagNameConflict(error: unknown) {
+  if (!(error instanceof DatabaseError)) return false;
+  const sql = error.sql.replace(/\s+/g, ' ').trim();
+  return /^INSERT\s+INTO\s+resource_tags\s*\(/i.test(sql)
+    && /UNIQUE constraint failed:\s*resource_tags\.normalized_name\b/i.test(error.message);
+}
+router.use(noStoreResponse);
+router.use((_req, res, next) => {
+  const originalJson = res.json.bind(res);
+  res.json = ((payload: unknown) => {
+    const record = payload && typeof payload === 'object' && !Array.isArray(payload)
+      ? payload as Record<string, unknown>
+      : null;
+
+    if (res.statusCode < 400) {
+      if (record?.success === true) return originalJson(payload);
+      const legacyData = record && Object.prototype.hasOwnProperty.call(record, 'data')
+        ? record.data
+        : payload;
+      return originalJson({ ...(record ?? {}), success: true, data: legacyData });
+    }
+
+    if (record?.success === false && (typeof record.code === 'string'
+      || (record.error && typeof record.error === 'object' && 'code' in record.error))) {
+      return originalJson(payload);
+    }
+
+    if (res.statusCode >= 500) {
+      const cause = record?.error;
+      apiLogger.error({
+        module: 'resource-center',
+        operation: 'response.normalized',
+        error: { code: 'INTERNAL_ERROR', name: cause instanceof Error ? cause.name : typeof cause },
+      }, 'api.resource_center.response_normalized');
+      return originalJson({ success: false, code: 'INTERNAL_ERROR', message: '暂时无法完成操作，请稍后重试。' });
+    }
+
+    const message = typeof record?.message === 'string' && record.message.trim()
+      ? record.message
+      : typeof record?.error === 'string' && record.error.trim() ? record.error : '请求未能完成，请检查后重试。';
+    const statusCode = res.statusCode;
+    const code = typeof record?.code === 'string'
+      ? record.code
+      : statusCode === 401 ? 'AUTH_REQUIRED'
+        : statusCode === 403 ? 'PERMISSION_DENIED'
+          : statusCode === 404 ? 'RESOURCE_NOT_FOUND'
+            : statusCode === 409 ? 'CONFLICT'
+              : statusCode === 410 ? 'ENDPOINT_DEPRECATED' : 'VALIDATION_ERROR';
+    return originalJson({
+      ...(record ?? {}),
+      success: false,
+      error: message,
+      message,
+      code,
+    });
+  }) as typeof res.json;
+  next();
+});
 router.use('/resources/create-requests/:requestId', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   next();
@@ -215,8 +276,8 @@ router.get('/resources', requirePermission('resource:view'), async (req, res) =>
       LIMIT ? OFFSET ?
     `, [...args, pageSize, offset]);
 
-    res.json({
-      data: rows.map((row) => ({
+    const total = Number(totalRow?.total || 0);
+    sendSuccessWithPagination(res, rows.map((row) => ({
         ...row,
         category: row.category_json ? JSON.parse(String(row.category_json)) : null,
         tags: JSON.parse(String(row.tags_json || '[]')),
@@ -224,9 +285,10 @@ router.get('/resources', requirePermission('resource:view'), async (req, res) =>
         category_json: undefined,
         tags_json: undefined,
         owner_json: undefined,
-      })),
-      pagination: { page, page_size: pageSize, total: Number(totalRow?.total || 0), total_pages: Math.ceil(Number(totalRow?.total || 0) / pageSize) },
-    });
+      })), total, page, pageSize, undefined, undefined, {
+        page_size: pageSize,
+        total_pages: Math.ceil(total / pageSize),
+      });
   } catch (error) {
     sendSafeServerError(res, '查询资料失败', 'resource-center:list', error);
   }
@@ -271,14 +333,12 @@ router.get('/search', requirePermission('resource:view'), async (req, res) => {
       ORDER BY ${sortOrders[sort as keyof typeof sortOrders]}
       LIMIT 100
     `, args);
-    res.json({
-      data: rows.map((row) => ({
+    const data = rows.map((row) => ({
         ...row,
         category: row.category_json ? JSON.parse(String(row.category_json)) : null,
         category_json: undefined,
-      })),
-      total: rows.length,
-    });
+      }));
+    sendSuccess(res, data, undefined, 200, { total: data.length });
   } catch (error) {
     sendSafeServerError(res, '全文搜索失败', 'resource-center:search', error);
   }
@@ -496,8 +556,8 @@ router.get('/content-topics', requireAllPermissions('resource:view', 'topic:view
       if (!latestMetricsByTopic.has(fact.topic_id)) latestMetricsByTopic.set(fact.topic_id, fact);
     }
 
-    return res.json({
-      data: rows.map((row) => {
+    const total = Number(totalRow?.total || 0);
+    const data = rows.map((row) => {
         const linkedResources = JSON.parse(String(row.linked_resources_json || '[]')) as Array<{ id: number }>;
         const linkedResourceIds = new Set<number>(linkedResources.map((resource) => Number(resource.id)));
         return {
@@ -540,8 +600,8 @@ router.get('/content-topics', requireAllPermissions('resource:view', 'topic:view
             } : null;
           })(),
         };
-      }),
-      pagination: { page, page_size: pageSize, total: Number(totalRow?.total || 0), total_pages: Math.ceil(Number(totalRow?.total || 0) / pageSize) },
+      });
+    sendSuccessWithPagination(res, data, total, page, pageSize, undefined, {
       analytics_visible: canViewAnalytics,
       available_dimensions: dimensionSummaries.map(({ dimension_type, value }) => ({ dimension_type, value })),
       dimension_summaries: dimensionSummaries,
@@ -553,6 +613,9 @@ router.get('/content-topics', requireAllPermissions('resource:view', 'topic:view
           project: Number(dimensionCoverageRow?.project_topic_count || 0),
         },
       },
+    }, {
+      page_size: pageSize,
+      total_pages: Math.ceil(total / pageSize),
     });
   } catch (error) {
     sendSafeServerError(res, '获取主题内容资产失败', 'resource-center:content-topics', error);
@@ -588,10 +651,12 @@ router.post('/resources', requirePermission('resource:create'), async (req, res)
     };
     if (requestId) {
       const creation = await createResourceRecordWithRequest(fields, req.user!.id, requestId);
-      return res.status(creation.replayed ? 200 : 201).json({ message: '资料创建成功', id: creation.resourceId });
+      const response = { message: '资料创建成功', id: creation.resourceId };
+      return sendSuccess(res, response, response.message, creation.replayed ? 200 : 201, response);
     }
     const resourceId = await createResourceRecord(fields, req.user!.id);
-    return res.status(201).json({ message: '资料创建成功', id: resourceId });
+    const response = { message: '资料创建成功', id: resourceId };
+    return sendSuccess(res, response, response.message, 201, response);
   } catch (error) {
     if (error instanceof ResourceCreateRequestConflictError) {
       return res.status(409).json({
@@ -609,9 +674,10 @@ router.get('/resources/create-requests/:requestId', async (req, res) => {
     if (!RESOURCE_CREATE_REQUEST_ID_PATTERN.test(requestId)) {
       return res.status(400).json({ message: '资料创建请求编号无效' });
     }
-    return res.json(await getResourceCreateRequestStatus(Number(req.user!.id), requestId));
-  } catch {
-    return res.status(500).json({ message: '核实资料创建状态失败' });
+    const status = await getResourceCreateRequestStatus(Number(req.user!.id), requestId);
+    return sendSuccess(res, status, undefined, 200, status);
+  } catch (error) {
+    return sendSafeServerError(res, '核实资料创建状态失败', 'resource-center:create-request-status', error);
   }
 });
 
@@ -623,9 +689,10 @@ router.get('/resources/:id/update-requests/:requestId', async (req, res) => {
     if (!RESOURCE_UPDATE_REQUEST_ID_PATTERN.test(requestId)) {
       return res.status(400).json({ message: '资料更新请求编号无效' });
     }
-    return res.json(await getResourceUpdateRequestStatus(Number(req.user!.id), resourceId, requestId));
-  } catch {
-    return res.status(500).json({ message: '核实资料更新状态失败' });
+    const status = await getResourceUpdateRequestStatus(Number(req.user!.id), resourceId, requestId);
+    return sendSuccess(res, status, undefined, 200, status);
+  } catch (error) {
+    return sendSafeServerError(res, '核实资料更新状态失败', 'resource-center:update-request-status', error);
   }
 });
 
@@ -643,7 +710,8 @@ router.get('/resources/:id', requirePermission('resource:view'), async (req, res
                        (SELECT action FROM resource_audit_logs WHERE resource_id = ? ORDER BY created_at DESC, id DESC LIMIT 1) AS last_action
                 FROM resource_audit_logs WHERE resource_id = ?`, [id, id]),
     ]);
-    res.json({ ...resource, category, tags, files, relations, versions: [], audit_summary: audit });
+    const detail = { ...resource, category, tags, files, relations, versions: [], audit_summary: audit };
+    sendSuccess(res, detail, undefined, 200, detail);
   } catch (error) {
     sendSafeServerError(res, '获取资料详情失败', 'resource-center:detail', error);
   }
@@ -660,7 +728,7 @@ router.get('/resources/:id/audit', requirePermission('resource:audit'), async (r
     FROM resource_audit_logs a LEFT JOIN users u ON u.id=a.user_id
     WHERE a.resource_id=? ORDER BY a.created_at DESC,a.id DESC LIMIT ? OFFSET ?
   `,[resource.id,pageSize,offset]);
-  res.json({ data: rows, pagination: { page, page_size: pageSize, total: Number(total?.total || 0) } });
+  sendSuccessWithPagination(res, rows, Number(total?.total || 0), page, pageSize, undefined, undefined, { page_size: pageSize });
 });
 
 router.put('/resources/:id', requirePermission('resource:update'), async (req, res) => {
@@ -696,7 +764,8 @@ router.put('/resources/:id', requirePermission('resource:update'), async (req, r
       }
       const rawTagIds = Array.isArray(body.tag_ids) ? body.tag_ids : undefined;
       await updateResourceRecordWithRequest(Number(resource.id), Number(req.user!.id), normalizedUpdates, rawTagIds, requestId, String(resource.library_type));
-      return res.json({ message: '资料更新成功' });
+      const response = { message: '资料更新成功' };
+      return sendSuccess(res, response, response.message, 200, response);
     }
 
     if (categoryId !== undefined && !await validateCategory(categoryId, String(resource.library_type))) return res.status(400).json({ message: '分类不存在或不属于当前资料库' });
@@ -728,7 +797,8 @@ router.put('/resources/:id', requirePermission('resource:update'), async (req, r
       }
       await tx.execute(`INSERT INTO resource_audit_logs(resource_id,user_id,action,detail_json,created_at) VALUES(?,?, 'update', ?, ?)`, [resource.id, req.user!.id, JSON.stringify({ before, changes: updates, tag_ids: body.tag_ids }), operationTime]);
     });
-    res.json({ message: '资料更新成功' });
+    const response = { message: '资料更新成功' };
+    sendSuccess(res, response, response.message, 200, response);
   } catch (error) {
     if (error instanceof ResourceUpdateCategoryValidationError) {
       return res.status(400).json({ message: '分类不存在或不属于当前资料库' });
@@ -767,7 +837,8 @@ router.delete('/resources/:id', requirePermission('resource:delete'), async (req
       return 'deleted';
     });
     if (outcome === 'missing') return res.status(404).json({ message: '资料不存在或无权访问' });
-    res.json({ message: '资料已移入回收状态' });
+    const response = { message: '资料已移入回收状态' };
+    sendSuccess(res, response, response.message, 200, response);
   } catch (error) { sendSafeServerError(res, '删除资料失败', 'resource-center:delete', error); }
 });
 
@@ -798,7 +869,8 @@ router.post('/resources/:id/restore', requirePermission('resource:delete'), asyn
     });
     if (outcome === 'missing') return res.status(404).json({ message: '待恢复资料不存在或无权访问' });
     if (outcome === 'invalid-state') return res.status(409).json({ message: '当前资料状态无法恢复' });
-    res.json({ message: '资料已恢复' });
+    const response = { message: '资料已恢复' };
+    sendSuccess(res, response, response.message, 200, response);
   } catch (error) { sendSafeServerError(res, '恢复资料失败', 'resource-center:restore', error); }
 });
 
@@ -814,17 +886,19 @@ router.get('/categories/mutation-requests/:requestId', requirePermission('resour
       [requestId],
     );
     if (!receipt || Number(receipt.actor_id) !== Number(req.user!.id)) {
-      return res.json({ state: 'not_found' });
+      const response = { state: 'not_found' };
+      return sendSuccess(res, response, undefined, 200, response);
     }
     if (receipt.request_fingerprint !== fingerprint) {
       return res.status(409).json({ message: '分类操作恢复内容与原请求不一致。', code: 'RESOURCE_CATEGORY_MUTATION_FINGERPRINT_CONFLICT' });
     }
-    return res.json({
+    const response = {
       state: receipt.operation === 'create' ? 'created' : receipt.operation === 'update' ? 'updated' : 'deleted',
       categoryId: Number(receipt.result_category_id),
-    });
-  } catch {
-    return res.status(500).json({ message: '核实分类操作状态失败' });
+    };
+    return sendSuccess(res, response, undefined, 200, response);
+  } catch (error) {
+    return sendSafeServerError(res, '核实分类操作状态失败', 'resource-center:category-mutation-status', error);
   }
 });
 
@@ -833,7 +907,7 @@ router.get('/categories', requirePermission('resource:view'), async (req, res) =
   let where = '';
   if (req.query.library_type) { where = 'WHERE c.library_type = ?'; args.push(String(req.query.library_type)); }
   const rows = await queryAll(`SELECT c.*, (SELECT COUNT(*) FROM resources r WHERE r.category_id=c.id) AS resource_count FROM resource_categories c ${where} ORDER BY c.library_type,c.path,c.sort_order,c.id`, args);
-  res.json({ data: rows });
+  sendSuccess(res, rows);
 });
 
 router.post('/categories', requirePermission('resource:category_manage'), async (req, res) => {
@@ -895,7 +969,8 @@ router.post('/categories', requirePermission('resource:category_manage'), async 
       return { status: 201 as const, message: '分类创建成功', id };
     });
     if (outcome.status !== 201) return res.status(outcome.status).json({ message: outcome.message });
-    res.status(201).json({ message: outcome.message, id: outcome.id });
+    const response = { message: outcome.message, id: outcome.id };
+    return sendSuccess(res, response, response.message, 201, response);
   } catch (error) {
     if (error instanceof ResourceCategoryMutationRequestConflictError) {
       return res.status(409).json({ message: '分类操作请求编号已用于其他操作或内容，请先核实原请求状态。', code: 'RESOURCE_CATEGORY_MUTATION_REQUEST_CONFLICT' });
@@ -1017,7 +1092,8 @@ router.put('/categories/:id', requirePermission('resource:category_manage'), asy
       return { status: 200 as const, message: '分类更新成功' };
     });
     if (outcome.status !== 200) return res.status(outcome.status).json({ message: outcome.message });
-    res.json({ message: outcome.message });
+    const response = { message: outcome.message };
+    return sendSuccess(res, response, response.message, 200, response);
   } catch (error) {
     if (error instanceof ResourceCategoryMutationRequestConflictError) {
       return res.status(409).json({ message: '分类操作请求编号已用于其他操作或内容，请先核实原请求状态。', code: 'RESOURCE_CATEGORY_MUTATION_REQUEST_CONFLICT' });
@@ -1064,7 +1140,9 @@ router.delete('/categories/:id', requirePermission('resource:category_manage'), 
         });
         return { status: 200 as const, message: '分类已删除' };
       });
-      return res.status(outcome.status).json({ message: outcome.message });
+      if (outcome.status !== 200) return res.status(outcome.status).json({ message: outcome.message });
+      const response = { message: outcome.message };
+      return sendSuccess(res, response, response.message, 200, response);
     } catch (error) {
       if (error instanceof ResourceCategoryMutationRequestConflictError) {
         return res.status(409).json({ message: '分类操作请求编号已用于其他操作或内容，请先核实原请求状态。', code: 'RESOURCE_CATEGORY_MUTATION_REQUEST_CONFLICT' });
@@ -1076,11 +1154,13 @@ router.delete('/categories/:id', requirePermission('resource:category_manage'), 
   if (Number(usage?.resources || 0) > 0) return res.status(409).json({ message: '分类下存在资料，禁止删除' });
   if (Number(usage?.children || 0) > 0) return res.status(409).json({ message: '分类下存在子分类，禁止删除' });
   const changed = await execute('DELETE FROM resource_categories WHERE id=?', [id]);
-  res.status(changed ? 200 : 404).json({ message: changed ? '分类已删除' : '分类不存在' });
+  if (!changed) return res.status(404).json({ message: '分类不存在' });
+  const response = { message: '分类已删除' };
+  return sendSuccess(res, response, response.message, 200, response);
 });
 
 router.get('/tags', requirePermission('resource:view'), async (_req, res) => {
-  res.json({ data: await queryAll(`SELECT t.*, (SELECT COUNT(*) FROM resource_tag_relations rt WHERE rt.tag_id=t.id) resource_count FROM resource_tags t ORDER BY t.name`) });
+  sendSuccess(res, await queryAll(`SELECT t.*, (SELECT COUNT(*) FROM resource_tag_relations rt WHERE rt.tag_id=t.id) resource_count FROM resource_tags t ORDER BY t.name`));
 });
 
 router.post('/tags', requirePermission('resource:category_manage'), async (req, res) => {
@@ -1090,15 +1170,23 @@ router.post('/tags', requirePermission('resource:category_manage'), async (req, 
   try {
     const createdAt = formatBjtDatabase();
     const id = await executeInsert(`INSERT INTO resource_tags(name,normalized_name,created_by,created_at) VALUES(?,?,?,?)`, [name,normalized,req.user!.id,createdAt]);
-    res.status(201).json({ message: '标签创建成功', id });
-  } catch { res.status(409).json({ message: '标签已存在' }); }
+    const response = { message: '标签创建成功', id };
+    return sendSuccess(res, response, response.message, 201, response);
+  } catch (error) {
+    if (isResourceTagNameConflict(error)) {
+      return sendCompatibleApiError(res, '标签已存在', 409, 'RESOURCE_TAG_NAME_CONFLICT');
+    }
+    return sendSafeServerError(res, '标签创建失败，请稍后重试。', 'resource-center:tag-create', error);
+  }
 });
 
 router.delete('/tags/:id', requirePermission('resource:category_manage'), async (req, res) => {
   const id = positiveInteger(req.params.id);
   if (!id) return res.status(400).json({ message: '标签 ID 无效' });
   const changed = await execute('DELETE FROM resource_tags WHERE id=?', [id]);
-  res.status(changed ? 200 : 404).json({ message: changed ? '标签已删除' : '标签不存在' });
+  if (!changed) return res.status(404).json({ message: '标签不存在' });
+  const response = { message: '标签已删除' };
+  return sendSuccess(res, response, response.message, 200, response);
 });
 
 router.post('/resources/:id/tags', requirePermission('resource:update'), async (req, res) => {
@@ -1116,7 +1204,8 @@ router.post('/resources/:id/tags', requirePermission('resource:update'), async (
       if (changed) await recordResourceAuditInTransaction(tx, Number(resource.id), req.user!.id, 'update', { tag_add: tagId });
       return changed;
     });
-    return res.status(added ? 201 : 200).json({ message: added ? '标签绑定成功' : '标签已绑定' });
+    const response = { message: added ? '标签绑定成功' : '标签已绑定' };
+    return sendSuccess(res, response, response.message, added ? 201 : 200, response);
   } catch (error) {
     return sendSafeServerError(res, '绑定标签失败', 'resource-center:tag-add', error);
   }
@@ -1131,7 +1220,8 @@ router.delete('/resources/:id/tags/:tagId', requirePermission('resource:update')
       const removed = await tx.execute('DELETE FROM resource_tag_relations WHERE resource_id=? AND tag_id=?', [resource.id, tagId]);
       if (removed) await recordResourceAuditInTransaction(tx, Number(resource.id), req.user!.id, 'update', { tag_remove: tagId });
     });
-    return res.json({ message: '标签解绑成功' });
+    const response = { message: '标签解绑成功' };
+    return sendSuccess(res, response, response.message, 200, response);
   } catch (error) {
     return sendSafeServerError(res, '解绑标签失败', 'resource-center:tag-remove', error);
   }
@@ -1139,7 +1229,7 @@ router.delete('/resources/:id/tags/:tagId', requirePermission('resource:update')
 
 router.get('/resources/:id/relations', requirePermission('resource:view'), async (req, res) => {
   const resource = await requireScopedResource(req, res); if (!resource) return;
-  res.json({ data: await queryAll('SELECT * FROM resource_relations WHERE resource_id=? ORDER BY id', [resource.id]) });
+  sendSuccess(res, await queryAll('SELECT * FROM resource_relations WHERE resource_id=? ORDER BY id', [resource.id]));
 });
 
 router.post('/resources/:id/relations', requirePermission('resource:update'), async (req, res) => {
@@ -1160,7 +1250,8 @@ router.post('/resources/:id/relations', requirePermission('resource:update'), as
       });
       return relationId;
     });
-    return res.status(201).json({ message: '关联创建成功', id });
+    const response = { message: '关联创建成功', id };
+    return sendSuccess(res, response, response.message, 201, response);
   } catch (error) {
     if (String(error).toLowerCase().includes('unique constraint')) return res.status(409).json({ message: '关联已存在' });
     return sendSafeServerError(res, '创建资料关联失败', 'resource-center:relation-add', error);
@@ -1181,7 +1272,8 @@ router.delete('/resources/:id/relations/:relationId', requirePermission('resourc
       return current;
     });
     if (!relation) return res.status(404).json({ message: '关联不存在' });
-    return res.json({ message: '关联已删除' });
+    const response = { message: '关联已删除' };
+    return sendSuccess(res, response, response.message, 200, response);
   } catch (error) {
     return sendSafeServerError(res, '删除资料关联失败', 'resource-center:relation-remove', error);
   }
@@ -1189,7 +1281,7 @@ router.delete('/resources/:id/relations/:relationId', requirePermission('resourc
 
 router.get('/resources/:id/files', requirePermission('resource:view'), async (req, res) => {
   const resource = await requireScopedResource(req, res); if (!resource) return;
-  res.json({ data: await queryAll('SELECT * FROM resource_files WHERE resource_id=? ORDER BY is_primary DESC,id',[resource.id]) });
+  sendSuccess(res, await queryAll('SELECT * FROM resource_files WHERE resource_id=? ORDER BY is_primary DESC,id',[resource.id]));
 });
 
 router.post('/resources/:id/files', requirePermission('resource:update'), async (req, res) => {
@@ -1204,7 +1296,8 @@ router.post('/resources/:id/files', requirePermission('resource:update'), async 
       await recordResourceAuditInTransaction(tx, Number(resource.id), req.user!.id, 'update', { file_metadata_add: fileId });
       return fileId;
     });
-    return res.status(201).json({ message: '文件元数据创建成功；当前阶段未上传文件内容', id });
+    const response = { message: '文件元数据创建成功；当前阶段未上传文件内容', id };
+    return sendSuccess(res, response, response.message, 201, response);
   } catch (error) {
     return sendSafeServerError(res, '添加文件信息失败', 'resource-center:file-add', error);
   }
@@ -1224,7 +1317,8 @@ router.delete('/files/:id', requirePermission('resource:update'), async (req, re
       return true;
     });
     if (!removed) return res.status(404).json({ message: '文件不存在' });
-    return res.json({ message: '文件元数据已删除；未执行物理文件操作' });
+    const response = { message: '文件元数据已删除；未执行物理文件操作' };
+    return sendSuccess(res, response, response.message, 200, response);
   } catch (error) {
     return sendSafeServerError(res, '删除文件信息失败', 'resource-center:file-remove', error);
   }

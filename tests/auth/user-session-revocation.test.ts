@@ -5,8 +5,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { io as connect, type Socket } from 'socket.io-client';
 import { formatBjtDatabase } from '../../shared/time/index.js';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('user session revocation is atomic and disconnects sockets after success', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-user-revocation-'));
+let cleanupResources: () => Promise<void> = async () => undefined;
+let socket: Socket | null = null;
+let deleteSocket: Socket | null = null;
+let replaySocket: Socket | null = null;
+let updateReplaySocket: Socket | null = null;
+let profileReplaySocket: Socket | null = null;
+try {
 const replayTimestamp = formatBjtDatabase();
 process.env.XMT_DB_PATH = path.join(directory, 'security.test.db');
 process.env.JWT_SECRET = 'user-revocation-test-secret';
@@ -17,6 +28,16 @@ const { signToken } = await import('../../api/utils/jwt.js');
 const { SessionService } = await import('../../api/modules/auth/session/session.service.js');
 const { SqliteSessionRepository } = await import('../../api/modules/auth/session/session.sqlite-repository.js');
 const { io, server } = await import('../../api/app.js');
+cleanupResources = async () => {
+  socket?.disconnect();
+  deleteSocket?.disconnect();
+  replaySocket?.disconnect();
+  updateReplaySocket?.disconnect();
+  profileReplaySocket?.disconnect();
+  await new Promise<void>((resolve) => io.close(() => resolve()));
+  if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  await closeDatabase();
+};
 await initDatabase();
 
 function userUpdateRequestFingerprint(targetUserId: number, body: Record<string, unknown>) {
@@ -41,12 +62,6 @@ const sessionId = await sessions.createSession({ userId: targetId, clientType: '
 await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 const address = server.address(); assert(address && typeof address !== 'string'); const base = `http://127.0.0.1:${address.port}`;
 const waitFor = (socket: Socket, event: string) => new Promise<void>((resolve, reject) => { const timer = setTimeout(() => reject(new Error(`timeout ${event}`)), 1_000); socket.once(event, () => { clearTimeout(timer); resolve(); }); });
-let socket: Socket | null = null;
-let deleteSocket: Socket | null = null;
-let replaySocket: Socket | null = null;
-let updateReplaySocket: Socket | null = null;
-let profileReplaySocket: Socket | null = null;
-try {
   const adminBeforeSelfDisableChecks = await queryOne<{ enabled: number; auth_version: number }>(
     'SELECT enabled,auth_version FROM users WHERE id=?',
     [adminId],
@@ -103,7 +118,7 @@ try {
     body: JSON.stringify({ enabled: false }),
   });
   assert.equal(failed.status, 500, 'failed session revocation fails the disable operation');
-  assert.deepEqual(await failed.json(), { message: '更新用户失败' }, 'database details are not exposed');
+  assert.deepEqual(await failed.json(), { success: false, code: 'INTERNAL_ERROR', message: '更新用户失败' }, 'database details are not exposed');
   assert.deepEqual(
     await queryOne<{ enabled: number; auth_version: number }>('SELECT enabled,auth_version FROM users WHERE id=?', [targetId]),
     { enabled: 1, auth_version: 1 },
@@ -165,7 +180,7 @@ try {
   });
   assert.equal(updateReplayResponse.status, 200, 'a committed disable can be safely replayed');
   await updateReplayDisconnected;
-  assert.deepEqual(await updateReplayResponse.json(), { message: '用户更新成功', idempotent_replay: true });
+  assert.deepEqual(await updateReplayResponse.json(), { success: true, data: { idempotent_replay: true }, message: '用户更新成功' });
   assert.equal((await sessions.getSession(updateReplaySessionId)).state, 'REVOKED', 'replayed disable keeps the session revoked');
   assert.equal(Number((await queryOne<{ count: number }>(
     "SELECT COUNT(*) AS count FROM activity_log WHERE user_id=? AND action='update' AND target='user' AND detail LIKE '%revocation-update-replay-target%'",
@@ -197,7 +212,7 @@ try {
     body: JSON.stringify({ ...profilePayload, client_request_id: profileReplayRequestId }),
   });
   assert.equal(profileReplayResponse.status, 200, 'a profile-only update can be safely replayed');
-  assert.deepEqual(await profileReplayResponse.json(), { message: '用户更新成功', idempotent_replay: true });
+  assert.deepEqual(await profileReplayResponse.json(), { success: true, data: { idempotent_replay: true }, message: '用户更新成功' });
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(profileReplaySocket.connected, true, 'a profile-only replay does not disconnect the user socket');
 
@@ -217,7 +232,7 @@ try {
   });
   assert.equal(deleteResponse.status, 200, 'a user delete succeeds with an idempotency key');
   await deleteDisconnected;
-  assert.deepEqual(await deleteResponse.json(), { message: '用户删除成功', idempotent_replay: false });
+  assert.deepEqual(await deleteResponse.json(), { success: true, data: { idempotent_replay: false }, message: '用户删除成功' });
   assert.equal((await sessions.getSession(deleteSessionId)).state, 'NOT_FOUND', 'deleting the account cascades its persisted session');
   assert.equal(await queryOne('SELECT id FROM users WHERE id=?', [deleteTargetId]), null);
 
@@ -248,7 +263,16 @@ try {
   });
   assert.equal(replayResponse.status, 200, 'a persisted delete can be replayed after the original response was lost');
   await replayDisconnected;
-  assert.deepEqual(await replayResponse.json(), { message: '用户删除成功', idempotent_replay: true });
+  assert.deepEqual(await replayResponse.json(), { success: true, data: { idempotent_replay: true }, message: '用户删除成功' });
   assert.equal((await sessions.getSession(replaySessionId)).state, 'NOT_FOUND', 'the replay leaves the deleted account session absent');
-} finally { socket?.disconnect(); deleteSocket?.disconnect(); replaySocket?.disconnect(); updateReplaySocket?.disconnect(); profileReplaySocket?.disconnect(); await new Promise<void>((resolve) => io.close(() => resolve())); if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve())); await closeDatabase(); }
 console.log('User session and socket revocation tests passed');
+} finally {
+  try {
+    await cleanupResources();
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+  }),
+  120_000,
+);

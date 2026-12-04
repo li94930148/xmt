@@ -2,9 +2,12 @@
 import { beijingNow, queryOne, queryAll, runInTransaction } from '../database/utils';
 import { createAsyncRouter } from '../middleware/async-router';
 import { authenticate } from '../middleware/auth';
+import { noStoreResponse } from '../middleware/no-store';
 import { dateKeyBjt, formatBjtDatabase, parseStoredBjt } from '../../shared/time/index.js';
+import { sendError, sendSafeServerError, sendSuccess } from '../utils/response';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 
 type PomodoroSessionState = {
   id: number;
@@ -42,7 +45,7 @@ router.post('/start', authenticate, async (req, res) => {
     const userId = req.user?.id;
     const { duration = 25, topic_id } = req.body ?? {};
     if (!Number.isSafeInteger(duration) || duration < 1 || duration > 180) {
-      return res.status(400).json({ message: '专注时长无效' });
+      return sendError(res, '专注时长无效', 400);
     }
 
     const result = await runInTransaction(async (tx) => {
@@ -70,16 +73,17 @@ router.post('/start', authenticate, async (req, res) => {
       return { session, resumed: false };
     });
 
-    return res.json({
-      message: result.resumed ? '已恢复正在进行的番茄钟' : '番茄钟已开始',
+    const message = result.resumed ? '已恢复正在进行的番茄钟' : '番茄钟已开始';
+    return sendSuccess(res, {
+      message,
       sessionId: Number(result.session.id),
       duration: Number(result.session.duration),
       startedAt: `${String(result.session.started_at).replace(' ', 'T')}Z`,
       remainingSeconds: sessionRemainingSeconds(result.session),
       resumed: result.resumed,
-    });
-  } catch {
-    return res.status(500).json({ message: '开始番茄钟失败' });
+    }, message);
+  } catch (error) {
+    return sendSafeServerError(res, '开始番茄钟失败', 'pomodoro.start', error);
   }
 });
 
@@ -120,12 +124,13 @@ router.post('/:id/cancel', authenticate, async (req, res) => {
       return priorCancellation ? 'already-cancelled' as const : 'not-found' as const;
     });
 
-    if (outcome === 'not-found') return res.status(404).json({ message: '进行中的番茄钟不存在' });
-    if (outcome === 'completed') return res.status(409).json({ message: '已完成的番茄钟不能重置' });
-    if (outcome === 'conflict') return res.status(409).json({ message: '番茄钟状态已变化，请刷新后重试' });
-    return res.json({ message: '番茄钟已放弃', alreadyCancelled: outcome === 'already-cancelled' });
-  } catch {
-    return res.status(500).json({ message: '放弃番茄钟失败' });
+    if (outcome === 'not-found') return sendError(res, '进行中的番茄钟不存在', 404);
+    if (outcome === 'completed') return sendError(res, '已完成的番茄钟不能重置', 409);
+    if (outcome === 'conflict') return sendError(res, '番茄钟状态已变化，请刷新后重试', 409);
+    const message = '番茄钟已放弃';
+    return sendSuccess(res, { message, alreadyCancelled: outcome === 'already-cancelled' }, message);
+  } catch (error) {
+    return sendSafeServerError(res, '放弃番茄钟失败', 'pomodoro.cancel', error);
   }
 });
 
@@ -155,13 +160,14 @@ router.post('/:id/complete', authenticate, async (req, res) => {
       return priorCancellation ? 'cancelled' as const : 'not-found' as const;
     });
 
-    if (outcome === 'not-found') return res.status(404).json({ message: '番茄钟记录不存在' });
-    if (outcome === 'already-completed') return res.status(400).json({ message: '该番茄钟已完成' });
-    if (outcome === 'cancelled') return res.status(409).json({ message: '已重置的番茄钟不能完成' });
-    if (outcome === 'conflict') return res.status(409).json({ message: '番茄钟状态已变化，请刷新后重试' });
-    return res.json({ message: '番茄钟完成！' });
-  } catch {
-    return res.status(500).json({ message: '完成番茄钟失败' });
+    if (outcome === 'not-found') return sendError(res, '番茄钟记录不存在', 404);
+    if (outcome === 'already-completed') return sendError(res, '该番茄钟已完成', 400);
+    if (outcome === 'cancelled') return sendError(res, '已重置的番茄钟不能完成', 409);
+    if (outcome === 'conflict') return sendError(res, '番茄钟状态已变化，请刷新后重试', 409);
+    const message = '番茄钟完成！';
+    return sendSuccess(res, { message }, message);
+  } catch (error) {
+    return sendSafeServerError(res, '完成番茄钟失败', 'pomodoro.complete', error);
   }
 });
 
@@ -178,10 +184,10 @@ router.get('/active', authenticate, async (req, res) => {
       [req.user?.id]
     );
 
-    if (!session) return res.json({ session: null });
+    if (!session) return sendSuccess(res, { session: null });
 
     const id = Number(session.id);
-    return res.json({
+    return sendSuccess(res, {
       session: {
         id,
         sessionId: id,
@@ -191,8 +197,8 @@ router.get('/active', authenticate, async (req, res) => {
         remainingSeconds: sessionRemainingSeconds(session),
       },
     });
-  } catch {
-    return res.status(500).json({ message: '读取当前番茄钟失败' });
+  } catch (error) {
+    return sendSafeServerError(res, '读取当前番茄钟失败', 'pomodoro.active.read', error);
   }
 });
 
@@ -218,13 +224,13 @@ router.get('/stats', authenticate, async (req, res) => {
       WHERE user_id = ? AND completed = 1
     `, [userId]);
 
-    res.json({
+    return sendSuccess(res, {
       today: todayResult?.count || 0,
       week: weekResult?.count || 0,
       totalMinutes: totalResult?.total || 0
     });
-  } catch {
-    res.status(500).json({ message: '获取统计失败' });
+  } catch (error) {
+    return sendSafeServerError(res, '获取统计失败', 'pomodoro.stats.read', error);
   }
 });
 
@@ -249,14 +255,15 @@ router.get('/ranking', authenticate, async (req, res) => {
       LIMIT 20
     `, [weekStart]);
     const canSeeNames = req.user?.role === 'admin' || req.user?.role === 'director';
-    res.json({ data: ranking.map((row, index) => ({
+    const data = ranking.map((row, index) => ({
       user_id: canSeeNames || Number(row.user_id) === req.user?.id ? row.user_id : -(index + 1),
       user_name: canSeeNames || Number(row.user_id) === req.user?.id ? row.user_name : `第 ${index + 1} 名同事`,
       total_sessions: row.total_sessions,
       total_minutes: row.total_minutes,
-    })) });
-  } catch {
-    res.status(500).json({ message: '获取排行榜失败' });
+    }));
+    return sendSuccess(res, data);
+  } catch (error) {
+    return sendSafeServerError(res, '获取排行榜失败', 'pomodoro.ranking.read', error);
   }
 });
 

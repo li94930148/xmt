@@ -1,5 +1,6 @@
 import { useAuthStore } from '../store';
 import type { Message } from '../types';
+import { readApiPayload, readApiResponse } from './response';
 
 const BASE_URL = '/api';
 
@@ -50,6 +51,16 @@ export type MessageReadAllRequestStatus =
   | { state: 'processed'; updatedCount: number }
   | { state: 'not_found' };
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 function getAuthHeader(): Record<string, string> {
   const token = useAuthStore.getState().token;
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -61,18 +72,44 @@ export async function getMessages(params?: MessageListParams): Promise<MessageLi
     if (value !== undefined) query.set(key, String(value));
   }
   const response = await fetch(`${BASE_URL}/messages?${query}`, {
-    headers: getAuthHeader()
+    headers: getAuthHeader(),
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error('获取消息列表失败');
-  return response.json();
+  const payload = await readApiPayload(response, '获取消息列表失败');
+  const envelope = asRecord(payload);
+  if (envelope?.success !== true) return payload as MessageListResponse;
+
+  const pagination = asRecord(envelope.pagination);
+  const summary = asRecord(envelope.summary);
+  if (!Array.isArray(envelope.data)
+    || !isFiniteNumber(pagination?.page)
+    || !isFiniteNumber(pagination?.limit)
+    || !isFiniteNumber(pagination?.total)
+    || !isFiniteNumber(summary?.total)
+    || !isFiniteNumber(summary?.unread)
+    || !isFiniteNumber(summary?.actionable)) {
+    throw new Error('消息列表响应格式无法确认');
+  }
+
+  return {
+    data: envelope.data as Message[],
+    total: pagination.total,
+    page: pagination.page,
+    limit: pagination.limit,
+    summary: {
+      total: summary.total,
+      unread: summary.unread,
+      actionable: summary.actionable,
+    },
+  };
 }
 
 export async function getUnreadCount(): Promise<{ unreadCount: number }> {
   const response = await fetch(`${BASE_URL}/messages/unread`, {
-    headers: getAuthHeader()
+    headers: getAuthHeader(),
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error('获取未读消息数失败');
-  return response.json();
+  return readApiResponse<{ unreadCount: number }>(response, '获取未读消息数失败');
 }
 
 export async function markMessageAsRead(id: number): Promise<{ message: string }> {
@@ -80,8 +117,7 @@ export async function markMessageAsRead(id: number): Promise<{ message: string }
     method: 'PUT',
     headers: getAuthHeader()
   });
-  if (!response.ok) throw new Error('标记消息失败');
-  return response.json();
+  return readApiResponse<{ message: string }>(response, '标记消息失败');
 }
 
 export async function getMessageReadStatus(id: number): Promise<MessageReadStatus> {
@@ -90,8 +126,7 @@ export async function getMessageReadStatus(id: number): Promise<MessageReadStatu
     headers: getAuthHeader(),
     cache: 'no-store',
   });
-  if (!response.ok) throw new Error('暂时无法核实消息状态');
-  const result: unknown = await response.json();
+  const result = await readApiResponse<unknown>(response, '暂时无法核实消息状态');
   if (!result || typeof result !== 'object') throw new Error('消息状态响应格式无法确认');
   const status = result as Record<string, unknown>;
   if (status.state === 'missing') return { state: 'missing' };
@@ -107,8 +142,7 @@ export async function clearMessages(clientRequestId: string): Promise<MessageCle
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ client_request_id: clientRequestId }),
   });
-  if (!response.ok) throw new Error('清空消息失败');
-  return response.json();
+  return readApiResponse<MessageClearResult>(response, '清空消息失败');
 }
 
 export async function getMessageClearRequestStatus(requestId: string): Promise<MessageClearRequestStatus> {
@@ -116,8 +150,7 @@ export async function getMessageClearRequestStatus(requestId: string): Promise<M
     headers: getAuthHeader(),
     cache: 'no-store',
   });
-  if (!response.ok) throw new Error('暂时无法核实清空结果');
-  return response.json();
+  return readApiResponse<MessageClearRequestStatus>(response, '暂时无法核实清空结果');
 }
 
 export async function getMessageReadAllRequestStatus(requestId: string): Promise<MessageReadAllRequestStatus> {
@@ -125,8 +158,7 @@ export async function getMessageReadAllRequestStatus(requestId: string): Promise
     headers: getAuthHeader(),
     cache: 'no-store',
   });
-  if (!response.ok) throw new Error('暂时无法核实批量已读结果');
-  return response.json();
+  return readApiResponse<MessageReadAllRequestStatus>(response, '暂时无法核实批量已读结果');
 }
 
 export async function markAllAsRead(ids?: number[], clientRequestId?: string): Promise<MessageReadResult> {
@@ -138,6 +170,5 @@ export async function markAllAsRead(ids?: number[], clientRequestId?: string): P
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   });
-  if (!response.ok) throw new Error('批量标记失败');
-  return response.json();
+  return readApiResponse<MessageReadResult>(response, '批量标记失败');
 }

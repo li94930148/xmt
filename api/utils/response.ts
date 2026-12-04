@@ -1,5 +1,5 @@
 import type { Request, Response } from 'express';
-import type { ApiErrorCode } from '@shared/schema/error.schema';
+import { apiErrorSchema, type ApiErrorCode } from '@shared/schema/error.schema';
 import type { Pagination } from '@shared/schema/pagination.schema';
 import { apiLogger } from '../observability/logger.js';
 
@@ -18,35 +18,69 @@ export interface ApiResponse<T = unknown> {
 }
 
 // 成功响应
-export function sendSuccess<T>(res: Response, data?: T, message?: string, statusCode = 200) {
-  const response: ApiResponse<T> = { success: true };
-  if (data !== undefined) response.data = data;
-  if (message) response.message = message;
+export function sendSuccess<T, TAdditional extends Record<string, unknown> = Record<string, never>>(
+  res: Response,
+  data?: T,
+  message?: string,
+  statusCode = 200,
+  additionalFields?: TAdditional,
+) {
+  const response = {
+    ...additionalFields,
+    success: true as const,
+    ...(data === undefined ? {} : { data }),
+    ...(message ? { message } : {}),
+  };
   return res.status(statusCode).json(response);
 }
 
 // 带分页的成功响应
-export function sendSuccessWithPagination<T>(
+export function sendSuccessWithPagination<T, TAdditional extends Record<string, unknown> = Record<string, never>>(
   res: Response,
   data: T[],
   total: number,
   page: number,
   limit: number,
-  message?: string
+  message?: string,
+  additionalFields?: TAdditional,
+  paginationAdditionalFields?: Record<string, unknown>,
 ) {
-  const response: ApiResponse<T[]> = {
+  const response = {
+    ...additionalFields,
     success: true,
     data,
-    pagination: { page, limit, total }
+    pagination: { ...paginationAdditionalFields, page, limit, total },
+    ...(message ? { message } : {}),
   };
-  if (message) response.message = message;
   return res.status(200).json(response);
 }
 
 // 错误响应
-export function sendError(res: Response, error: string, statusCode = 400) {
-  const response: ApiResponse = { success: false, error };
+export function sendError<T = unknown>(res: Response, error: string, statusCode = 400, code?: ApiErrorCode, data?: T) {
+  const response: ApiResponse<T> = {
+    success: false,
+    error,
+    ...(code ? { code } : {}),
+    ...(data === undefined ? {} : { data }),
+  };
   return res.status(statusCode).json(response);
+}
+
+/** Standard legacy API error envelope with the old message field retained for callers that read it directly. */
+export function sendCompatibleApiError<TFields extends Record<string, unknown> = Record<string, never>>(
+  res: Response,
+  error: string,
+  statusCode: number,
+  code: ApiErrorCode,
+  additionalFields?: TFields,
+) {
+  return res.status(statusCode).json({
+    ...additionalFields,
+    success: false,
+    error,
+    message: error,
+    code,
+  });
 }
 
 // 未授权响应
@@ -93,6 +127,9 @@ export function sendSafeServerError(
  * make `sql` and `params` enumerable, so serializing those objects leaks data.
  */
 export function sanitizeServerErrorPayload(payload: unknown, requestId?: string): unknown {
+  if (apiErrorSchema.safeParse(payload).success) {
+    return payload;
+  }
   if (!payload || typeof payload !== 'object' || !Object.prototype.hasOwnProperty.call(payload, 'error')) {
     return payload;
   }

@@ -52,4 +52,28 @@ test('browser error and socket logs only retain safe classes and known disconnec
   assert.equal(normalizeSocketDisconnectReason('token=private-token'), 'unknown');
   assert.equal(safeClientErrorClass(new TypeError('private server response')), 'TypeError');
   assert.equal(safeClientErrorClass('token=private-token'), 'OtherError');
+
+  const transportLoadFailure = serializeClientLog({
+    event: 'socket.transport_load_failed',
+    level: 'warn',
+    fields: { errorClass: 'OtherError', message: 'token=private-token' },
+  });
+  assert.match(transportLoadFailure, /"errorClass":"OtherError"/);
+  assert.doesNotMatch(transportLoadFailure, /private-token|message/);
+
+  const deviceRevokeFailure = serializeClientLog({
+    event: 'runtime.mobile_device_revoke_failed',
+    level: 'warn',
+    fields: { errorClass: 'TypeError', pushToken: 'private-push-token' },
+  });
+  assert.match(deviceRevokeFailure, /"errorClass":"TypeError"/);
+  assert.doesNotMatch(deviceRevokeFailure, /private-push-token|pushToken/);
+
+  const splitTextCleanupFailure = serializeClientLog({
+    event: 'animation.split_text_revert_failed',
+    level: 'warn',
+    fields: { errorClass: 'Error', message: 'private animation text' },
+  });
+  assert.match(splitTextCleanupFailure, /"errorClass":"Error"/);
+  assert.doesNotMatch(splitTextCleanupFailure, /private animation text|message/);
 });

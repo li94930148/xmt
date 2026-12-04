@@ -1,3 +1,5 @@
+import { getRuntimeEnvironment } from '../../config/runtime-environment.js';
+
 export type CollaborationAdapterMode = 'single' | 'redis-streams';
 
 export interface CollaborationCoordinationConfig {
@@ -8,7 +10,7 @@ export interface CollaborationCoordinationConfig {
 }
 
 export function resolveCollaborationCoordinationConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = getRuntimeEnvironment(),
 ): CollaborationCoordinationConfig {
   const modeValue = (env.XMT_SOCKET_ADAPTER || 'single').trim();
   if (modeValue !== 'single' && modeValue !== 'redis-streams') {

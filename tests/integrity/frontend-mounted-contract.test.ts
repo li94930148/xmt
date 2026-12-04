@@ -21,6 +21,21 @@ const usersPageHook = fs.readFileSync(path.join(root, 'src/hooks/useUsersPage.ts
 const usersRecovery = fs.readFileSync(path.join(root, 'src/pages/users/userRecovery.ts'), 'utf8');
 const usersListTable = fs.readFileSync(path.join(root, 'src/pages/users/UsersListTable.tsx'), 'utf8');
 const userActivityLogTable = fs.readFileSync(path.join(root, 'src/pages/users/UserActivityLogTable.tsx'), 'utf8');
+const notificationSettingsPage = fs.readFileSync(path.join(root, 'src/pages/NotificationSettings.tsx'), 'utf8');
+const notificationSettingsContent = fs.readFileSync(path.join(root, 'src/pages/notificationSettings/SettingsContentPanel.tsx'), 'utf8');
+const notificationSettingsHooks = [
+  'useNotificationPreferences.ts',
+  'useManagedSystemSettings.ts',
+  'useDesktopProfileSettings.ts',
+  'useDesktopPasswordSettings.ts',
+  'useDatabaseBackupSettings.ts',
+].map((file) => fs.readFileSync(path.join(root, 'src/pages/notificationSettings', file), 'utf8'));
+const dailyReportPage = fs.readFileSync(path.join(root, 'src/pages/DailyReportPage.tsx'), 'utf8');
+const dailyReportRecovery = fs.readFileSync(path.join(root, 'src/components/daily-report/dailyReportDraftRecovery.ts'), 'utf8');
+const addTopicPage = fs.readFileSync(path.join(root, 'src/pages/AddTopic.tsx'), 'utf8');
+const addTopicSidebar = fs.readFileSync(path.join(root, 'src/components/topics/AddTopicProgressSidebar.tsx'), 'utf8');
+const achievementsPage = fs.readFileSync(path.join(root, 'src/pages/Achievements.tsx'), 'utf8');
+const achievementReadViews = fs.readFileSync(path.join(root, 'src/pages/achievements/AchievementReadViews.tsx'), 'utf8');
 const animatedPage = fs.readFileSync(path.join(root, 'src/components/studio/AnimatedPage.tsx'), 'utf8');
 const topbar = fs.readFileSync(path.join(root, 'src/components/studio/Topbar.tsx'), 'utf8');
 const sidebar = fs.readFileSync(path.join(root, 'src/components/Sidebar.tsx'), 'utf8');
@@ -70,6 +85,33 @@ assert.match(usersPage, /<UsersListTable[\s\S]*?onDelete=\{setPendingDeleteUser\
 assert.match(usersPage, /<UserActivityLogTable logs=\{filteredLogs\}/, 'users route delegates the activity log table to a presentation component');
 assert.doesNotMatch(usersListTable, /\buseEffect\s*\(/, 'user table presentation does not own data-fetch effects');
 assert.doesNotMatch(userActivityLogTable, /\buseEffect\s*\(/, 'activity log presentation does not own data-fetch effects');
+assert.ok(notificationSettingsPage.trimEnd().split('\n').length <= 500, 'settings route stays within the 500-line page budget');
+assert.ok([...notificationSettingsPage.matchAll(/\buseEffect\s*\(/g)].length <= 3, 'settings route keeps at most three local effects');
+assert.match(notificationSettingsPage, /useNotificationPreferences\(/, 'settings route delegates notification reads and recovery state');
+assert.match(notificationSettingsPage, /useDesktopProfileSettings\(/, 'settings route delegates profile writes and conflict recovery');
+assert.match(notificationSettingsPage, /useDesktopPasswordSettings\(/, 'settings route delegates password recovery and result state');
+assert.match(notificationSettingsPage, /useManagedSystemSettings\(/, 'settings route delegates system settings persistence and recovery');
+assert.match(notificationSettingsPage, /useDatabaseBackupSettings\(/, 'settings route delegates backup list and deletion recovery');
+assert.match(notificationSettingsPage, /<SettingsContentPanel/, 'settings route composes the extracted tab content');
+assert.ok(notificationSettingsHooks.every((hook) => hook.trimEnd().split('\n').length <= 800), 'settings state hooks stay within the 800-line module budget');
+assert.ok(notificationSettingsHooks.every((hook) => [...hook.matchAll(/\buseEffect\s*\(/g)].length <= 3), 'settings state hooks keep at most three local effects each');
+assert.doesNotMatch(notificationSettingsContent, /\buseEffect\s*\(/, 'settings content panels do not own data-fetch effects');
+assert.ok(dailyReportPage.trimEnd().split('\n').length <= 500, 'daily report route stays within the 500-line page budget');
+assert.ok([...dailyReportPage.matchAll(/\buseEffect\s*\(/g)].length <= 3, 'daily report route keeps at most three local effects');
+assert.match(dailyReportPage, /dailyReportDraftRecovery/, 'daily report route delegates snapshot and recovery rules');
+assert.match(dailyReportRecovery, /expectedDraftMatches[\s\S]*?stableEqual/, 'daily report recovery module keeps stable snapshot verification');
+assert.match(dailyReportRecovery, /xmt:daily-report-draft-recovery:v1:/, 'daily report recovery module preserves the account/date storage key');
+assert.ok(addTopicPage.trimEnd().split('\n').length <= 500, 'add-topic route stays within the 500-line page budget');
+assert.ok([...addTopicPage.matchAll(/\buseEffect\s*\(/g)].length <= 3, 'add-topic route keeps at most three local effects');
+assert.match(addTopicPage, /<AddTopicProgressSidebar/, 'add-topic route composes the extracted preview and completion view');
+assert.match(addTopicPage, /mode="rich"/, 'add-topic route retains the current rich editor mode');
+assert.doesNotMatch(addTopicSidebar, /\buseEffect\s*\(/, 'add-topic preview remains a presentation-only component');
+assert.ok(achievementsPage.trimEnd().split('\n').length <= 500, 'achievements route stays within the 500-line page budget');
+assert.ok([...achievementsPage.matchAll(/\buseEffect\s*\(/g)].length <= 3, 'achievements route keeps at most three local effects');
+assert.match(achievementsPage, /<AchievementSummaryCards[\s\S]*?<AchievementReadViews/, 'achievements route composes extracted read-only page sections');
+assert.match(achievementReadViews, /achievement-leaderboard-avatar[\s\S]*?achievement-category-count[\s\S]*?achievement-rarity-count[\s\S]*?achievement-feed-avatar/, 'achievement read views retain their stable UI test hooks');
+assert.match(achievementReadViews, /当前没有可显示的成员积分排行/, 'achievement read views retain the helpful empty leaderboard state');
+assert.doesNotMatch(achievementReadViews, /\buseEffect\s*\(/, 'achievement read views remain presentation-only');
 assert.doesNotMatch(animatedPage, /from ['"]motion\/react['"]/, 'global page shell does not eagerly load the motion runtime');
 assert.match(animatedPage, /xmt-page-enter[\s\S]*?data-page-transition/, 'animated page retains its stable transition wrapper');
 assert.match(globalStyles, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.xmt-page-enter\s*\{\s*animation:\s*none/s, 'page entrance honors reduced-motion preference');

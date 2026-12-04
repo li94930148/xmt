@@ -11,3 +11,5 @@ export function readAppVersion() {
 }
 
 export const appVersion = readAppVersion();
+
+export { API_ENVIRONMENT_VARIABLES, DEPRECATED_ENVIRONMENT_ALIASES } from './environment-manifest.js';

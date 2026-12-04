@@ -8,6 +8,7 @@ import { createAsyncRouter } from '../../api/middleware/async-router.js';
 import { getProcessReadiness } from '../../api/middleware/process-health.js';
 import { createRequestErrorHandler } from '../../api/middleware/request-error-handler.js';
 import { requestId } from '../../api/middleware/request-id.js';
+import { test } from 'vitest';
 
 const SENSITIVE_VALUE = 'SENSITIVE_ROUTE_ERROR_VALUE';
 const logged: Array<{ details: unknown; message: string }> = [];
@@ -37,6 +38,7 @@ routes.get('/health', (_req, res) => {
 app.use('/api', routes);
 app.use(createRequestErrorHandler(logger));
 
+test('HTTP and process error contracts prevent leaks and drain safely', async () => {
 const server = app.listen(0, '127.0.0.1');
 await new Promise<void>((resolve) => server.once('listening', resolve));
 const address = server.address();
@@ -139,4 +141,4 @@ assert.equal((serverSource.match(/process\.exit\s*\(/g) || []).length, 1,
 assert.match(serverSource, /process\.on\('uncaughtException',[\s\S]*?process\.exit\(1\)/,
   'uncaughtException remains fatal');
 
-console.log('HTTP and process error contracts passed');
+}, 60_000);

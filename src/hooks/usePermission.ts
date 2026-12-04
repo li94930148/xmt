@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuthStore } from '../store';
 import { emitClientLog, safeClientErrorClass } from '../observability/client-logger';
+import { unwrapApiResponse } from '../api/response';
 
 const EMPTY_PERMISSIONS: string[] = [];
 const ADMIN_PERMISSIONS = ['*'];
@@ -31,10 +32,10 @@ export function usePermission() {
           signal: controller.signal,
           headers: token ? { Authorization: `Bearer ${token}` } : {},
         });
-        if (response.ok) {
-          const data: unknown = await response.json();
-          if (Array.isArray(data)) codes = data.filter((code): code is string => typeof code === 'string');
-        }
+        if (!response.ok) throw new Error(`permissions_http_${response.status}`);
+        const data = unwrapApiResponse<unknown>(await response.json(), '当前账号权限读取失败');
+        if (!Array.isArray(data)) throw new Error('permissions_response_invalid');
+        codes = data.filter((code): code is string => typeof code === 'string');
       } catch (error) {
         if (isCurrent()) emitClientLog({ event: 'permissions.load_failed', level: 'error', fields: { errorClass: safeClientErrorClass(error) } });
       } finally {

@@ -2,6 +2,7 @@
  * 抖音数据采集服务 - 使用 Playwright 抓取主页数据
  */
 import { chromium, type Browser, type Page } from 'playwright';
+import { formatBjtApi } from '../../shared/time/index.js';
 
 export interface DouyinProfile {
   username: string;
@@ -165,7 +166,7 @@ export async function scrapeDouyinProfile(profileUrl: string): Promise<DouyinPro
 
     return {
       ...data,
-      scrapedAt: new Date().toISOString(),
+      scrapedAt: formatBjtApi(),
     };
   } finally {
     await context.close();

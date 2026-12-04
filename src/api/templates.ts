@@ -51,10 +51,22 @@ async function requireOk(response: Response, fallback: string) {
   if (response.ok) return response;
   const payload = await response.json().catch(() => ({}));
   throw new TemplateMutationHttpError(
-    typeof payload.message === 'string' ? payload.message : fallback,
+    typeof payload.message === 'string' ? payload.message : typeof payload.error === 'string' ? payload.error : fallback,
     response.status,
     typeof payload.code === 'string' ? payload.code : null,
   );
+}
+
+async function readMutationResult<T extends Record<string, unknown>>(response: Response, fallback: string): Promise<T> {
+  await requireOk(response, fallback);
+  const payload = await response.json();
+  if (payload?.success === true && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)) {
+    return {
+      ...payload.data,
+      ...(typeof payload.message === 'string' ? { message: payload.message } : {}),
+    } as T;
+  }
+  return payload as T;
 }
 
 export async function createTemplate(data: {
@@ -69,8 +81,7 @@ export async function createTemplate(data: {
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...data, ...request }),
   });
-  await requireOk(response, '创建模板失败');
-  return response.json();
+  return readMutationResult(response, '创建模板失败');
 }
 
 export async function updateTemplate(
@@ -83,8 +94,7 @@ export async function updateTemplate(
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...data, ...request }),
   });
-  await requireOk(response, '更新模板失败');
-  return response.json();
+  return readMutationResult(response, '更新模板失败');
 }
 
 export async function deleteTemplate(id: number, request: TemplateMutationRequestIdentity): Promise<{ message: string; idempotent_replay?: boolean }> {
@@ -93,8 +103,7 @@ export async function deleteTemplate(id: number, request: TemplateMutationReques
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
   });
-  await requireOk(response, '删除模板失败');
-  return response.json();
+  return readMutationResult(response, '删除模板失败');
 }
 
 export async function getTemplateMutationStatus(

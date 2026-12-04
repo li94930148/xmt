@@ -46,7 +46,7 @@ async function main() {
   const relocation = fs.mkdtempSync(path.join(os.tmpdir(), 'XMT Agent 测试 目录 '));
   const extract = path.join(relocation, 'bundle');
   const quote = (value) => `'${value.replaceAll("'", "''")}'`;
-  const unzip = require('node:child_process').spawnSync('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -LiteralPath ${quote(zip)} -DestinationPath ${quote(extract)} -Force`], { stdio: 'inherit', shell: false });
+  const unzip = require('node:child_process').spawnSync('powershell.exe', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory(${quote(zip)}, ${quote(extract)})`], { stdio: 'inherit', shell: false });
   if (unzip.status !== 0) throw new Error(`Unable to unpack portable ZIP: ${unzip.status}`);
   const resources = path.join(extract, 'XMT Creator Agent', 'resources');
   const runtime = path.join(resources, 'collector-runtime');

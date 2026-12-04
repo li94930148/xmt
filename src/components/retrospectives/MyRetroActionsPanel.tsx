@@ -2,6 +2,7 @@ import { ExternalLink, RefreshCw } from 'lucide-react';
 import type { RetroAction } from '../../api/retrospectives';
 import { ActionButton, GlassPanel } from '../studio';
 import { formatDate, retroActionStatusLabels } from './retroLabels';
+import { dateKeyBjt } from '../../../shared/time/index.js';
 
 type Props = {
   actions: RetroAction[];
@@ -12,7 +13,7 @@ type Props = {
 };
 
 function today() {
-  return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  return dateKeyBjt();
 }
 
 function isOverdue(action: RetroAction) {

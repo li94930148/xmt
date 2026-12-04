@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
@@ -6,6 +7,31 @@ import WritingMetrics from '../../src/components/editor/WritingMetrics';
 import { confirmManualEditorSave } from '../../src/components/editor/manualSaveConfirmation.js';
 import { buildMissingOutlineSkeleton, extractOutlineHeadings } from '../../src/components/editor/outlineSkeleton';
 import { countWritingCharacters, estimatedReadingMinutes, parseWritingGoal } from '../../src/components/editor/writingMetricUtils';
+
+describe('Legacy editor loading', () => {
+  it('loads the compatibility editor only through the legacy mode boundary', () => {
+    const contentEditorSource = readFileSync(new URL('../../src/components/ContentEditor.tsx', import.meta.url), 'utf8');
+    expect(contentEditorSource).toMatch(/lazy\(\(\) => import\('\.\/RichTextEditor'\)\)/);
+    expect(contentEditorSource).not.toMatch(/import RichTextEditor from '\.\/RichTextEditor'/);
+    expect(contentEditorSource).toMatch(/if \(mode === 'legacy'\)/);
+  });
+});
+
+describe('Editing-only editor chrome loading', () => {
+  it('loads editing controls dynamically and skips them for read-only mode', () => {
+    const editorSource = readFileSync(new URL('../../src/components/editor/Editor.tsx', import.meta.url), 'utf8');
+
+    expect(editorSource).not.toMatch(/import\s+Toolbar\s+from\s+['"]\.\/Toolbar['"]/);
+    expect(editorSource).not.toMatch(/import\s+BubbleMenuBar\s+from\s+['"]\.\/BubbleMenu['"]/);
+    expect(editorSource).not.toMatch(/import\s+EditorContextMenu\s+from\s+['"]\.\/ContextMenu['"]/);
+    expect(editorSource).toMatch(/Promise\.all\(\[\s*import\('\.\/Toolbar'\),\s*import\('\.\/BubbleMenu'\),\s*import\('\.\/ContextMenu'\),?\s*\]\)/);
+    expect(editorSource).toMatch(/if \(props\.readOnly \|\| editingChrome\) return;[\s\S]*?loadEditorChrome\(\)/);
+    expect(editorSource).toMatch(/editingChrome=\{props\.readOnly \? null : editingChrome\}/);
+    expect(editorSource).toMatch(/editor && !readOnly && ToolbarComponent/);
+    expect(editorSource).toMatch(/editor && !readOnly && !focusMode && BubbleMenuComponent/);
+    expect(editorSource).toMatch(/editor && !readOnly && !focusMode && EditorContextMenuComponent/);
+  });
+});
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>');
 const priorDomParser = Object.getOwnPropertyDescriptor(globalThis, 'DOMParser');

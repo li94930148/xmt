@@ -9,6 +9,9 @@ export const topicStatusSchema = z.enum([
   'publishing',
   'completed',
 ]);
+export const repairStageRecordInputSchema = z.object({
+  expected_status: topicStatusSchema.optional(),
+}).strict();
 const topicQueryStatusSchema = z.union([topicStatusSchema, z.literal('creation')]);
 const topicQueryFilterSchema = z.enum(['mine', 'active']);
 

@@ -2,6 +2,8 @@ import { authenticate } from '../middleware/auth';
 import { createAsyncRouter } from '../middleware/async-router';
 import { noStoreResponse } from '../middleware/no-store';
 import { beijingNow, queryAll, execute, runInTransaction } from '../database/utils';
+import { readSystemRuntimeConfig } from '../config/system-runtime.js';
+import { sendError, sendSafeServerError, sendSuccess } from '../utils/response.js';
 
 const router = createAsyncRouter();
 
@@ -10,7 +12,7 @@ function boundedString(value: unknown, maxLength: number) {
 }
 
 function isAndroidPushEnabled() {
-  return process.env.XMT_ANDROID_PUSH_ENABLED === 'true';
+  return readSystemRuntimeConfig().androidPushEnabled;
 }
 
 // Registration prepares a device for a future push provider. No token is logged
@@ -20,7 +22,7 @@ router.post('/mobile-devices', authenticate, async (req, res) => {
   const deviceId = boundedString(req.body?.deviceId, 128);
   const pushToken = boundedString(req.body?.pushToken, 4096) || null;
   const appVersion = boundedString(req.body?.appVersion, 64) || null;
-  if (platform !== 'android' || !deviceId) return res.status(400).json({ message: 'Android 设备标识不合法' });
+  if (platform !== 'android' || !deviceId) return sendError(res, 'Android 设备标识不合法', 400);
   try {
     const now = beijingNow();
     await execute(`
@@ -30,17 +32,21 @@ router.post('/mobile-devices', authenticate, async (req, res) => {
         push_token = excluded.push_token, app_version = excluded.app_version,
         last_seen_at = ?, revoked_at = NULL
     `, [req.user!.id, platform, deviceId, pushToken, appVersion, now, now]);
-    return res.status(204).end();
-  } catch { return res.status(500).json({ message: '移动设备登记失败' }); }
+    return sendSuccess(res, { registered: true }, '移动设备登记成功');
+  } catch (error) {
+    return sendSafeServerError(res, '移动设备登记失败', 'notifications.mobile_device_register', error);
+  }
 });
 
 router.delete('/mobile-devices/:deviceId', authenticate, async (req, res) => {
   const deviceId = boundedString(req.params.deviceId, 128);
-  if (!deviceId) return res.status(400).json({ message: 'Android 设备标识不合法' });
+  if (!deviceId) return sendError(res, 'Android 设备标识不合法', 400);
   try {
     await execute('UPDATE mobile_devices SET revoked_at = ? WHERE user_id = ? AND platform = ? AND device_id = ?', [beijingNow(), req.user!.id, 'android', deviceId]);
-    return res.status(204).end();
-  } catch { return res.status(500).json({ message: '移动设备注销失败' }); }
+    return sendSuccess(res, { revoked: true }, '移动设备注销成功');
+  } catch (error) {
+    return sendSafeServerError(res, '移动设备注销失败', 'notifications.mobile_device_revoke', error);
+  }
 });
 
 // 获取当前用户的通知偏好
@@ -54,9 +60,9 @@ router.get('/preferences', noStoreResponse, authenticate, async (req, res) => {
       ORDER BY channel, event_type
     `, [userId]);
 
-    res.json(preferences);
-  } catch {
-    res.status(500).json({ message: '获取通知偏好失败' });
+    sendSuccess(res, preferences);
+  } catch (error) {
+    sendSafeServerError(res, '获取通知偏好失败', 'notifications.preferences', error);
   }
 });
 
@@ -67,16 +73,16 @@ router.put('/preferences', authenticate, async (req, res) => {
     const { preferences } = req.body;
 
     if (!preferences || !Array.isArray(preferences)) {
-      return res.status(400).json({ message: '请提供偏好设置列表' });
+      return sendError(res, '请提供偏好设置列表', 400);
     }
 
     // 先整体校验再落库：否则遇到非法输入时旧偏好已被清空，回滚前会短暂处于"已删未建"状态
     for (const pref of preferences) {
       if (typeof pref?.channel !== 'string' || !pref.channel.trim()) {
-        return res.status(400).json({ message: '通知渠道不合法' });
+        return sendError(res, '通知渠道不合法', 400);
       }
       if (typeof pref?.event_type !== 'string' || !pref.event_type.trim()) {
-        return res.status(400).json({ message: '通知事件类型不合法' });
+        return sendError(res, '通知事件类型不合法', 400);
       }
     }
 
@@ -92,15 +98,15 @@ router.put('/preferences', authenticate, async (req, res) => {
       }
     });
 
-    res.json({ message: '通知偏好更新成功' });
-  } catch {
-    res.status(500).json({ message: '更新通知偏好失败' });
+    sendSuccess(res, undefined, '通知偏好更新成功');
+  } catch (error) {
+    sendSafeServerError(res, '更新通知偏好失败', 'notifications.preferences_update', error);
   }
 });
 
 // 获取支持的通知渠道
-router.get('/channels', authenticate, async (req, res) => {
-  res.json([
+router.get('/channels', noStoreResponse, authenticate, async (_req, res) => {
+  sendSuccess(res, [
     { id: 'web', name: '站内通知', description: '通过站内消息中心接收通知' },
     { id: 'email', name: '邮件通知', description: '通过邮件接收通知（需配置邮箱）' },
     { id: 'webhook', name: 'Webhook', description: '通过 HTTP 回调接收通知' },
@@ -109,8 +115,8 @@ router.get('/channels', authenticate, async (req, res) => {
 });
 
 // 获取支持的事件类型
-router.get('/events', authenticate, async (req, res) => {
-  res.json([
+router.get('/events', noStoreResponse, authenticate, async (_req, res) => {
+  sendSuccess(res, [
     { id: 'topic_created', name: '选题创建', description: '有新选题被创建时通知' },
     { id: 'topic_audited', name: '选题审核', description: '选题被审核时通知' },
     { id: 'topic_assigned', name: '任务指派', description: '被指派为选题负责人时通知' },

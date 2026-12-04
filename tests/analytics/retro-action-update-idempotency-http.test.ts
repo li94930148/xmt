@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('retrospective action updates remain idempotent and transactional', async () =>
+  withSanitizedTestEnvironment(async () => {
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-retro-action-update-idempotency-'));
 process.env.XMT_DB_PATH = path.join(tempDirectory, 'retro-action-update-idempotency.test.db');
 process.env.JWT_SECRET = 'retro-action-update-idempotency-test-secret';
@@ -288,3 +292,6 @@ try {
   await closeDatabase();
   fs.rmSync(tempDirectory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

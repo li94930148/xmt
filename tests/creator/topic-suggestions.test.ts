@@ -1,18 +1,40 @@
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
+import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { buildCreatorTopicSuggestions } from '../../api/services/creatorTopicSuggestions.js';
 import { canonicalizeDouyinWorks } from '../../api/services/canonicalWorks.js';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
 const now = new Date('2026-09-28T10:00:00Z');
+type DashboardPayload = {
+  topic_suggestions: {
+    account_uid: string;
+    items: Array<{
+      id: string;
+      evidence_id: string;
+      median_plays: number;
+      feedback: { my_outcome: string | null; adopted_count: number; not_adopted_count: number };
+    }>;
+  };
+};
 const works = Array.from({ length: 6 }, (_, index) => ({
   id: index + 1, account_id: 1, aweme_id: `fixture-${index}`, title: index < 3 ? `故事 ${index} #老街` : `普通故事 ${index}`,
   publish_time: '2026-09-15T08:00:00Z', updated_at: '2026-09-28 09:00:00',
   play_count: index < 3 ? 2000 + index * 1000 : 1000, like_count: 0, comment_count: 0, share_count: 0, collect_count: 0, completion_rate: 0,
 }));
 const build = (rows = works) => buildCreatorTopicSuggestions(rows, 'fixture-account', now);
+const readCreatorPayload = async <T>(response: Response): Promise<T> => {
+  const payload = await response.json() as unknown;
+  if (payload && typeof payload === 'object' && (payload as { success?: unknown }).success === true && Object.prototype.hasOwnProperty.call(payload, 'data')) {
+    return (payload as { data: T }).data;
+  }
+  return payload as T;
+};
+test('creator topic suggestion eligibility and evidence remain deterministic', () => {
 const ready = build();
 assert.equal(ready.status, 'ready');
 assert.equal(ready.items[0].median_plays, 3000);
@@ -45,20 +67,28 @@ assert.equal(build(works.map(work => ({ ...work, title: `${work.title} ${work.id
 assert.equal(buildCreatorTopicSuggestions(canonicalizeDouyinWorks([...works, { ...works[0], id: 99 }]), 'fixture-account', now).items[0].sample_count, 3, 'canonical duplicate does not inflate sample size');
 assert.deepEqual(build([...works].reverse()), ready, 'deterministic evidence and ranking');
 assert(build(works.map(work => ({ ...work, title: work.id <= 3 ? `${work.title} #文化 #生活 #故事 为什么？` : work.title }))).items.length <= 3);
+});
 
+test('creator topic suggestion dashboard and topic attribution stay scoped and atomic', async () => withSanitizedTestEnvironment(async () => {
 const root = mkdtempSync(path.join(tmpdir(), 'xmt-topic-suggestions-'));
 process.env.XMT_DB_PATH = path.join(root, 'fixture.db');
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'isolated-creator-topic-suggestions-test';
-const { db, initDatabase } = await import('../../api/database/db.js');
-const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
-const { getDouyinDashboard } = await import('../../api/services/douyinDataCenter.js');
-const { default: router } = await import('../../api/routes/creator-agent.js');
-const { legacyTopicsRouter } = await import('../../api/modules/topics/index.js');
-const { signToken } = await import('../../api/utils/jwt.js');
-const { clearPermissionCache } = await import('../../api/middleware/permissions.js');
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let clearPermissionCache: (() => void) | undefined;
+let server: Server | undefined;
 try {
-  await initDatabase();
+  const database = await import('../../api/database/db.js');
+  closeDatabase = database.closeDatabase;
+  const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
+  const { getDouyinDashboard } = await import('../../api/services/douyinDataCenter.js');
+  const { default: router } = await import('../../api/routes/creator-agent.js');
+  const { legacyTopicsRouter } = await import('../../api/modules/topics/index.js');
+  const { signToken } = await import('../../api/utils/jwt.js');
+  const permissions = await import('../../api/middleware/permissions.js');
+  clearPermissionCache = permissions.clearPermissionCache;
+  clearPermissionCache();
+  await database.initDatabase();
   const owner = (await queryOne<{ id: number }>('SELECT id FROM users ORDER BY id LIMIT 1'))!.id;
   await execute('UPDATE users SET force_change_password=0,enabled=1 WHERE id=?', [owner]);
   const account = await executeInsert("INSERT INTO creator_platform_accounts(user_id,platform,platform_uid,nickname) VALUES(?,'douyin','suggestion-fixture','测试账号')", [owner]);
@@ -74,9 +104,11 @@ try {
   assert.equal((await getDouyinDashboard(other))?.topic_suggestions.eligible_count, 0, 'another scope never borrows this account evidence');
   assert.equal(await getDouyinDashboard(999999), null);
   const app = express(); app.use(express.json()); app.use('/api/creator-agent', router); app.use('/api/topics', legacyTopicsRouter);
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise<void>(resolve => server.once('listening', resolve));
-  try {
+  server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server?.once('listening', resolve);
+    server?.once('error', reject);
+  });
     const address = server.address(); assert(address && typeof address !== 'string');
     const url = `http://127.0.0.1:${address.port}/api/creator-agent/douyin/dashboard`;
     assert.equal((await fetch(url)).status, 401);
@@ -84,7 +116,7 @@ try {
     const headers = { authorization: `Bearer ${token}` };
   const response = await fetch(`${url}?account_id=suggestion-fixture`, { headers });
   assert.equal(response.status, 200);
-    const dashboardBody = await response.json();
+    const dashboardBody = await readCreatorPayload<DashboardPayload>(response);
     const suggestionAccountUid = String(dashboardBody.topic_suggestions.account_uid);
     const suggestion = dashboardBody.topic_suggestions.items[0];
     assert.equal(suggestion.median_plays, 3000);
@@ -92,14 +124,14 @@ try {
     assert.deepEqual(suggestion.feedback, { my_outcome: null, adopted_count: 0, not_adopted_count: 0 });
     assert.equal((await fetch(`${url}?account_id=missing-account`, { headers })).status, 404);
     const otherResponse = await fetch(`${url}?account_id=suggestion-other`, { headers });
-    assert.equal((await otherResponse.json()).topic_suggestions.items.length, 0);
+    assert.equal((await readCreatorPayload<DashboardPayload>(otherResponse)).topic_suggestions.items.length, 0);
     const feedbackUrl = `${url.replace('/douyin/dashboard', `/douyin/suggestions/${suggestion.id}/feedback`)}`;
     const feedbackBody = { account_id: 'suggestion-fixture', evidence_id: suggestion.evidence_id, outcome: 'not_adopted' };
     assert.equal((await fetch(feedbackUrl, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(feedbackBody) })).status, 200);
-    let feedbackDashboard = await fetch(`${url}?account_id=suggestion-fixture`, { headers }).then(response => response.json());
+    let feedbackDashboard = await fetch(`${url}?account_id=suggestion-fixture`, { headers }).then(response => readCreatorPayload<DashboardPayload>(response));
     assert.deepEqual(feedbackDashboard.topic_suggestions.items[0].feedback, { my_outcome: 'not_adopted', adopted_count: 0, not_adopted_count: 1 });
     assert.equal((await fetch(feedbackUrl, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ ...feedbackBody, outcome: 'adopted' }) })).status, 200);
-    feedbackDashboard = await fetch(`${url}?account_id=suggestion-fixture`, { headers }).then(response => response.json());
+    feedbackDashboard = await fetch(`${url}?account_id=suggestion-fixture`, { headers }).then(response => readCreatorPayload<DashboardPayload>(response));
     assert.deepEqual(feedbackDashboard.topic_suggestions.items[0].feedback, { my_outcome: 'adopted', adopted_count: 1, not_adopted_count: 0 }, 'feedback is idempotently updated for the same account/user/evidence');
     assert.equal((await fetch(feedbackUrl, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ ...feedbackBody, evidence_id: '0'.repeat(32) }) })).status, 409, 'stale or foreign evidence cannot be attributed');
     assert.equal((await fetch(feedbackUrl, { method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ ...feedbackBody, outcome: 'invented' }) })).status, 400);
@@ -174,9 +206,19 @@ try {
       }),
     });
     assert.equal(deniedTopicSourceResponse.status, 403, 'source attribution checks creator-data permission independently of topic:create');
-  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
-  console.log('Creator topic suggestions passed: sample gates, freshness, age bands, deterministic evidence fingerprints, scoped feedback, atomic topic attribution/rollback, stale evidence rejection and ordinary-topic compatibility.');
+  // The outer cleanup also runs when the server fails to start.
 } finally {
-  db.close();
-  rmSync(root, { recursive: true, force: true });
+  try {
+    if (server?.listening) {
+      await new Promise<void>((resolve, reject) => server?.close(error => error ? reject(error) : resolve()));
+    }
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      clearPermissionCache?.();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 }
+}), 120_000);

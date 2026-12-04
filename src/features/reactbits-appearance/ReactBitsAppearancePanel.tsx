@@ -1,4 +1,4 @@
-import { ChangeEvent, useState } from 'react';
+import { ChangeEvent, useEffect, useRef, useState } from 'react';
 import { Download, RotateCcw, Save, Upload } from 'lucide-react';
 import { reactBitsPresets } from './presets';
 import { useReactBitsAppearanceStore } from '@/store/reactBitsAppearanceStore';
@@ -43,8 +43,38 @@ export function ReactBitsAppearancePanel() {
   const exportConfig = useReactBitsAppearanceStore((state) => state.exportConfig);
   const importConfig = useReactBitsAppearanceStore((state) => state.importConfig);
   const [importMessage, setImportMessage] = useState('');
+  const [saveFeedback, setSaveFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [saveLocked, setSaveLocked] = useState(false);
+  const saveLockedRef = useRef(false);
+  const saveLockTimerRef = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (saveLockTimerRef.current !== null) window.clearTimeout(saveLockTimerRef.current);
+  }, []);
+  useEffect(() => {
+    setSaveFeedback(null);
+  }, [draft]);
   const valueAt = (path: string) => path.split('.').reduce<unknown>((item, key) => (item as Record<string, unknown>)[key], draft);
   const onImport = (event: ChangeEvent<HTMLInputElement>) => { const file = event.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => setImportMessage(importConfig(String(reader.result || '')) ? '配置已载入预览，请点击保存后应用。' : '配置格式无效，未导入。'); reader.readAsText(file); };
+  const onSaveAppearance = () => {
+    if (saveLockedRef.current) return;
+    saveLockedRef.current = true;
+    setSaveLocked(true);
+    try {
+      saveLockTimerRef.current = window.setTimeout(() => {
+        saveLockedRef.current = false;
+        saveLockTimerRef.current = null;
+        setSaveLocked(false);
+      }, 500);
+      save();
+      setSaveFeedback({ type: 'success', message: '外观与动效已保存到本机，并已应用到系统。' });
+    } catch {
+      if (saveLockTimerRef.current === null) {
+        saveLockedRef.current = false;
+        setSaveLocked(false);
+      }
+      setSaveFeedback({ type: 'error', message: '保存失败；当前预览草稿已保留，尚未应用。请检查浏览器本机存储权限后重试。' });
+    }
+  };
   const onExport = () => { const blob = new Blob([exportConfig()], { type: 'application/json' }); const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = 'xmt-reactbits-appearance.json'; link.click(); URL.revokeObjectURL(link.href); };
   const pageLabels: Record<string, string> = { login: '登录页', home: '首页', topics: '选题', creator: 'Creator', analytics: 'Analytics', dailyReport: '日报', workflow: 'Workflow', editor: 'Editor' };
   return <section aria-labelledby="reactbits-appearance-title" className="mt-8 space-y-5 border-t border-studio-border-soft pt-6">
@@ -55,6 +85,8 @@ export function ReactBitsAppearancePanel() {
     <details className="rounded-2xl border border-studio-border-soft p-4"><summary className="cursor-pointer text-sm font-semibold text-studio-text-primary">高级设置</summary><div className="mt-4 grid gap-4 md:grid-cols-2">{fields.map(([path, label, options]) => <label key={path} className="text-sm text-studio-text-secondary"><span className="mb-2 block font-medium">{label}</span><select id={`appearance-${path.replace('.', '-')}`} aria-label={label} value={String(valueAt(path))} onChange={(event) => setDraftField(path, event.target.value)} className="w-full rounded-xl border border-studio-border-soft bg-studio-app-bg px-3 py-2.5 text-studio-text-primary">{options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label>)}</div></details>
     <ReactBitsAppearancePreviewProvider config={draft}><div className="grid gap-4 xl:grid-cols-2"><PreviewSurface theme="dark" /><PreviewSurface theme="light" /></div></ReactBitsAppearancePreviewProvider>
     {import.meta.env.DEV && <ReactBitsCompatibilityMatrix config={draft} />}
-    <div className="flex flex-wrap gap-3"><button type="button" onClick={save} className="inline-flex items-center gap-2 rounded-xl bg-studio-primary-button px-4 py-2.5 text-sm font-semibold text-white"><Save className="h-4 w-4" />保存外观与动效</button><button type="button" onClick={reset} className="inline-flex items-center gap-2 rounded-xl border border-studio-border-soft px-4 py-2.5 text-sm text-studio-text-secondary"><RotateCcw className="h-4 w-4" />恢复默认</button><button type="button" onClick={onExport} className="inline-flex items-center gap-2 rounded-xl border border-studio-border-soft px-4 py-2.5 text-sm text-studio-text-secondary"><Download className="h-4 w-4" />导出配置</button><label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-studio-border-soft px-4 py-2.5 text-sm text-studio-text-secondary"><Upload className="h-4 w-4" />导入配置<input aria-label="导入外观配置文件" className="hidden" type="file" accept="application/json" onChange={onImport} /></label></div>{importMessage && <p role="status" className="text-xs text-studio-text-muted">{importMessage}</p>}
+    <div className="flex flex-wrap gap-3"><button type="button" onClick={onSaveAppearance} disabled={saveLocked} className="inline-flex items-center gap-2 rounded-xl bg-studio-primary-button px-4 py-2.5 text-sm font-semibold text-white disabled:cursor-wait disabled:opacity-60"><Save className="h-4 w-4" />保存外观与动效</button><button type="button" onClick={reset} className="inline-flex items-center gap-2 rounded-xl border border-studio-border-soft px-4 py-2.5 text-sm text-studio-text-secondary"><RotateCcw className="h-4 w-4" />恢复默认</button><button type="button" onClick={onExport} className="inline-flex items-center gap-2 rounded-xl border border-studio-border-soft px-4 py-2.5 text-sm text-studio-text-secondary"><Download className="h-4 w-4" />导出配置</button><label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-studio-border-soft px-4 py-2.5 text-sm text-studio-text-secondary"><Upload className="h-4 w-4" />导入配置<input aria-label="导入外观配置文件" className="hidden" type="file" accept="application/json" onChange={onImport} /></label></div>
+    {saveFeedback ? <p role={saveFeedback.type === 'error' ? 'alert' : 'status'} aria-live={saveFeedback.type === 'error' ? 'assertive' : 'polite'} className={`rounded-xl border px-3 py-2 text-sm ${saveFeedback.type === 'error' ? 'border-studio-coral/30 bg-studio-coral/10 text-studio-coral-contrast' : 'border-studio-success/30 bg-studio-success-soft text-studio-success-contrast'}`}>{saveFeedback.message}</p> : null}
+    {importMessage && <p role="status" className="text-xs text-studio-text-muted">{importMessage}</p>}
   </section>;
 }

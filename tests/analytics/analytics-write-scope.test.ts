@@ -3,17 +3,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('analytics writes are restricted to the associated publication scope', async () => withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-analytics-write-scope-'));
 process.env.XMT_DB_PATH = path.join(directory, 'analytics.db');
 process.env.JWT_SECRET = 'analytics-write-scope-test-secret';
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let server: Server | undefined;
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+try {
+const database = await import('../../api/database/db.js');
+closeDatabase = database.closeDatabase;
 const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 const { default: analyticsRoutes } = await import('../../api/routes/analytics.js');
 
-await initDatabase();
+await database.initDatabase();
 const ownerId = await executeInsert(
   `INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,1,0)`,
   ['analytics-owner', 'unused', 'analytics-owner@example.invalid', 'admin', 'Analytics Owner'],
@@ -50,9 +58,13 @@ const contributorPublishingId = await executeInsert(
 const app = express();
 app.use(express.json());
 app.use('/api/analytics', analyticsRoutes);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/analytics`;
 const headers = {
@@ -61,26 +73,35 @@ const headers = {
 };
 const payload = { views: 10, likes: 2, shares: 1, comments: 3 };
 
-try {
+  const deniedRead = await fetch(`${base}/monthly`, { headers });
+  assert.equal(deniedRead.status, 403, 'analytics:view remains required for private reads');
+  assert.equal(deniedRead.headers.get('cache-control'), 'no-store', 'permission failures are not cached');
+
   const forbidden = await fetch(base, {
     method: 'POST', headers, body: JSON.stringify({ ...payload, publishing_id: ownerPublishingId }),
   });
   assert.equal(forbidden.status, 403, 'analytics:create must not bypass publication topic scope');
+  assert.equal((await forbidden.json() as { success?: boolean; code?: string }).code, 'PERMISSION_DENIED');
 
   const invalidMetric = await fetch(base, {
     method: 'POST', headers, body: JSON.stringify({ ...payload, publishing_id: contributorPublishingId, views: -1 }),
   });
   assert.equal(invalidMetric.status, 400);
+  assert.equal((await invalidMetric.json() as { success?: boolean; code?: string }).code, 'VALIDATION_ERROR');
 
   const oldTopicGrainWrite = await fetch(base, {
     method: 'POST', headers, body: JSON.stringify({ ...payload, topic_id: contributorTopicId, data_date: '2026-09-15' }),
   });
   assert.equal(oldTopicGrainWrite.status, 400, 'legacy topic/date writes must not create another metric source');
+  assert.equal((await oldTopicGrainWrite.json() as { success?: boolean }).success, false);
 
   const created = await fetch(base, {
     method: 'POST', headers, body: JSON.stringify({ ...payload, publishing_id: contributorPublishingId }),
   });
   assert.equal(created.status, 200);
+  const createdBody = await created.json() as { success?: boolean; data?: { message?: string } };
+  assert.equal(createdBody.success, true);
+  assert.equal(createdBody.data?.message, '手工补充数据已保存到发布记录');
   const updated = await fetch(base, {
     method: 'POST', headers, body: JSON.stringify({ publishing_id: contributorPublishingId, views: 25 }),
   });
@@ -94,7 +115,14 @@ try {
     'new manual entries must not create topic-grain analytics rows');
   console.log('analytics write scope and validation tests passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  closeDatabase();
-  fs.rmSync(directory, { recursive: true, force: true });
+  try {
+    if (server?.listening) await new Promise<void>((resolve, reject) => server?.close((error) => error ? reject(error) : resolve()));
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
 }
+}), 60_000);

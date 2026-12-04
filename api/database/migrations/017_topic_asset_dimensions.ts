@@ -1,3 +1,4 @@
+import { BJT_SQLITE_OFFSET_MODIFIER } from '../../../shared/time/index.js';
 import type { DatabaseMigration } from './types';
 
 export const topicAssetDimensionsMigration: DatabaseMigration = {
@@ -12,7 +13,7 @@ export const topicAssetDimensionsMigration: DatabaseMigration = {
       value TEXT NOT NULL CHECK(length(trim(value)) BETWEEN 1 AND 80),
       normalized_value TEXT NOT NULL,
       created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-      created_at DATETIME NOT NULL DEFAULT (datetime('now', '+8 hours')),
+      created_at DATETIME NOT NULL DEFAULT (datetime('now', '${BJT_SQLITE_OFFSET_MODIFIER}')),
       UNIQUE(topic_id, dimension_type, normalized_value)
     )`);
     await executor.execute(`CREATE INDEX IF NOT EXISTS idx_topic_asset_dimensions_lookup

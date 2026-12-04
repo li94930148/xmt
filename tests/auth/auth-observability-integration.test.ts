@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 import { AuthEventService } from '../../api/modules/auth/events/auth-event.service.js';
 import { AuthMetricsService } from '../../api/modules/auth/events/auth-metrics.service.js';
 import { MemoryAuthMetricsExporter } from '../../api/modules/auth/events/auth-metrics.memory.js';
@@ -13,6 +15,7 @@ import {
   type OpenTelemetryMeterAdapter,
 } from '../../api/modules/auth/metrics/otel/opentelemetry-auth.exporter.js';
 
+test('auth observability exporters and scrape endpoint preserve privacy controls', async () => withSanitizedTestEnvironment(async () => {
 const memory = new MemoryAuthMetricsExporter();
 const prometheus = new PrometheusAuthMetricsExporter('xmt-test-1');
 const collectorCalls: Array<{ name: string; value: number; labels: Readonly<Record<string, string>> }> = [];
@@ -45,13 +48,23 @@ async function requestEndpoint(allowedCidrs: readonly string[], enabled = true) 
   const app = express();
   app.use('/internal/metrics/auth', createAuthMetricsHttpRouter(prometheus, { enabled, allowedCidrs }));
   const server = http.createServer(app);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
   try {
+    await new Promise<void>((resolve, reject) => {
+      const onError = (error: Error) => reject(error);
+      server.once('error', onError);
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', onError);
+        resolve();
+      });
+    });
+    const address = server.address();
+    assert.ok(address && typeof address !== 'string');
     return await fetch(`http://127.0.0.1:${address.port}/internal/metrics/auth`);
   } finally {
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    if (server.listening) {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
   }
 }
 
@@ -72,3 +85,4 @@ assert.match(alertRules, /severity: critical/);
 assert.match(alertRules, /auth\.token\.reuse_detected/);
 
 console.log('Auth observability integration tests passed');
+}), 60_000);

@@ -7,6 +7,7 @@ import { Topic, User } from '../types';
 import { useThemeStyles } from '../hooks/useThemeStyles';
 import { STATUS_COLORS, STATUS_TEXT } from '../constants';
 import { formatBeijingDate } from '../lib/utils';
+import { dateKeyBjt } from '../../shared/time/index.js';
 import { celebrateMilestone } from '../utils/confetti';
 import { getKanbanTopicDestination } from '../platform/kanban-navigation';
 import { getPlatformLabel } from '../platform/platform-labels';
@@ -200,7 +201,7 @@ export default function Kanban() {
                               {topic.assignee_name || '未分配'}
                             </span>
                             {topic.deadline && (
-                              <span className={new Date(topic.deadline) < new Date() ? 'text-studio-coral-contrast' : styles.textMuted}>
+                              <span className={topic.deadline.slice(0, 10) < dateKeyBjt() ? 'text-studio-coral-contrast' : styles.textMuted}>
                                 {formatBeijingDate(topic.deadline)}
                               </span>
                             )}

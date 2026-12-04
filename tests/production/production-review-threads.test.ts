@@ -3,7 +3,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('production review threads preserve version and permission semantics', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-production-review-'));
 process.env.XMT_DB_PATH = path.join(directory, 'review.db');
 process.env.JWT_SECRET = 'production-review-test-secret';
@@ -82,13 +86,19 @@ try {
     version: 'v1.0', kind: 'comment', anchor, summary: '请核对这段表述。',
   });
   assert.equal(commentCreated.status, 201);
-  const commentId = Number((await commentCreated.json() as { id: number }).id);
+  const commentCreatedBody = await commentCreated.json() as { success?: boolean; data?: { id: number }; id: number };
+  assert.equal(commentCreatedBody.success, true);
+  assert.equal(commentCreatedBody.data?.id, commentCreatedBody.id);
+  const commentId = Number(commentCreatedBody.id);
   const suggestionCreated = await request(base, memberToken, 'POST', {
     version: 'v1.0', kind: 'suggestion', anchor,
     summary: '改成更易懂的表述。', proposed_text: '建议后的句子',
   });
   assert.equal(suggestionCreated.status, 201);
-  const suggestionId = Number((await suggestionCreated.json() as { id: number }).id);
+  const suggestionCreatedBody = await suggestionCreated.json() as { success?: boolean; data?: { id: number }; id: number };
+  assert.equal(suggestionCreatedBody.success, true);
+  assert.equal(suggestionCreatedBody.data?.id, suggestionCreatedBody.id);
+  const suggestionId = Number(suggestionCreatedBody.id);
   const keyedSuggestionCreated = await request(base, memberToken, 'POST', {
     version: 'v1.0', kind: 'suggestion', anchor,
     summary: '这条建议用于状态幂等回归。', proposed_text: '幂等回归后的句子',
@@ -132,10 +142,15 @@ try {
   const keyedThreadStatusBody = await keyedThreadStatus.json() as { status: string; threadId: number };
   assert.equal(keyedThreadStatusBody.status, 'applied');
   assert.equal(keyedThreadStatusBody.threadId, concurrentThreadResults[0].id);
-  assert.deepEqual(await request(keyedThreadStatusUrl, editorToken).then((response) => response.json()), { status: 'not_found' },
-    'another actor cannot discover the request result');
-  assert.deepEqual(await request(`${base}/requests/${randomUUID()}?fingerprint=${keyedThreadFingerprint}`, memberToken)
-    .then((response) => response.json()), { status: 'not_found' }, 'unknown request IDs safely read as not found');
+  const hiddenThreadStatus = await request(keyedThreadStatusUrl, editorToken).then((response) => response.json()) as { success?: boolean; data?: unknown; status?: string };
+  assert.equal(hiddenThreadStatus.success, true);
+  assert.deepEqual(hiddenThreadStatus.data, { status: 'not_found' });
+  assert.equal(hiddenThreadStatus.status, 'not_found', 'another actor cannot discover the request result');
+  const missingThreadStatus = await request(`${base}/requests/${randomUUID()}?fingerprint=${keyedThreadFingerprint}`, memberToken)
+    .then((response) => response.json()) as { success?: boolean; data?: unknown; status?: string };
+  assert.equal(missingThreadStatus.success, true);
+  assert.deepEqual(missingThreadStatus.data, { status: 'not_found' });
+  assert.equal(missingThreadStatus.status, 'not_found', 'unknown request IDs safely read as not found');
   assert.equal((await request(`${base}/requests/${keyedThreadRequestId}?fingerprint=${'0'.repeat(64)}`, memberToken)).status, 409,
     'status lookup rejects a mismatched payload fingerprint');
 
@@ -164,10 +179,15 @@ try {
 
   const reply = await request(`${base}/${commentId}/replies`, memberToken, 'POST', { content: '我会补充依据。' });
   assert.equal(reply.status, 201);
+  const replyBody = await reply.json() as { success?: boolean; data?: { id: number }; id: number };
+  assert.equal(replyBody.success, true);
+  assert.equal(replyBody.data?.id, replyBody.id);
   const list = await request(base, memberToken);
   assert.equal(list.status, 200);
   assert.equal(list.headers.get('cache-control'), 'no-store', 'successful thread lists are never cached');
-  const listed = (await list.json() as { data: Array<{ id: number; kind: string; anchor_quote: string; replies: Array<{ content: string }> }> }).data;
+  const listBody = await list.json() as { success?: boolean; data: Array<{ id: number; kind: string; anchor_quote: string; replies: Array<{ content: string }> }> };
+  assert.equal(listBody.success, true);
+  const listed = listBody.data;
   assert.equal(listed.length, 5);
   assert.equal(listed.find((thread) => thread.id === commentId)?.replies[0]?.content, '我会补充依据。');
   assert.equal(listed.find((thread) => thread.id === suggestionId)?.anchor_quote, anchor.quote);
@@ -204,10 +224,15 @@ try {
   const appliedStatusBody = await appliedStatus.json() as { status: string; replyId: number };
   assert.equal(appliedStatusBody.status, 'applied');
   assert.equal(appliedStatusBody.replyId, concurrentReplyResults[0].id);
-  assert.deepEqual(await request(statusUrl, outsiderToken).then((response) => response.json()), { status: 'not_found' },
-    'another actor cannot discover the request result');
-  assert.deepEqual(await request(`${keyedReplyUrl}/requests/${randomUUID()}?fingerprint=${fingerprint}`, memberToken)
-    .then((response) => response.json()), { status: 'not_found' }, 'unknown request IDs safely read as not found');
+  const outsiderReplyStatus = await request(statusUrl, outsiderToken).then((response) => response.json()) as { success?: boolean; data?: unknown; status?: string };
+  assert.equal(outsiderReplyStatus.success, true);
+  assert.deepEqual(outsiderReplyStatus.data, { status: 'not_found' });
+  assert.equal(outsiderReplyStatus.status, 'not_found', 'another actor cannot discover the request result');
+  const missingReplyStatus = await request(`${keyedReplyUrl}/requests/${randomUUID()}?fingerprint=${fingerprint}`, memberToken)
+    .then((response) => response.json()) as { success?: boolean; data?: unknown; status?: string };
+  assert.equal(missingReplyStatus.success, true);
+  assert.deepEqual(missingReplyStatus.data, { status: 'not_found' });
+  assert.equal(missingReplyStatus.status, 'not_found', 'unknown request IDs safely read as not found');
   assert.equal((await request(`${keyedReplyUrl}/requests/${keyedReplyId}?fingerprint=${'0'.repeat(64)}`, memberToken)).status, 409,
     'status lookup rejects a mismatched content fingerprint');
 
@@ -242,6 +267,10 @@ try {
   assert.equal(memberAccept.status, 403, 'comment permission alone cannot accept a content change');
   const accepted = await request(`${base}/${suggestionId}/status`, editorToken, 'PATCH', { status: 'accepted' });
   assert.equal(accepted.status, 200);
+  const acceptedBody = await accepted.json() as { success?: boolean; data?: { message: string }; message?: string };
+  assert.equal(acceptedBody.success, true);
+  assert.deepEqual(acceptedBody.data, { message: '建议已接受' });
+  assert.equal(acceptedBody.message, '建议已接受');
   const staleAccept = await request(`${base}/${suggestionId}/status`, editorToken, 'PATCH', { status: 'rejected' });
   assert.equal(staleAccept.status, 409, 'a suggestion can be processed only once');
 
@@ -262,11 +291,19 @@ try {
   const appliedTransition = await request(keyedStatusReadUrl, editorToken);
   assert.equal(appliedTransition.status, 200);
   assert.equal(appliedTransition.headers.get('cache-control'), 'no-store', 'status request verification is never cached');
-  assert.deepEqual(await appliedTransition.json(), { status: 'applied', appliedStatus: 'accepted' });
-  assert.deepEqual(await request(keyedStatusReadUrl, memberToken).then((response) => response.json()), { status: 'not_found' },
-    'status receipts are isolated to the actor who issued the request');
-  assert.deepEqual(await request(`${keyedStatusUrl}-requests/${randomUUID()}?status=accepted`, editorToken).then((response) => response.json()), { status: 'not_found' },
-    'unknown status request IDs are safe to verify');
+  const appliedTransitionBody = await appliedTransition.json() as { success?: boolean; data?: unknown; status?: string; appliedStatus?: string };
+  assert.equal(appliedTransitionBody.success, true);
+  assert.deepEqual(appliedTransitionBody.data, { status: 'applied', appliedStatus: 'accepted' });
+  assert.equal(appliedTransitionBody.status, 'applied');
+  assert.equal(appliedTransitionBody.appliedStatus, 'accepted');
+  const hiddenTransitionBody = await request(keyedStatusReadUrl, memberToken).then((response) => response.json()) as { success?: boolean; data?: unknown; status?: string };
+  assert.equal(hiddenTransitionBody.success, true);
+  assert.deepEqual(hiddenTransitionBody.data, { status: 'not_found' });
+  assert.equal(hiddenTransitionBody.status, 'not_found', 'status receipts are isolated to the actor who issued the request');
+  const missingTransitionBody = await request(`${keyedStatusUrl}-requests/${randomUUID()}?status=accepted`, editorToken).then((response) => response.json()) as { success?: boolean; data?: unknown; status?: string };
+  assert.equal(missingTransitionBody.success, true);
+  assert.deepEqual(missingTransitionBody.data, { status: 'not_found' });
+  assert.equal(missingTransitionBody.status, 'not_found', 'unknown status request IDs are safe to verify');
   assert.equal((await request(`${keyedStatusUrl}-requests/${keyedStatusRequestId}?status=rejected`, editorToken)).status, 409,
     'status verification rejects a request ID reused with a different target');
   assert.equal((await request(keyedStatusUrl, memberToken, 'PATCH', { status: 'accepted', client_request_id: keyedStatusRequestId })).status, 403,
@@ -321,3 +358,6 @@ try {
   await database.closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

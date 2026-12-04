@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config as loadDotenv, parse as parseDotenv } from 'dotenv';
+import { DEPRECATED_ENVIRONMENT_ALIASES } from './environment-manifest.js';
 
 export type RuntimeEnvironmentSource = 'runtime_env_file' | 'pm2_process_env' | 'development_env';
 
@@ -10,11 +11,17 @@ export type RuntimeEnvironmentMetadata = {
   runtimeEnvFile: string | null;
 };
 
-const RUNTIME_ENV_KEYS = /^(XMT_[A-Z0-9_]+|ALLOWED_ORIGINS|CORS_ORIGINS|NODE_ENV|HOST|PORT|TRUST_PROXY)$/;
+const RUNTIME_ENV_KEYS = /^(XMT_[A-Z0-9_]+|ALLOWED_ORIGINS|CORS_ORIGINS|DATABASE_PATH|DATABASE_URL|BACKUP_DIR|NODE_ENV|HOST|PORT|TRUST_PROXY)$/;
 let metadata: RuntimeEnvironmentMetadata | null = null;
 
 function defaultSource(env: NodeJS.ProcessEnv): RuntimeEnvironmentSource {
   return env.NODE_ENV === 'production' ? 'pm2_process_env' : 'development_env';
+}
+
+function warnDeprecatedEnvironmentAliases(env: NodeJS.ProcessEnv) {
+  for (const { name, replacement } of DEPRECATED_ENVIRONMENT_ALIASES) {
+    if (env[name]) console.warn(`[RuntimeEnv] ${name} is deprecated; use ${replacement}.`);
+  }
 }
 
 function fail(message: string): never {
@@ -60,6 +67,7 @@ export function loadRuntimeEnvironment(env: NodeJS.ProcessEnv = process.env): Ru
   const configuredPath = env.XMT_RUNTIME_ENV_FILE?.trim();
   const loadedAt = new Date().toISOString();
   if (!configuredPath) {
+    warnDeprecatedEnvironmentAliases(env);
     metadata = { source: defaultSource(env), loadedAt, runtimeEnvFile: null };
     return metadata;
   }
@@ -71,6 +79,7 @@ export function loadRuntimeEnvironment(env: NodeJS.ProcessEnv = process.env): Ru
   // unrelated process state such as PATH, HOME, or PM2 bookkeeping variables.
   for (const [key, value] of Object.entries(parsed)) env[key] = value;
   env.XMT_RUNTIME_ENV_FILE = resolvedPath;
+  warnDeprecatedEnvironmentAliases(env);
   metadata = { source: 'runtime_env_file', loadedAt, runtimeEnvFile: resolvedPath };
   return metadata;
 }

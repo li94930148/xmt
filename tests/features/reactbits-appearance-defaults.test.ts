@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import { defaultReactBitsAppearanceConfig, REACT_BITS_APPEARANCE_KEY, type ReactBitsAppearanceConfig } from '../../src/features/reactbits-appearance/types';
 import { reactBitsPresets } from '../../src/features/reactbits-appearance/presets';
 import { useReactBitsAppearanceStore } from '../../src/store/reactBitsAppearanceStore';
@@ -57,6 +57,39 @@ test('启动 hydration 保留既有用户保存的外观，不迁移或覆盖显
     assert.deepEqual(useReactBitsAppearanceStore.getState().config, savedConfig);
     assert.deepEqual(useReactBitsAppearanceStore.getState().draftConfig, savedConfig);
   } finally {
+    if (priorStorage) Object.defineProperty(globalThis, 'localStorage', priorStorage);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  }
+});
+
+test('外观偏好读取失败时保留默认值并记录脱敏告警', () => {
+  const priorStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: () => { throw new Error('private preference payload'); } },
+  });
+  try {
+    const expected = copy(defaultReactBitsAppearanceConfig);
+    useReactBitsAppearanceStore.setState({ config: copy(expected), draftConfig: copy(expected) });
+    useReactBitsAppearanceStore.getState().hydrate();
+
+    assert.deepEqual(useReactBitsAppearanceStore.getState().config, expected);
+    assert.deepEqual(useReactBitsAppearanceStore.getState().draftConfig, expected);
+    assert.equal(warn.mock.calls.length, 1);
+    const logLine = String(warn.mock.calls[0][0]);
+    const record = JSON.parse(logLine) as Record<string, unknown>;
+    assert.equal(typeof record.timestamp, 'string');
+    delete record.timestamp;
+    assert.deepEqual(record, {
+      level: 'warn',
+      application: 'xmt-web',
+      event: 'appearance.config_hydration_failed',
+      errorClass: 'Error',
+    });
+    assert.doesNotMatch(logLine, /private preference payload/);
+  } finally {
+    warn.mockRestore();
     if (priorStorage) Object.defineProperty(globalThis, 'localStorage', priorStorage);
     else Reflect.deleteProperty(globalThis, 'localStorage');
   }

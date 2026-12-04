@@ -1,4 +1,5 @@
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
+import { getApiErrorMessage, unwrapApiResponse } from './response';
 
 export type NotificationPreference = {
   id?: number;
@@ -21,15 +22,20 @@ export type NotificationEvent = {
 };
 
 async function readList<T>(response: Response, label: string): Promise<T[]> {
-  const payload = await response.json().catch(() => null) as unknown;
+  const payload: unknown = await response.json().catch(() => null);
+  const fallback = `${label}暂时无法加载，请重试`;
   if (!response.ok) {
-    const message = getUserFacingErrorMessage(payload, `${label}暂时无法加载，请重试`);
-    throw new Error(message);
+    const message = getApiErrorMessage(payload, '');
+    throw new Error(getUserFacingErrorMessage({ message }, fallback));
   }
-  if (!Array.isArray(payload)) {
+  const data = unwrapApiResponse<unknown>(payload, `${label}数据格式异常，请重试`);
+  const rows = Array.isArray(data) ? data : (data && typeof data === 'object' && !Array.isArray(data)
+    ? (data as { data?: unknown }).data
+    : undefined);
+  if (!Array.isArray(rows)) {
     throw new Error(`${label}数据格式异常，请重试`);
   }
-  return payload as T[];
+  return rows as T[];
 }
 
 function notificationPreferenceKey(preference: NotificationPreference) {
@@ -119,8 +125,9 @@ export async function saveNotificationPreferences(
   }
 
   const payload = await response.json().catch(() => null) as unknown;
-  const message = getUserFacingErrorMessage(payload, '通知偏好保存失败，请重试');
-  return { kind: 'rejected', message };
+  const message = getApiErrorMessage(payload, '');
+  const userMessage = getUserFacingErrorMessage({ message }, '通知偏好保存失败，请重试');
+  return { kind: 'rejected', message: userMessage };
 }
 
 export async function getNotificationSettings(
@@ -130,9 +137,9 @@ export async function getNotificationSettings(
 ): Promise<{ preferences: NotificationPreference[]; channels: NotificationChannel[]; events: NotificationEvent[] }> {
   const headers = { Authorization: `Bearer ${token}` };
   const responses = await Promise.all([
-    request(urlFor('/api/notifications/preferences'), { headers }),
-    request(urlFor('/api/notifications/channels'), { headers }),
-    request(urlFor('/api/notifications/events'), { headers }),
+    request(urlFor('/api/notifications/preferences'), { headers, cache: 'no-store' }),
+    request(urlFor('/api/notifications/channels'), { headers, cache: 'no-store' }),
+    request(urlFor('/api/notifications/events'), { headers, cache: 'no-store' }),
   ]);
   const [preferences, channels, events] = await Promise.all([
     readList<NotificationPreference>(responses[0], '通知偏好'),

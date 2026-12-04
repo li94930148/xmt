@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { creatorAgentBindResultRecoveryMigration } from '../../api/database/migrations/053_creator_agent_bind_result_recovery.js';
+import { test } from 'vitest';
 
+test('adds Creator Agent bind-result recovery schema and fails closed on partial conflicts', async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-agent-bind-result-recovery-migration-'));
 const client = createClient({ url: `file:${path.join(directory, 'binding.db')}` });
 
@@ -31,8 +33,8 @@ try {
     /CREATOR_AGENT_BIND_RESULT_RECOVERY_SCHEMA_INVALID|no such column/i,
     'the additive migration fails closed if a conflicting partial table already exists',
   );
-  console.log('Creator Agent bind-result recovery migration test passed.');
 } finally {
   client.close();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+});

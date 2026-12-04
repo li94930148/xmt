@@ -3,6 +3,7 @@ import {
   resolveAuthRolloutRuntimeConfig,
   type AuthRolloutMode,
 } from '../../../config/auth-rollout-runtime.js';
+import { getRuntimeEnvironment } from '../../../config/runtime-environment.js';
 
 export type { AuthRolloutMode } from '../../../config/auth-rollout-runtime.js';
 
@@ -17,7 +18,7 @@ export type AuthRolloutConfig = {
 
 export { parseAuthRolloutUserIds };
 
-export function readAuthRolloutConfig(env: NodeJS.ProcessEnv = process.env): AuthRolloutConfig {
+export function readAuthRolloutConfig(env: NodeJS.ProcessEnv = getRuntimeEnvironment()): AuthRolloutConfig {
   const runtime = resolveAuthRolloutRuntimeConfig(env);
 
   return {

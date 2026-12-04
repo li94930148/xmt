@@ -8,7 +8,9 @@ import {
   MIN_MATERIAL_WORKSPACE_HEIGHT,
 } from '../../src/components/production/materialWorkspace.js';
 import { resolveEditorInsertionSelection } from '../../src/components/editor/editorInsertion.js';
+import { test } from 'vitest';
 
+test('material workspace layout and editor insertion helpers preserve their contracts', () => {
 assert.equal(clampMaterialWorkspaceHeight(10, 1000), MIN_MATERIAL_WORKSPACE_HEIGHT);
 assert.equal(clampMaterialWorkspaceHeight(9999, 1000), 750);
 assert.equal(clampMaterialWorkspaceHeight(DEFAULT_MATERIAL_WORKSPACE_HEIGHT, 1000), DEFAULT_MATERIAL_WORKSPACE_HEIGHT);
@@ -31,3 +33,4 @@ assert.deepEqual(resolveEditorInsertionSelection({ from: 11, to: 11 }, 10), { fr
 assert.equal(canPersistMaterialDraft(false), false, 'read-only materials never persist editor changes');
 assert.equal(canPersistMaterialDraft(true), true, 'editable materials retain autosave');
 console.log('material workspace UI logic tests passed');
+});

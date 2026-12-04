@@ -21,7 +21,12 @@ function readExpandedGroup(pathname: string) {
 }
 
 function persistExpandedGroup(expandedGroup: string | null, pathname: string) {
-  localStorage.setItem(SIDEBAR_STATE_KEY, JSON.stringify({ expandedGroup, pathname }));
+  try {
+    localStorage.setItem(SIDEBAR_STATE_KEY, JSON.stringify({ expandedGroup, pathname }));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 interface SidebarProps {
@@ -43,6 +48,7 @@ export default function Sidebar({
   const authStore = useAuthStore();
   const messageStore = useMessageStore();
   const systemSettings = useAppStore((state) => state.systemSettings);
+  const addNotification = useAppStore((state) => state.addNotification);
   const { loading: permissionLoading, hasAnyPermission, hasAllPermissions } = usePermission();
   const navigate = useNavigate();
   const location = useLocation();
@@ -88,8 +94,10 @@ export default function Sidebar({
     previousLocation.current = { pathname: location.pathname, search: location.search };
     const nextGroup = findNavigationSectionByPath(location.pathname, location.search)?.id ?? null;
     setExpandedGroup(nextGroup);
-    persistExpandedGroup(nextGroup, location.pathname);
-  }, [location.pathname, location.search]);
+    if (!persistExpandedGroup(nextGroup, location.pathname)) {
+      addNotification({ title: '设置未保存到本机', message: '导航分组已在当前页面更新，但浏览器未能保存；刷新后可能恢复先前分组。', type: 'warning' });
+    }
+  }, [addNotification, location.pathname, location.search]);
 
   useEffect(() => {
     if (mobileOpen) mobileCloseButtonRef.current?.focus();
@@ -166,14 +174,18 @@ export default function Sidebar({
               onClick={() => {
                 if (collapsed && !isMobile) {
                   setExpandedGroup(section.id);
-                  persistExpandedGroup(section.id, location.pathname);
+                  if (!persistExpandedGroup(section.id, location.pathname)) {
+                    addNotification({ title: '设置未保存到本机', message: '导航布局已在当前页面更新，但浏览器未能保存；刷新后可能恢复先前布局。', type: 'warning' });
+                  }
                   onToggle();
                   return;
                 }
 
                 const nextGroup = expanded ? null : section.id;
                 setExpandedGroup(nextGroup);
-                persistExpandedGroup(nextGroup, location.pathname);
+                if (!persistExpandedGroup(nextGroup, location.pathname)) {
+                  addNotification({ title: '设置未保存到本机', message: '导航布局已在当前页面更新，但浏览器未能保存；刷新后可能恢复先前布局。', type: 'warning' });
+                }
               }}
               title={section.label}
               aria-label={collapsed && !isMobile

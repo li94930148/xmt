@@ -5,14 +5,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const script = path.join(root, 'scripts/idempotency-receipt-inventory.mjs');
-const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-receipt-inventory-'));
-const databasePath = path.join(directory, 'isolated.db');
-const runSql = (sql) => execFileSync('sqlite3', [databasePath, sql], { encoding: 'utf8' });
+test('idempotency receipt inventory remains read-only, scoped, and fail-closed', async () => withSanitizedTestEnvironment(async () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  const script = path.join(root, 'scripts/idempotency-receipt-inventory.mjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-receipt-inventory-'));
+  const databasePath = path.join(directory, 'isolated.db');
+  const runSql = (sql) => execFileSync('sqlite3', [databasePath, sql], { encoding: 'utf8' });
 
-try {
+  try {
   runSql(`
     CREATE TABLE retrospective_update_request_keys (
       actor_id INTEGER NOT NULL,
@@ -94,7 +97,7 @@ try {
   const malformed = spawnSync(process.execPath, [script, '--db', malformedPath], { encoding: 'utf8' });
   assert.notEqual(malformed.status, 0, 'unexpected receipt schema must fail closed');
 
-  console.log('Idempotency receipt inventory tests passed.');
-} finally {
-  fs.rmSync(directory, { recursive: true, force: true });
-}
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}));

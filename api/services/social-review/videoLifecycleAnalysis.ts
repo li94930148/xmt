@@ -1,4 +1,5 @@
 import { beijingNow, execute, queryAll, queryOne } from '../../database/utils.js';
+import { dateKeyBjt, parseStoredBjt } from '../../../shared/time/index.js';
 
 type MetricPoint = {
   snapshotDate: string;
@@ -11,7 +12,7 @@ type MetricPoint = {
 };
 
 function number(value: unknown) { return Number.isFinite(Number(value)) ? Number(value) : 0; }
-function dateValue(value: unknown) { const date = new Date(String(value || '')); return Number.isNaN(date.getTime()) ? null : date; }
+function dateValue(value: unknown) { return parseStoredBjt(typeof value === 'string' || typeof value === 'number' || value instanceof Date ? value : null); }
 function daysBetween(start: Date, end: Date) { return Math.max(0, Math.floor((end.getTime() - start.getTime()) / 86_400_000)); }
 function growth(current: number, baseline: number) { return baseline > 0 ? (current - baseline) / baseline : null; }
 
@@ -45,7 +46,7 @@ export async function getVideoLifecycle(videoId: number) {
   });
   const publishDate = dateValue(video.publish_time) || dateValue(history[0]?.snapshotDate) || new Date();
   const current: MetricPoint = history.at(-1) || {
-    snapshotDate: new Date().toISOString().slice(0, 10), views: number(video.views), likes: number(video.likes), comments: number(video.comments),
+    snapshotDate: dateKeyBjt(), views: number(video.views), likes: number(video.likes), comments: number(video.comments),
     shares: number(video.shares), collects: number(video.collects), interactionRate: number(video.views) > 0 ? (number(video.likes) + number(video.comments) + number(video.shares) + number(video.collects)) / number(video.views) : 0,
   };
   const firstDay = pointAtOrBefore(history, new Date(publishDate.getTime() + 86_400_000));

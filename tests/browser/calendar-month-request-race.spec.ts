@@ -5,6 +5,7 @@ import { Server as SocketServer } from 'socket.io';
 import { chromium, type Browser, type Locator, type Page } from 'playwright';
 import { createServer as createViteServer } from 'vite';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version as string;
 const admin = { id: 972, username: 'calendar-qa', role: 'admin', name: '日历隔离验收', enabled: true, force_change_password: false };
@@ -20,6 +21,12 @@ const currentYear = Number(todayParts.find((part) => part.type === 'year')?.valu
 const currentMonth = Number(todayParts.find((part) => part.type === 'month')?.value);
 const currentDay = Number(todayParts.find((part) => part.type === 'day')?.value);
 const todayKey = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(currentDay).padStart(2, '0')}`;
+const recoveryFixture = {
+  userId: admin.id,
+  clientRequestId: 'e44efb30-0a02-4d45-9f24-95a56a4f9dc7',
+  payload: { title: '恢复中的日历事件', description: '验证按需加载保留恢复入口', event_date: todayKey, event_type: 'meeting' },
+  phase: 'uncertain',
+};
 const formatCalendarMonth = (date: Date) => `${date.getFullYear()}年${date.getMonth() + 1}月`;
 const previousDate = new Date(currentYear, currentMonth - 1, 0);
 const previousMonthKey = `${previousDate.getFullYear()}-${previousDate.getMonth() + 1}`;
@@ -47,9 +54,15 @@ let releaseDelayedMonth: (() => void) | null = null;
 let delayedMonthRequests = 0;
 
 const app = express();
+const serveProductionBuild = process.env.XMT_CALENDAR_RACE_QA_DIST === '1';
+const distDirectory = fileURLToPath(new URL('../../dist', import.meta.url));
 app.use(express.json());
 app.get('/__qa', (_req, res) => {
   res.type('html').send(`<script>localStorage.setItem('xmt_user',${JSON.stringify(JSON.stringify(admin))});localStorage.setItem('xmt_token','calendar-qa-fixture');localStorage.setItem('xmt_theme','dark');localStorage.setItem('xmt_last_version_seen',${JSON.stringify(version)});location.replace('/calendar');</script>`);
+});
+app.get('/__qa/recovery', (_req, res) => {
+  const serializedRecovery = JSON.stringify(JSON.stringify(recoveryFixture));
+  res.type('html').send(`<script>localStorage.setItem('xmt_user',${JSON.stringify(JSON.stringify(admin))});localStorage.setItem('xmt_token','calendar-qa-fixture');localStorage.setItem('xmt_theme','dark');localStorage.setItem('xmt_last_version_seen',${JSON.stringify(version)});sessionStorage.setItem('xmt:calendar-create-pending:v1:user:${admin.id}',${serializedRecovery});location.replace('/calendar');</script>`);
 });
 app.post('/__qa/delay-month', (req, res) => {
   delayMonthKey = String(req.body?.monthKey || '');
@@ -87,7 +100,7 @@ app.get('/api/calendar', async (req, res) => {
   }
   if (failMonthKey === monthKey) {
     failMonthKey = null;
-    res.status(503).json({ message: '隔离夹具模拟旧月份读取失败' });
+    res.status(503).json({ success: false, code: 'INTERNAL_ERROR', message: '隔离夹具模拟旧月份读取失败' });
     return;
   }
   const data = monthKey === currentMonthKey
@@ -101,15 +114,21 @@ app.get('/api/calendar', async (req, res) => {
     : monthKey === previousMonthKey
       ? [{ id: 1002, title: '上月延迟排期事项', event_date: `${previousMonthLastDate}T10:00:00`, event_type: 'meeting', topic_id: null, creator_id: admin.id }]
       : [];
-  res.json({ data });
+  res.json({ success: true, data });
 });
+app.get('/api/calendar/create-request/:clientRequestId', (_req, res) => res.status(404).json({ message: '尚未找到创建请求' }));
 app.use('/api', (_req, res) => res.json({ success: true, data: {} }));
 
 const server = http.createServer(app);
 const io = new SocketServer(server);
 io.on('connection', () => undefined);
-const vite = await createViteServer({ root: process.cwd(), server: { middlewareMode: true, hmr: { server } }, appType: 'spa', logLevel: 'error' });
-app.use(vite.middlewares);
+const vite = serveProductionBuild ? null : await createViteServer({ root: process.cwd(), server: { middlewareMode: true, hmr: { server } }, appType: 'spa', logLevel: 'error' });
+if (vite) {
+  app.use(vite.middlewares);
+} else {
+  app.use(express.static(distDirectory));
+  app.use((_req, res) => res.sendFile(`${distDirectory}/index.html`));
+}
 const requestedPort = Number(process.env.XMT_BROWSER_MCP_PORT) || 0;
 await new Promise<void>((resolve) => server.listen(requestedPort, '127.0.0.1', resolve));
 const address = server.address();
@@ -357,6 +376,7 @@ let browser: Browser | undefined;
 const errors: string[] = [];
 const businessWrites: string[] = [];
 const businessReads: string[] = [];
+const expectedMissingCreateStatusPath = `/api/calendar/create-request/${recoveryFixture.clientRequestId}`;
 
 async function dropSessionStorageWrite(page: Page, key: string) {
   await page.evaluate((markerKey) => {
@@ -393,11 +413,16 @@ try {
   page.on('console', (message) => {
     if (message.type() !== 'error') return;
     if (expected503Count > 0 && message.text().includes('503')) { expected503Count -= 1; return; }
+    if (message.text().includes(expectedMissingCreateStatusPath) && message.text().includes('404')) return;
     errors.push(message.text());
   });
   await page.goto(`${base}/__qa`);
   await assertCalendarReady(page, 1440);
   await page.getByText('当月排期事项', { exact: true }).waitFor();
+  const initialCalendarDialogModules = await page.evaluate(() => performance.getEntriesByType('resource')
+    .map((entry) => entry.name)
+    .filter((name) => name.includes('CalendarCreateDialog')));
+  assert.deepEqual(initialCalendarDialogModules, [], 'the calendar route does not request its create-dialog module before the user opens it');
   await assertCurrentDateMarker(page, true);
   await assertCalendarEventBadgeContrast(page);
   await assertCalendarEventAccessibleDescriptions(page, 1440, 'dark');
@@ -531,6 +556,8 @@ try {
   await assertCalendarEventMarkers(page, 390);
   await page.getByRole('navigation', { name: '移动主导航' }).waitFor();
   await page.getByRole('button', { name: `${currentMonthFirstDate}，4 项日程` }).click();
+  await page.waitForFunction(() => performance.getEntriesByType('resource')
+    .some((entry) => entry.name.includes('CalendarCreateDialog')));
   for (const label of ['标题 *', '描述', '类型', '关联选题']) {
     assert.equal(await page.getByLabel(label).count(), 1, `calendar event field "${label}" has an associated accessible label`);
   }
@@ -547,6 +574,8 @@ try {
   await page.getByText('浏览器无法保存本次恢复信息，请检查会话存储后重试。', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => sessionStorage.getItem('xmt:calendar-create-pending:v1:user:972')), null, 'a silently dropped calendar recovery marker is not treated as persisted');
   assert.deepEqual(businessWrites, [], 'a silently dropped calendar recovery marker prevents the event-creation request');
+  await eventDialog.getByRole('button', { name: '取消', exact: true }).click();
+  await eventDialog.waitFor({ state: 'detached' });
   await restoreSessionStorageWrite(page);
   await page.screenshot({ path: '/tmp/xmt-calendar-month-race-390.png', fullPage: false });
   await page.setViewportSize({ width: 320, height: 800 });
@@ -559,11 +588,37 @@ try {
   await assertCalendarEventAccessibleDescriptions(page, 320, 'light');
   await assertCalendarTextContrast(page, false);
   await assertCalendarEventMarkers(page, 320);
+
+  const recoveryPage = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce', timezoneId: calendarFixtureTimeZone });
+  const recoveryBusinessWrites: string[] = [];
+  recoveryPage.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith('/api/') && request.method() !== 'GET') recoveryBusinessWrites.push(`${request.method()} ${url.pathname}`);
+  });
+  recoveryPage.on('pageerror', (error) => errors.push(error.message));
+  recoveryPage.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    if (message.text().includes(expectedMissingCreateStatusPath) && message.text().includes('404')) return;
+    errors.push(message.text());
+  });
+  await recoveryPage.clock.install({ time: today });
+  await recoveryPage.goto(`${base}/__qa/recovery`);
+  await assertCalendarReady(recoveryPage, 390);
+  const recoveryDialog = recoveryPage.getByRole('dialog', { name: '创建事件' });
+  await recoveryDialog.waitFor();
+  await recoveryPage.waitForFunction(() => performance.getEntriesByType('resource')
+    .some((entry) => entry.name.includes('CalendarCreateDialog')));
+  assert.equal(await recoveryDialog.getByLabel('标题 *').inputValue(), recoveryFixture.payload.title, 'a recovered creation request retains its original form after lazy loading');
+  await recoveryDialog.getByRole('button', { name: '确认重试创建', exact: true }).waitFor();
+  await recoveryDialog.getByRole('button', { name: '取消', exact: true }).click();
+  await recoveryPage.getByRole('button', { name: '继续处理', exact: true }).waitFor();
+  assert.ok(businessReads.includes(`GET ${expectedMissingCreateStatusPath}`), 'recovery uses a read-only status request to verify the original create request');
+  assert.deepEqual(recoveryBusinessWrites, [], 'opening and closing the recovered calendar dialog issues no create request');
   assert.deepEqual(businessWrites, [], `calendar visual checks must remain read-only: ${businessWrites.join(', ')}`);
   assert.ok(businessReads.length > 0, 'calendar isolated checks issue read-only API GET requests');
   console.log('日历月份读屏语义、跨年播报、六类事件徽标/标记明暗主题对比度、320/390/桌面视口与只读 API 回归通过；旧月份迟到成功/失败响应均未覆盖当前月份，所有日期列未被面板裁切。');
 } finally {
   await browser?.close();
-  await vite.close();
+  await vite?.close();
   await new Promise<void>((resolve) => io.close(() => resolve()));
 }

@@ -1,7 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createBrowserRouter, Navigate, Route, Routes, RouterProvider, useNavigate } from 'react-router-dom';
 import ErrorBoundary from '@/components/ErrorBoundary';
-import Layout from '@/components/Layout';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import RealtimeToast from '@/components/RealtimeToast';
 import RoleGuard from '@/components/RoleGuard';
@@ -15,6 +14,7 @@ import { resolveInitialTheme } from '@/lib/systemSettings';
 import { RouteNavigationGuardProvider } from '@/hooks/useRouteNavigationGuard';
 import { revokeMobileDevice } from '@/api';
 import { apiFetch } from '@/api/transport';
+import { emitClientLog, safeClientErrorClass } from '@/observability/client-logger';
 
 function LogoutRedirect() {
   const navigate = useNavigate();
@@ -26,7 +26,11 @@ function LogoutRedirect() {
     if (handledRef.current) return;
     handledRef.current = true;
     if (isAndroid() && token) {
-      void revokeMobileDevice().catch(() => undefined);
+      void revokeMobileDevice().catch((error) => emitClientLog({
+        event: 'runtime.mobile_device_revoke_failed',
+        level: 'warn',
+        fields: { errorClass: safeClientErrorClass(error) },
+      }));
       void apiFetch('/v1/auth/mobile/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => undefined);
       void nativeRefreshCredentials.clear().catch(() => undefined);
       nativeUserProfile.clear();
@@ -82,6 +86,7 @@ function lazyWithRetry<T extends React.ComponentType<object>>(
 
 const NotFound = lazyWithRetry(() => import('@/pages/NotFound'), 'NotFound');
 const Login = lazyWithRetry(() => import('@/pages/Login'), 'Login');
+const Layout = lazyWithRetry(() => import('@/components/Layout'), 'Layout');
 const Home = lazyWithRetry(() => import('@/pages/Home'), 'Home');
 const MobileHome = lazyWithRetry(() => import('@/pages/mobile/MobileHome'), 'MobileHome');
 const Topics = lazyWithRetry(() => import('@/pages/Topics'), 'Topics');

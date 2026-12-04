@@ -3,17 +3,25 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('resource create rolls back when required audit persistence fails', async () => withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-resource-create-atomic-'));
 process.env.XMT_DB_PATH = path.join(directory, 'resource-create.db');
 process.env.JWT_SECRET = 'resource-create-atomic-isolated-test-secret';
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let server: Server | undefined;
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+try {
+const database = await import('../../api/database/db.js');
+closeDatabase = database.closeDatabase;
 const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 const { default: routes } = await import('../../api/routes/resource-center.js');
 
-await initDatabase();
+await database.initDatabase();
 const adminId = await executeInsert(
   `INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,1,0)`,
   ['resource-create-admin', 'unused', 'resource-create@example.invalid', 'admin', '隔离资料管理员'],
@@ -23,9 +31,13 @@ await execute('INSERT INTO user_roles (user_id,role_id) SELECT ?,id FROM roles W
 const app = express();
 app.use(express.json());
 app.use('/api/resource-center', routes);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/resource-center`;
 const adminHeaders = { Authorization: `Bearer ${signToken({ userId: adminId })}`, 'Content-Type': 'application/json' };
@@ -38,7 +50,6 @@ const payload = {
   source_type: 'manual',
 };
 
-try {
   const beforeCount = Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM resources'))?.count || 0);
   await execute(`
     CREATE TRIGGER reject_resource_create_audit
@@ -83,7 +94,14 @@ try {
   assert.equal((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM pragma_foreign_key_check'))?.count, 0);
   console.log('resource create and audit transaction test passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
-  fs.rmSync(directory, { recursive: true, force: true });
+  try {
+    if (server?.listening) await new Promise<void>((resolve, reject) => server?.close((error) => error ? reject(error) : resolve()));
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
 }
+}), 60_000);

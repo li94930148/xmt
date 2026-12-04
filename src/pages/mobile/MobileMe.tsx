@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 import { changePassword, getMe, updateMyProfile } from '@/api';
 import { AuthRequestError, PasswordChangeRequestError } from '@/api/auth';
 import ConfirmModal from '@/components/common/ConfirmModal';
-import { changelog } from '@/data/changelog';
+import type { ChangelogEntry } from '@/data/changelog-types';
 import { usePermission } from '@/hooks/usePermission';
 import { useRouteNavigationGuard, type RouteNavigationAttempt } from '@/hooks/useRouteNavigationGuard';
 import { useAppStore, useAuthStore } from '@/store';
@@ -87,6 +87,13 @@ export default function MobileMe() {
   const toggleTheme = useAppStore((state) => state.toggleTheme);
   const fontSize = useAppStore((state) => state.fontSize);
   const setFontSize = useAppStore((state) => state.setFontSize);
+  const addNotification = useAppStore((state) => state.addNotification);
+  const handleThemeToggle = () => {
+    if (!toggleTheme()) addNotification({ title: '设置未保存到本机', message: '主题已应用于当前页面，但浏览器未能保存；刷新后可能恢复先前主题。', type: 'warning' });
+  };
+  const handleFontSizeChange = (size: number) => {
+    if (!setFontSize(size)) addNotification({ title: '设置未保存到本机', message: '字号已应用于当前页面，但浏览器未能保存；刷新后可能恢复先前字号。', type: 'warning' });
+  };
   const { hasPermission } = usePermission();
   const [name, setName] = useState(user?.name ?? '');
   const [email, setEmail] = useState(user?.email ?? '');
@@ -116,6 +123,25 @@ export default function MobileMe() {
   } | null>(null);
   const [passwordNavigationNotice, setPasswordNavigationNotice] = useState('');
   const [showChangelog, setShowChangelog] = useState(false);
+  const [changelogEntries, setChangelogEntries] = useState<ChangelogEntry[] | null>(null);
+  const [changelogLoading, setChangelogLoading] = useState(false);
+  const [changelogLoadError, setChangelogLoadError] = useState('');
+  const changelogLoadRequestRef = useRef<Promise<void> | null>(null);
+
+  const loadChangelog = useCallback(() => {
+    if (changelogEntries || changelogLoadRequestRef.current) return;
+
+    setChangelogLoading(true);
+    setChangelogLoadError('');
+    const request = import('@/data/changelog-recent')
+      .then(({ recentChangelogEntries }) => setChangelogEntries(recentChangelogEntries))
+      .catch(() => setChangelogLoadError('更新说明暂时无法加载，请稍后重试。'))
+      .finally(() => {
+        if (changelogLoadRequestRef.current === request) changelogLoadRequestRef.current = null;
+        setChangelogLoading(false);
+      });
+    changelogLoadRequestRef.current = request;
+  }, [changelogEntries]);
 
   useEffect(() => { setName(user?.name ?? ''); setEmail(user?.email ?? ''); }, [user?.email, user?.name]);
   useEffect(() => {
@@ -491,7 +517,7 @@ export default function MobileMe() {
         ) : null}
       </div>
     </section>
-    <section className="overflow-hidden rounded-2xl border border-studio-border-soft bg-studio-surface"><button type="button" aria-pressed={theme === 'dark'} onClick={toggleTheme} className="flex min-h-14 w-full items-center justify-between px-4 text-sm"><span className="inline-flex items-center gap-3">{theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}主题</span><span className="text-studio-text-muted">当前{theme === 'dark' ? '深色' : '浅色'}</span></button><div className={row}><span id="mobile-font-size-label" className="inline-flex items-center gap-3"><SlidersHorizontal className="h-5 w-5" />字体大小</span><div role="group" aria-labelledby="mobile-font-size-label" className="flex gap-1">{[14, 16, 18].map((size) => <button type="button" key={size} aria-pressed={fontSize === size} onClick={() => setFontSize(size)} className={`min-h-10 min-w-10 rounded-lg text-xs ${fontSize === size ? 'bg-studio-primary-button text-white' : 'border border-studio-border-soft'}`}>{size}</button>)}</div></div><button type="button" onClick={() => navigate('/notification-settings')} className={row}><span>消息通知偏好</span><ChevronRight className="h-5 w-5 text-studio-text-muted" /></button></section>
+    <section className="overflow-hidden rounded-2xl border border-studio-border-soft bg-studio-surface"><button type="button" aria-pressed={theme === 'dark'} onClick={handleThemeToggle} className="flex min-h-14 w-full items-center justify-between px-4 text-sm"><span className="inline-flex items-center gap-3">{theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}主题</span><span className="text-studio-text-muted">当前{theme === 'dark' ? '深色' : '浅色'}</span></button><div className={row}><span id="mobile-font-size-label" className="inline-flex items-center gap-3"><SlidersHorizontal className="h-5 w-5" />字体大小</span><div role="group" aria-labelledby="mobile-font-size-label" className="flex gap-1">{[14, 16, 18].map((size) => <button type="button" key={size} aria-pressed={fontSize === size} onClick={() => handleFontSizeChange(size)} className={`min-h-10 min-w-10 rounded-lg text-xs ${fontSize === size ? 'bg-studio-primary-button text-white' : 'border border-studio-border-soft'}`}>{size}</button>)}</div></div><button type="button" onClick={() => navigate('/notification-settings')} className={row}><span>消息通知偏好</span><ChevronRight className="h-5 w-5 text-studio-text-muted" /></button></section>
     <section className="overflow-hidden rounded-2xl border border-studio-border-soft bg-studio-surface">
       <button type="button" disabled={savingPassword || passwordOutcomeUnknown} onClick={() => setShowPassword((value) => !value)} aria-expanded={showPassword} className="flex min-h-14 w-full items-center justify-between px-4 text-sm disabled:opacity-50">
         <span className="inline-flex items-center gap-3"><Lock className="h-5 w-5" />账号安全</span>
@@ -512,13 +538,24 @@ export default function MobileMe() {
           {passwordNotice ? <p role={passwordOutcomeUnknown ? 'alert' : 'status'} className="text-sm text-studio-text-secondary">{passwordNotice}</p> : null}
         </form>
       ) : null}
-      <button type="button" aria-expanded={showChangelog} onClick={() => setShowChangelog((value) => !value)} className={row}>
+      <button type="button" aria-expanded={showChangelog} onClick={() => {
+        const next = !showChangelog;
+        setShowChangelog(next);
+        if (next) loadChangelog();
+      }} className={row}>
         <span className="inline-flex items-center gap-3"><History className="h-5 w-5" />更新说明</span>
         <ChevronRight className="h-5 w-5 text-studio-text-muted" />
       </button>
       {showChangelog ? (
         <div className="space-y-3 border-t border-studio-border-soft p-4">
-          {changelog.slice(0, 3).map((entry) => (
+          {changelogLoading ? <p role="status" className="text-sm text-studio-text-muted">正在加载更新说明…</p> : null}
+          {changelogLoadError ? (
+            <div role="alert" className="space-y-2 text-sm text-studio-text-secondary">
+              <p>{changelogLoadError}</p>
+              <button type="button" onClick={loadChangelog} className="min-h-10 font-medium text-studio-primary hover:underline">重新加载更新说明</button>
+            </div>
+          ) : null}
+          {changelogEntries?.map((entry) => (
             <article key={entry.version}>
               <p className="text-sm font-medium">v{entry.version} · {entry.title}</p>
               <p className="mt-1 text-xs text-studio-text-muted">{entry.date}</p>

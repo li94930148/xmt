@@ -1,6 +1,7 @@
 import { readAuthRolloutConfig, type AuthRolloutMode } from './auth-rollout.config.js';
 import { AuthRolloutService } from './auth-rollout.service.js';
 import { resolveAuthRolloutRuntimeConfig } from '../../../config/auth-rollout-runtime.js';
+import { getRuntimeEnvironment } from '../../../config/runtime-environment.js';
 
 export type LoginRolloutDecision = {
   mode: 'legacy' | 'v1-web';
@@ -21,7 +22,7 @@ export type LoginRolloutPolicyConfig = {
   allowlistedUserIds: ReadonlySet<number>;
 };
 
-export function readLoginRolloutPolicyConfig(env: NodeJS.ProcessEnv = process.env): LoginRolloutPolicyConfig {
+export function readLoginRolloutPolicyConfig(env: NodeJS.ProcessEnv = getRuntimeEnvironment()): LoginRolloutPolicyConfig {
   const runtime = resolveAuthRolloutRuntimeConfig(env);
   const rollout = readAuthRolloutConfig(env);
   return {
@@ -61,6 +62,6 @@ export class LoginRolloutPolicy {
   }
 }
 
-export function createLoginRolloutPolicy(env: NodeJS.ProcessEnv = process.env) {
+export function createLoginRolloutPolicy(env: NodeJS.ProcessEnv = getRuntimeEnvironment()) {
   return new LoginRolloutPolicy(readLoginRolloutPolicyConfig(env));
 }

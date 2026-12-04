@@ -1,4 +1,4 @@
-import { ActionButton } from '@/components/studio';
+import HomeActionButton from './HomeActionButton';
 import { buildHomeCrossModuleMetrics, type HomeCrossModuleOptions, type HomeCrossModuleSummary } from '@/lib/homeCrossModuleOverview';
 
 type HomeCrossModuleOverviewProps = HomeCrossModuleOptions & {
@@ -28,7 +28,7 @@ export default function HomeCrossModuleOverview({
   return <section aria-label="跨模块待处理事项" data-testid="home-cross-module-overview" className={compact ? 'mt-3' : 'border-b border-studio-border-soft px-3 pb-3'}>
     <h3 className="mb-2 px-1 text-xs font-semibold text-studio-text-secondary">跨模块待处理</h3>
     <div className="flex flex-wrap gap-2">
-      {metrics.map((metric) => <ActionButton
+      {metrics.map((metric) => <HomeActionButton
         key={metric.id}
         data-testid="home-cross-module-metric"
         type="button"
@@ -39,7 +39,7 @@ export default function HomeCrossModuleOverview({
       >
         <span className="font-medium text-studio-text-secondary">{metric.label}</span>
         <span aria-hidden="true" className="xmt-data-number font-semibold text-studio-text-primary">{metric.count}</span>
-      </ActionButton>)}
+      </HomeActionButton>)}
     </div>
     <p className="mt-2 text-[11px] leading-snug text-studio-text-muted">
       {summary.scope === 'personal'

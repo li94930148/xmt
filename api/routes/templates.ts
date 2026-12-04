@@ -1,12 +1,13 @@
-import express from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
 import { createHash } from 'node:crypto';
 import { beijingNow, queryOne, queryAll, execute, executeInsert, runInTransaction } from '../database/utils';
 import { authenticate } from '../middleware/auth';
+import { noStoreResponse } from '../middleware/no-store';
 import { requirePermission } from '../middleware/permissions';
-import { sendSafeServerError } from '../utils/response';
+import { sendError, sendSafeServerError, sendSuccess } from '../utils/response';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 const REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 const mutationOperations = new Set(['create', 'update', 'delete']);
@@ -137,10 +138,10 @@ router.get('/', authenticate, async (_req, res) => {
       ORDER BY t.is_default DESC, t.created_at DESC
     `);
 
-    res.json({ data: templates.map((template) => ({
+    return sendSuccess(res, templates.map((template) => ({
       ...template,
       base_fingerprint: topicTemplateBaseFingerprint(template),
-    })) });
+    })));
   } catch (error) { sendSafeServerError(res, '获取模板列表失败', 'templates:list', error); }
 });
 
@@ -156,7 +157,7 @@ router.get('/requests/:requestId', authenticate, requirePermission('system:templ
     || !SHA256_PATTERN.test(requestFingerprint)
     || (operation === 'create' && rawTargetId !== undefined)
     || (operation !== 'create' && (!Number.isSafeInteger(targetId) || Number(targetId) <= 0))) {
-    return res.status(400).json({ message: '模板写入核实参数无效' });
+    return sendError(res, '模板写入核实参数无效', 400, 'VALIDATION_ERROR');
   }
 
   try {
@@ -171,23 +172,21 @@ router.get('/requests/:requestId', authenticate, requirePermission('system:templ
       [requestId],
     );
     if (!receipt) {
-      if (operation === 'create') return res.json({ data: { state: 'not_found' } });
+      if (operation === 'create') return sendSuccess(res, { state: 'not_found' });
       const target = await queryOne<{ id: number }>('SELECT id FROM topic_templates WHERE id=?', [targetId]);
-      return res.json({ data: { state: target ? 'not_found' : 'target_missing' } });
+      return sendSuccess(res, { state: target ? 'not_found' : 'target_missing' });
     }
     if (Number(receipt.actor_id) !== Number(req.user?.id)) {
-      return res.json({ data: { state: 'not_found' } });
+      return sendSuccess(res, { state: 'not_found' });
     }
     if (receipt.operation !== operation
       || (targetId !== null && Number(receipt.target_template_id) !== targetId)
       || receipt.request_fingerprint !== requestFingerprint) {
-      return res.json({ data: { state: 'conflict' } });
+      return sendSuccess(res, { state: 'conflict' });
     }
-    return res.json({
-      data: {
-        state: 'processed',
-        ...(operation === 'create' ? { target_id: Number(receipt.target_template_id) } : {}),
-      },
+    return sendSuccess(res, {
+      state: 'processed',
+      ...(operation === 'create' ? { target_id: Number(receipt.target_template_id) } : {}),
     });
   } catch (error) { sendSafeServerError(res, '核实模板写入结果失败', 'templates:mutation-status', error); }
 });
@@ -195,20 +194,20 @@ router.get('/requests/:requestId', authenticate, requirePermission('system:templ
 router.post('/', authenticate, requirePermission('system:template'), async (req, res) => {
   try {
     const normalized = normalizeCreatePayload(req.body || {});
-    if (!normalized.payload) return res.status(400).json({ message: normalized.error });
+    if (!normalized.payload) return sendError(res, normalized.error || '模板参数无效', 400, 'VALIDATION_ERROR');
     const payload = normalized.payload;
     const rawRequestId = req.body?.client_request_id;
     const hasRequestId = rawRequestId !== undefined;
     const requestId = typeof rawRequestId === 'string' ? rawRequestId.trim().toLowerCase() : '';
-    if (hasRequestId && !REQUEST_ID_PATTERN.test(requestId)) return res.status(400).json({ message: '模板请求编号无效' });
+    if (hasRequestId && !REQUEST_ID_PATTERN.test(requestId)) return sendError(res, '模板请求编号无效', 400, 'VALIDATION_ERROR');
     if (!hasRequestId) {
-      if (req.body?.request_fingerprint !== undefined) return res.status(400).json({ message: '模板请求编号缺失' });
+      if (req.body?.request_fingerprint !== undefined) return sendError(res, '模板请求编号缺失', 400, 'VALIDATION_ERROR');
       const templateId = await executeInsert(
         `INSERT INTO topic_templates (name, platform, description, template_data, creator_id, is_default)
          VALUES (?, ?, ?, ?, ?, ?)`,
         [payload.name, payload.platform, payload.description, payload.template_data, req.user?.id, payload.is_default ? 1 : 0],
       );
-      return res.json({ message: '模板创建成功', id: templateId });
+      return sendSuccess(res, { id: templateId }, '模板创建成功');
     }
 
     const requestFingerprint = typeof req.body?.request_fingerprint === 'string'
@@ -216,7 +215,7 @@ router.post('/', authenticate, requirePermission('system:template'), async (req,
       : '';
     const expectedFingerprint = topicTemplateMutationFingerprint('create', null, null, payload);
     if (!SHA256_PATTERN.test(requestFingerprint) || requestFingerprint !== expectedFingerprint) {
-      return res.status(400).json({ message: '模板请求指纹无效' });
+      return sendError(res, '模板请求指纹无效', 400, 'VALIDATION_ERROR');
     }
 
     const result = await runInTransaction(async (tx) => {
@@ -251,8 +250,8 @@ router.post('/', authenticate, requirePermission('system:template'), async (req,
       return { state: 'processed' as const, id, replayed: false };
     });
 
-    if (result.state === 'request_conflict') return res.status(409).json({ message: '模板请求编号已用于其他操作者、操作或载荷。', code: 'TOPIC_TEMPLATE_MUTATION_REQUEST_CONFLICT' });
-    return res.json({ message: '模板创建成功', id: result.id, idempotent_replay: result.replayed });
+    if (result.state === 'request_conflict') return sendError(res, '模板请求编号已用于其他操作者、操作或载荷。', 409, 'TOPIC_TEMPLATE_MUTATION_REQUEST_CONFLICT');
+    return sendSuccess(res, { id: result.id, idempotent_replay: result.replayed }, '模板创建成功');
   } catch (error) { sendSafeServerError(res, '创建模板失败', 'templates:create', error); }
 });
 
@@ -260,24 +259,24 @@ router.put('/:id', authenticate, requirePermission('system:template'), async (re
   try {
     const { id: rawId } = req.params;
     const normalized = normalizeUpdatePayload(req.body || {});
-    if (!normalized.payload) return res.status(400).json({ message: normalized.error });
+    if (!normalized.payload) return sendError(res, normalized.error || '模板参数无效', 400, 'VALIDATION_ERROR');
     const payload = normalized.payload;
     const rawRequestId = req.body?.client_request_id;
     const hasRequestId = rawRequestId !== undefined;
     const requestId = typeof rawRequestId === 'string' ? rawRequestId.trim().toLowerCase() : '';
-    if (hasRequestId && !REQUEST_ID_PATTERN.test(requestId)) return res.status(400).json({ message: '模板请求编号无效' });
+    if (hasRequestId && !REQUEST_ID_PATTERN.test(requestId)) return sendError(res, '模板请求编号无效', 400, 'VALIDATION_ERROR');
 
     if (!hasRequestId) {
       if (req.body?.request_fingerprint !== undefined || req.body?.base_fingerprint !== undefined) {
-        return res.status(400).json({ message: '模板请求编号缺失' });
+        return sendError(res, '模板请求编号缺失', 400, 'VALIDATION_ERROR');
       }
       const template = await queryOne(`SELECT * FROM topic_templates WHERE id = ?`, [rawId]);
-      if (!template) return res.status(404).json({ message: '模板不存在' });
+      if (!template) return sendError(res, '模板不存在', 404, 'RESOURCE_NOT_FOUND');
       const { updates, params } = updateSql(payload);
       updates.push('updated_at = ?');
       params.push(beijingNow(), rawId);
       await execute(`UPDATE topic_templates SET ${updates.join(', ')} WHERE id = ?`, params);
-      return res.json({ message: '模板更新成功' });
+      return sendSuccess(res, undefined, '模板更新成功');
     }
 
     const targetId = Number(rawId);
@@ -290,7 +289,7 @@ router.put('/:id', authenticate, requirePermission('system:template'), async (re
     if (!Number.isSafeInteger(targetId) || targetId <= 0 || !SHA256_PATTERN.test(baseFingerprint)
       || !SHA256_PATTERN.test(requestFingerprint)
       || topicTemplateMutationFingerprint('update', targetId, baseFingerprint, payload) !== requestFingerprint) {
-      return res.status(400).json({ message: '模板请求指纹无效' });
+      return sendError(res, '模板请求指纹无效', 400, 'VALIDATION_ERROR');
     }
 
     const result = await runInTransaction(async (tx) => {
@@ -327,10 +326,10 @@ router.put('/:id', authenticate, requirePermission('system:template'), async (re
       return { state: 'processed' as const, replayed: false };
     });
 
-    if (result.state === 'target_missing') return res.status(404).json({ message: '模板不存在', code: 'TOPIC_TEMPLATE_MUTATION_TARGET_MISSING' });
-    if (result.state === 'base_conflict') return res.status(409).json({ message: '模板已被其他操作更新，未应用本次修改。请刷新后核对。', code: 'TOPIC_TEMPLATE_UPDATE_BASE_CONFLICT' });
-    if (result.state === 'request_conflict') return res.status(409).json({ message: '模板请求编号已用于其他操作者、操作、目标或载荷。', code: 'TOPIC_TEMPLATE_MUTATION_REQUEST_CONFLICT' });
-    return res.json({ message: '模板更新成功', idempotent_replay: result.replayed });
+    if (result.state === 'target_missing') return sendError(res, '模板不存在', 404, 'TOPIC_TEMPLATE_MUTATION_TARGET_MISSING');
+    if (result.state === 'base_conflict') return sendError(res, '模板已被其他操作更新，未应用本次修改。请刷新后核对。', 409, 'TOPIC_TEMPLATE_UPDATE_BASE_CONFLICT');
+    if (result.state === 'request_conflict') return sendError(res, '模板请求编号已用于其他操作者、操作、目标或载荷。', 409, 'TOPIC_TEMPLATE_MUTATION_REQUEST_CONFLICT');
+    return sendSuccess(res, { idempotent_replay: result.replayed }, '模板更新成功');
   } catch (error) { sendSafeServerError(res, '更新模板失败', 'templates:update', error); }
 });
 
@@ -340,16 +339,16 @@ router.delete('/:id', authenticate, requirePermission('system:template'), async 
     const rawRequestId = req.body?.client_request_id;
     const hasRequestId = rawRequestId !== undefined;
     const requestId = typeof rawRequestId === 'string' ? rawRequestId.trim().toLowerCase() : '';
-    if (hasRequestId && !REQUEST_ID_PATTERN.test(requestId)) return res.status(400).json({ message: '模板请求编号无效' });
+    if (hasRequestId && !REQUEST_ID_PATTERN.test(requestId)) return sendError(res, '模板请求编号无效', 400, 'VALIDATION_ERROR');
 
     if (!hasRequestId) {
       if (req.body?.request_fingerprint !== undefined || req.body?.base_fingerprint !== undefined) {
-        return res.status(400).json({ message: '模板请求编号缺失' });
+        return sendError(res, '模板请求编号缺失', 400, 'VALIDATION_ERROR');
       }
       const template = await queryOne(`SELECT * FROM topic_templates WHERE id = ?`, [rawId]);
-      if (!template) return res.status(404).json({ message: '模板不存在' });
+      if (!template) return sendError(res, '模板不存在', 404, 'RESOURCE_NOT_FOUND');
       await execute(`DELETE FROM topic_templates WHERE id = ?`, [rawId]);
-      return res.json({ message: '模板删除成功' });
+      return sendSuccess(res, undefined, '模板删除成功');
     }
 
     const targetId = Number(rawId);
@@ -362,7 +361,7 @@ router.delete('/:id', authenticate, requirePermission('system:template'), async 
     if (!Number.isSafeInteger(targetId) || targetId <= 0 || !SHA256_PATTERN.test(baseFingerprint)
       || !SHA256_PATTERN.test(requestFingerprint)
       || topicTemplateMutationFingerprint('delete', targetId, baseFingerprint, null) !== requestFingerprint) {
-      return res.status(400).json({ message: '模板请求指纹无效' });
+      return sendError(res, '模板请求指纹无效', 400, 'VALIDATION_ERROR');
     }
 
     const result = await runInTransaction(async (tx) => {
@@ -396,10 +395,10 @@ router.delete('/:id', authenticate, requirePermission('system:template'), async 
       return { state: 'processed' as const, replayed: false };
     });
 
-    if (result.state === 'target_missing') return res.status(404).json({ message: '模板不存在', code: 'TOPIC_TEMPLATE_MUTATION_TARGET_MISSING' });
-    if (result.state === 'base_conflict') return res.status(409).json({ message: '模板已被其他操作更新，未删除。请刷新后核对。', code: 'TOPIC_TEMPLATE_DELETE_BASE_CONFLICT' });
-    if (result.state === 'request_conflict') return res.status(409).json({ message: '模板请求编号已用于其他操作者、操作、目标或载荷。', code: 'TOPIC_TEMPLATE_MUTATION_REQUEST_CONFLICT' });
-    return res.json({ message: '模板删除成功', idempotent_replay: result.replayed });
+    if (result.state === 'target_missing') return sendError(res, '模板不存在', 404, 'TOPIC_TEMPLATE_MUTATION_TARGET_MISSING');
+    if (result.state === 'base_conflict') return sendError(res, '模板已被其他操作更新，未删除。请刷新后核对。', 409, 'TOPIC_TEMPLATE_DELETE_BASE_CONFLICT');
+    if (result.state === 'request_conflict') return sendError(res, '模板请求编号已用于其他操作者、操作、目标或载荷。', 409, 'TOPIC_TEMPLATE_MUTATION_REQUEST_CONFLICT');
+    return sendSuccess(res, { idempotent_replay: result.replayed }, '模板删除成功');
   } catch (error) { sendSafeServerError(res, '删除模板失败', 'templates:delete', error); }
 });
 

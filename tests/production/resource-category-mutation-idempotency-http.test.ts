@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('resource category mutation idempotency, recovery, and permission contracts', async () => withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-resource-category-mutation-http-'));
 process.env.XMT_DB_PATH = path.join(directory, 'resource-categories.db');
 process.env.JWT_SECRET = 'resource-category-mutation-http-test-secret';
@@ -58,9 +61,18 @@ try {
   const { createHash } = await import('node:crypto');
   const createFingerprint = createHash('sha256').update(resourceCategoryMutationCanonicalRequest('create', 'knowledge', null, { name: '幂等新增', parent_id: null })).digest('hex');
   const confirmedCreate = await fetch(`${base}/categories/mutation-requests/${createId}?fingerprint=${createFingerprint}`, { headers: headersFor(actorId) });
-  assert.deepEqual(await confirmedCreate.json(), { state: 'created', categoryId: createdBody.id });
+  assert.deepEqual(await confirmedCreate.json(), {
+    success: true,
+    data: { state: 'created', categoryId: createdBody.id },
+    state: 'created',
+    categoryId: createdBody.id,
+  });
   const foreignStatus = await fetch(`${base}/categories/mutation-requests/${createId}?fingerprint=${createFingerprint}`, { headers: headersFor(otherActorId) });
-  assert.deepEqual(await foreignStatus.json(), { state: 'not_found' }, 'another actor cannot inspect the receipt');
+  assert.deepEqual(await foreignStatus.json(), {
+    success: true,
+    data: { state: 'not_found' },
+    state: 'not_found',
+  }, 'another actor cannot inspect the receipt');
   const forbiddenStatus = await fetch(`${base}/categories/mutation-requests/${createId}?fingerprint=${createFingerprint}`, { headers: headersFor(noPermissionId) });
   assert.equal(forbiddenStatus.status, 403, 'the status endpoint requires category management permission');
 
@@ -98,7 +110,12 @@ try {
   assert.equal(replayedDelete.status, 200, 'same delete request replays its receipt after the category row is gone');
   const deleteFingerprint = createHash('sha256').update(resourceCategoryMutationCanonicalRequest('delete', 'knowledge', createdBody.id, {})).digest('hex');
   const confirmedDelete = await fetch(`${base}/categories/mutation-requests/${deleteId}?fingerprint=${deleteFingerprint}`, { headers: headersFor(actorId) });
-  assert.deepEqual(await confirmedDelete.json(), { state: 'deleted', categoryId: createdBody.id });
+  assert.deepEqual(await confirmedDelete.json(), {
+    success: true,
+    data: { state: 'deleted', categoryId: createdBody.id },
+    state: 'deleted',
+    categoryId: createdBody.id,
+  });
 
   const child = await executeInsert(
     'INSERT INTO resource_categories(library_type,parent_id,name,path,created_by) VALUES(\'knowledge\',?,?,?,?)',
@@ -121,9 +138,20 @@ try {
   assert.equal(invalidStatus.status, 400);
   const unauthenticatedStatus = await fetch(`${base}/categories/mutation-requests/${createId}?fingerprint=${createFingerprint}`);
   assert.equal(unauthenticatedStatus.status, 401);
+
+  await execute('DROP TABLE resource_category_mutation_request_keys');
+  const failedStatus = await fetch(`${base}/categories/mutation-requests/${createId}?fingerprint=${createFingerprint}`, { headers: headersFor(actorId) });
+  assert.equal(failedStatus.status, 500);
+  assert.equal(failedStatus.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await failedStatus.json(), {
+    success: false,
+    code: 'INTERNAL_ERROR',
+    message: '核实分类操作状态失败',
+  }, 'database details stay private while the failure is recorded by the safe error handler');
   console.log('Resource category mutation idempotency HTTP tests passed.');
 } finally {
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   await closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+}), 60_000);

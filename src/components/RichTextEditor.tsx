@@ -7,6 +7,7 @@ import { useState, useRef, useEffect, useCallback, type ElementType } from 'reac
 import { useAppStore } from '../store';
 import { normalizeLegacyEditorHtmlTheme } from '../utils/editorTheme';
 import { emitClientLog } from '../observability/client-logger';
+import { formatBjtDisplay } from '../../shared/time/index.js';
 import { 
   Bold, Italic, Underline, Strikethrough, 
   AlignLeft, AlignCenter, AlignRight, AlignJustify,
@@ -1340,7 +1341,7 @@ export default function RichTextEditor({ value, onChange, readOnly = false, plac
                 </div>
                 <p className={`text-sm mb-2 text-studio-text-secondary`}>"{annotation.text}"</p>
                 <p className={`text-sm ${isDark ? 'text-studio-text-secondary' : 'text-studio-text-primary'} font-medium`}>{annotation.comment}</p>
-                <p className={`text-xs mt-2 ${isDark ? 'text-studio-text-muted' : 'text-studio-text-muted'}`}>{annotation.createdAt.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</p>
+                <p className={`text-xs mt-2 ${isDark ? 'text-studio-text-muted' : 'text-studio-text-muted'}`}>{formatBjtDisplay(annotation.createdAt, { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' })}</p>
               </div>
             ))}
           </div>

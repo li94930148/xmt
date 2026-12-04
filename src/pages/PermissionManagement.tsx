@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import PageHeading from '@/components/common/PageHeading';
 import { createPortal } from 'react-dom';
 import { useThemeStyles } from '../hooks/useThemeStyles';
@@ -13,158 +13,25 @@ import { useModalLifecycle } from '../components/common/useModalLifecycle';
 import LoadingState from '../components/common/LoadingState';
 import ActionButton from '../components/studio/ActionButton';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
-import { persistVerifiedRoleRecovery } from './permission-management/roleRecoveryStorage';
-
-interface Role {
-  id: number;
-  code: string;
-  name: string;
-  description: string;
-  is_system: boolean;
-  user_count: number;
-  permission_count: number;
-  permissions: Permission[];
-}
-
-interface Permission {
-  id: number;
-  code: string;
-  name: string;
-  module: string;
-}
-
-interface PendingRoleVerification {
-  roleId: number;
-  name: string;
-  description: string;
-  permissionIds: number[];
-  readError: string | null;
-  observedRole: Role | null;
-}
-
-interface PendingRoleCreateVerification {
-  code: string;
-  name: string;
-  description: string;
-  permissionIds: number[];
-  readError: string | null;
-  observedRole: Role | null;
-  notFound: boolean;
-}
-
-interface PendingRoleDeleteVerification {
-  roleId: number;
-  name: string;
-  readError: string | null;
-  observedRole: Role | null;
-}
-
-function loadPendingRoleVerification(userId: number | undefined): PendingRoleVerification | null {
-  if (!userId || typeof window === 'undefined') return null;
-  try {
-    const raw = sessionStorage.getItem(`xmt:role-update-pending:v1:user:${userId}`);
-    if (!raw) return null;
-    const value = JSON.parse(raw) as Partial<PendingRoleVerification>;
-    if (!Number.isInteger(value.roleId) || Number(value.roleId) <= 0
-      || typeof value.name !== 'string' || typeof value.description !== 'string'
-      || !Array.isArray(value.permissionIds)
-      || !value.permissionIds.every((id) => Number.isInteger(id) && Number(id) > 0)) return null;
-    return {
-      roleId: Number(value.roleId),
-      name: value.name,
-      description: value.description,
-      permissionIds: value.permissionIds as number[],
-      readError: null,
-      observedRole: null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function loadPendingRoleCreateVerification(userId: number | undefined): PendingRoleCreateVerification | null {
-  if (!userId || typeof window === 'undefined') return null;
-  try {
-    const raw = sessionStorage.getItem(`xmt:role-create-pending:v1:user:${userId}`);
-    if (!raw) return null;
-    const value = JSON.parse(raw) as Partial<PendingRoleCreateVerification>;
-    if (typeof value.code !== 'string' || !value.code.trim()
-      || typeof value.name !== 'string' || !value.name.trim()
-      || typeof value.description !== 'string'
-      || !Array.isArray(value.permissionIds)
-      || !value.permissionIds.every((id) => Number.isInteger(id) && Number(id) > 0)) return null;
-    return {
-      code: value.code,
-      name: value.name,
-      description: value.description,
-      permissionIds: value.permissionIds as number[],
-      readError: null,
-      observedRole: null,
-      notFound: false,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function loadPendingRoleDeleteVerification(userId: number | undefined): PendingRoleDeleteVerification | null {
-  if (!userId || typeof window === 'undefined') return null;
-  try {
-    const raw = sessionStorage.getItem(`xmt:role-delete-pending:v1:user:${userId}`);
-    if (!raw) return null;
-    const value = JSON.parse(raw) as Partial<PendingRoleDeleteVerification>;
-    if (!Number.isInteger(value.roleId) || Number(value.roleId) <= 0 || typeof value.name !== 'string') return null;
-    return { roleId: Number(value.roleId), name: value.name, readError: null, observedRole: null };
-  } catch {
-    return null;
-  }
-}
+import {
+  clearRoleRecoveryMarker,
+  persistRoleDeleteRecovery,
+  persistRoleRecovery,
+  persistRoleUpdateRecovery,
+  roleDeleteRecoveryStorageKey,
+  roleRecoveryStorageKey,
+  roleUpdateRecoveryStorageKey,
+} from './permission-management/roleRecoveryStorage';
+import type { Permission, Role } from './permission-management/roleRecoveryTypes';
+import { useRoleRecoveryActorScope } from './permission-management/useRoleRecoveryActorScope';
+import { getApiErrorMessage, unwrapApiResponse } from '../api/response';
 
 async function getResponseMessage(response: Response, fallback: string) {
   try {
-    const data = await response.json();
-    return typeof data?.message === 'string' && data.message.trim() ? data.message : fallback;
+    return getApiErrorMessage(await response.json(), fallback);
   } catch {
     return fallback;
   }
-}
-
-function clearRoleRecoveryMarker(key: string) {
-  try {
-    if (typeof window !== 'undefined') window.sessionStorage.removeItem(key);
-  } catch {
-    // A stale snapshot is safe: the next visit will only read the server before unlocking writes.
-  }
-}
-
-function roleRecoveryStorageKey(userId: number | undefined) {
-  if (!Number.isSafeInteger(userId) || Number(userId) <= 0) throw new Error('当前账号尚未确认，无法保存角色恢复记录');
-  return `xmt:role-create-pending:v1:user:${userId}`;
-}
-
-function roleUpdateRecoveryStorageKey(userId: number | undefined) {
-  if (!Number.isSafeInteger(userId) || Number(userId) <= 0) throw new Error('当前账号尚未确认，无法保存角色恢复记录');
-  return `xmt:role-update-pending:v1:user:${userId}`;
-}
-
-function roleDeleteRecoveryStorageKey(userId: number | undefined) {
-  if (!Number.isSafeInteger(userId) || Number(userId) <= 0) throw new Error('当前账号尚未确认，无法保存角色恢复记录');
-  return `xmt:role-delete-pending:v1:user:${userId}`;
-}
-
-function persistRoleRecovery(userId: number | undefined, recovery: unknown) {
-  if (typeof window === 'undefined') throw new Error('当前环境无法保存角色恢复记录');
-  persistVerifiedRoleRecovery(window.sessionStorage, roleRecoveryStorageKey(userId), recovery);
-}
-
-function persistRoleUpdateRecovery(userId: number | undefined, recovery: unknown) {
-  if (typeof window === 'undefined') throw new Error('当前环境无法保存角色恢复记录');
-  persistVerifiedRoleRecovery(window.sessionStorage, roleUpdateRecoveryStorageKey(userId), recovery);
-}
-
-function persistRoleDeleteRecovery(userId: number | undefined, recovery: unknown) {
-  if (typeof window === 'undefined') throw new Error('当前环境无法保存角色恢复记录');
-  persistVerifiedRoleRecovery(window.sessionStorage, roleDeleteRecoveryStorageKey(userId), recovery);
 }
 
 export default function PermissionManagement() {
@@ -173,6 +40,16 @@ export default function PermissionManagement() {
   const { hasPermission } = usePermission();
   const authUserId = useAuthStore((state) => state.user?.id);
   const token = useAuthStore((state) => state.token);
+  const roleRecoveryScope = useRoleRecoveryActorScope(authUserId);
+  const {
+    actorScopeReady: roleRecoveryActorScopeReady,
+    pendingRoleVerification,
+    setPendingRoleVerification,
+    pendingRoleCreateVerification,
+    setPendingRoleCreateVerification,
+    pendingRoleDeleteVerification,
+    setPendingRoleDeleteVerification,
+  } = roleRecoveryScope;
 
   const [roles, setRoles] = useState<Role[]>([]);
   const [groupedPermissions, setGroupedPermissions] = useState<Record<string, Permission[]>>({});
@@ -180,9 +57,6 @@ export default function PermissionManagement() {
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [confirmedWriteNotice, setConfirmedWriteNotice] = useState<string | null>(null);
-  const [pendingRoleVerification, setPendingRoleVerification] = useState<PendingRoleVerification | null>(() => loadPendingRoleVerification(authUserId));
-  const [pendingRoleCreateVerification, setPendingRoleCreateVerification] = useState<PendingRoleCreateVerification | null>(() => loadPendingRoleCreateVerification(authUserId));
-  const [pendingRoleDeleteVerification, setPendingRoleDeleteVerification] = useState<PendingRoleDeleteVerification | null>(() => loadPendingRoleDeleteVerification(authUserId));
   const [roleVerificationBusy, setRoleVerificationBusy] = useState(false);
   const [roleCreateVerificationBusy, setRoleCreateVerificationBusy] = useState(false);
   const [roleDeleteVerificationBusy, setRoleDeleteVerificationBusy] = useState(false);
@@ -193,15 +67,34 @@ export default function PermissionManagement() {
   const [expandedModules, setExpandedModules] = useState<Set<string>>(new Set());
   const [formData, setFormData] = useState({ code: '', name: '', description: '', permission_ids: [] as number[] });
   const roleFormOverlayRef = useRef<HTMLDivElement>(null);
-  const loadLockRef = useRef(false);
+  const loadLockRef = useRef<{ actorId: number | undefined; token: typeof token; generation: number } | null>(null);
   const mutationLockRef = useRef(false);
   const roleVerificationLockRef = useRef(false);
   const roleCreateVerificationLockRef = useRef(false);
   const roleDeleteVerificationLockRef = useRef(false);
+  const previousRoleActorRef = useRef(authUserId);
+  const loadRequestGenerationRef = useRef(0);
+
+  useLayoutEffect(() => {
+    if (previousRoleActorRef.current === authUserId) return;
+    previousRoleActorRef.current = authUserId;
+    setRoles([]);
+    setGroupedPermissions({});
+    setLoading(true);
+    setHasLoadedOnce(false);
+    setLoadError(null);
+    setConfirmedWriteNotice(null);
+    setDeletingRole(null);
+    setEditingRole(null);
+    setShowCreateForm(false);
+    setFormData({ code: '', name: '', description: '', permission_ids: [] });
+  }, [authUserId]);
 
   const fetchData = useCallback(async () => {
-    if (loadLockRef.current) return false;
-    loadLockRef.current = true;
+    if (loadLockRef.current?.actorId === authUserId && loadLockRef.current?.token === token) return false;
+    const requestGeneration = ++loadRequestGenerationRef.current;
+    const requestScope = { actorId: authUserId, token, generation: requestGeneration };
+    loadLockRef.current = requestScope;
     setLoading(true);
     try {
       const [rolesRes, permsRes] = await Promise.all([
@@ -212,10 +105,15 @@ export default function PermissionManagement() {
       if (!rolesRes.ok) throw new Error(await getResponseMessage(rolesRes, '角色列表加载失败，请重试。'));
       if (!permsRes.ok) throw new Error(await getResponseMessage(permsRes, '权限清单加载失败，请重试。'));
 
-      const [rolesData, permsData] = await Promise.all([rolesRes.json(), permsRes.json()]);
+      const [rolesPayload, permissionsPayload] = await Promise.all([rolesRes.json(), permsRes.json()]);
+      const rolesData = unwrapApiResponse<Role[]>(rolesPayload, '角色列表读取失败，请重试。');
+      const permsData = unwrapApiResponse<{ permissions?: Permission[]; grouped?: Record<string, Permission[]> }>(permissionsPayload, '权限清单读取失败，请重试。');
       if (!Array.isArray(rolesData) || !Array.isArray(permsData?.permissions) || !permsData?.grouped || typeof permsData.grouped !== 'object') {
         throw new Error('角色或权限清单格式异常，请重新加载。');
       }
+      const currentAuth = useAuthStore.getState();
+      if (currentAuth.user?.id !== requestScope.actorId || currentAuth.token !== requestScope.token
+        || loadRequestGenerationRef.current !== requestScope.generation) return false;
       setRoles(rolesData);
       setGroupedPermissions(permsData.grouped);
       // 默认展开所有模块
@@ -225,6 +123,9 @@ export default function PermissionManagement() {
       setConfirmedWriteNotice(null);
       return true;
     } catch (error) {
+      const currentAuth = useAuthStore.getState();
+      if (currentAuth.user?.id !== requestScope.actorId || currentAuth.token !== requestScope.token
+        || loadRequestGenerationRef.current !== requestScope.generation) return false;
       emitClientLog({ event: 'permissions.management_load_failed', level: 'error', fields: { errorClass: safeClientErrorClass(error) } });
       const message = error instanceof TypeError
         ? '暂时无法连接，角色与权限列表未加载；请检查网络后重试。'
@@ -234,22 +135,24 @@ export default function PermissionManagement() {
       setLoadError(message);
       return false;
     } finally {
-      loadLockRef.current = false;
-      setLoading(false);
+      if (loadLockRef.current === requestScope) {
+        loadLockRef.current = null;
+        setLoading(false);
+      }
     }
-  }, [token]);
+  }, [authUserId, token]);
 
   useEffect(() => {
     void fetchData();
-  }, [fetchData]);
+  }, [fetchData, authUserId]);
 
   useEffect(() => {
-    if (!authUserId) return;
+    if (!authUserId || !roleRecoveryActorScopeReady) return;
     try {
       // Pre-write snapshots are cleared explicitly after a confirmed outcome. In particular,
       // an initial null state must not race and erase the snapshot just before the PUT.
       if (!pendingRoleVerification) return;
-      persistVerifiedRoleRecovery(sessionStorage, roleUpdateRecoveryStorageKey(authUserId), {
+      persistRoleUpdateRecovery(authUserId, {
         roleId: pendingRoleVerification.roleId,
         name: pendingRoleVerification.name,
         description: pendingRoleVerification.description,
@@ -258,14 +161,13 @@ export default function PermissionManagement() {
     } catch {
       // In-memory locking remains active if this tab cannot persist session recovery state.
     }
-  }, [authUserId, pendingRoleVerification]);
+  }, [authUserId, pendingRoleVerification, roleRecoveryActorScopeReady]);
 
   useEffect(() => {
-    if (!authUserId) return;
-    const key = roleRecoveryStorageKey(authUserId);
+    if (!authUserId || !roleRecoveryActorScopeReady) return;
     try {
       if (!pendingRoleCreateVerification) return;
-      persistVerifiedRoleRecovery(sessionStorage, key, {
+      persistRoleRecovery(authUserId, {
         code: pendingRoleCreateVerification.code,
         name: pendingRoleCreateVerification.name,
         description: pendingRoleCreateVerification.description,
@@ -274,24 +176,24 @@ export default function PermissionManagement() {
     } catch {
       // In-memory locking remains active if this tab cannot persist session recovery state.
     }
-  }, [authUserId, pendingRoleCreateVerification]);
+  }, [authUserId, pendingRoleCreateVerification, roleRecoveryActorScopeReady]);
 
   useEffect(() => {
-    if (!authUserId) return;
+    if (!authUserId || !roleRecoveryActorScopeReady) return;
     try {
       // Keep the pre-write snapshot until the result is explicitly resolved.
       if (!pendingRoleDeleteVerification) return;
-      persistVerifiedRoleRecovery(sessionStorage, roleDeleteRecoveryStorageKey(authUserId), {
+      persistRoleDeleteRecovery(authUserId, {
         roleId: pendingRoleDeleteVerification.roleId,
         name: pendingRoleDeleteVerification.name,
       });
     } catch {
       // In-memory locking remains active if this tab cannot persist session recovery state.
     }
-  }, [authUserId, pendingRoleDeleteVerification]);
+  }, [authUserId, pendingRoleDeleteVerification, roleRecoveryActorScopeReady]);
 
   const handleCreateRole = async () => {
-    if (mutationLockRef.current || pendingRoleVerification || pendingRoleCreateVerification || pendingRoleDeleteVerification || loadError || confirmedWriteNotice) return;
+    if (!roleRecoveryActorScopeReady || mutationLockRef.current || pendingRoleVerification || pendingRoleCreateVerification || pendingRoleDeleteVerification || loadError || confirmedWriteNotice) return;
     const recovery = {
       code: formData.code,
       name: formData.name,
@@ -354,7 +256,7 @@ export default function PermissionManagement() {
 
   const verifyPendingRoleCreate = async () => {
     const pending = pendingRoleCreateVerification;
-    if (!pending || roleCreateVerificationLockRef.current) return;
+    if (!roleRecoveryActorScopeReady || !pending || roleCreateVerificationLockRef.current) return;
     roleCreateVerificationLockRef.current = true;
     setRoleCreateVerificationBusy(true);
     setPendingRoleCreateVerification({ ...pending, readError: null, notFound: false });
@@ -364,7 +266,7 @@ export default function PermissionManagement() {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) throw new Error(await getResponseMessage(response, '暂时无法读取角色列表，请稍后只读重试。'));
-      const data: unknown = await response.json();
+      const data: unknown = unwrapApiResponse<unknown>(await response.json(), '角色列表读取失败，请稍后只读重试。');
       if (!Array.isArray(data)) throw new Error('角色列表格式异常，请稍后只读重试。');
 
       const rolesData = data as Role[];
@@ -409,7 +311,7 @@ export default function PermissionManagement() {
 
   const restoreUncreatedRoleForm = () => {
     const pending = pendingRoleCreateVerification;
-    if (!pending?.notFound) return;
+    if (!roleRecoveryActorScopeReady || !pending?.notFound) return;
     setFormData({
       code: pending.code,
       name: pending.name,
@@ -423,7 +325,7 @@ export default function PermissionManagement() {
   };
 
   const acceptObservedCreatedRole = () => {
-    if (!pendingRoleCreateVerification?.observedRole) return;
+    if (!roleRecoveryActorScopeReady || !pendingRoleCreateVerification?.observedRole) return;
     setShowCreateForm(false);
     setFormData({ code: '', name: '', description: '', permission_ids: [] });
     if (authUserId) clearRoleRecoveryMarker(roleRecoveryStorageKey(authUserId));
@@ -433,7 +335,7 @@ export default function PermissionManagement() {
 
   const verifyPendingRoleDelete = async () => {
     const pending = pendingRoleDeleteVerification;
-    if (!pending || roleDeleteVerificationLockRef.current) return;
+    if (!roleRecoveryActorScopeReady || !pending || roleDeleteVerificationLockRef.current) return;
     roleDeleteVerificationLockRef.current = true;
     setRoleDeleteVerificationBusy(true);
     setPendingRoleDeleteVerification({ ...pending, readError: null });
@@ -452,7 +354,7 @@ export default function PermissionManagement() {
       }
       if (!response.ok) throw new Error(await getResponseMessage(response, '暂时无法读取角色当前状态，请稍后只读重试。'));
 
-      const data: unknown = await response.json();
+      const data: unknown = unwrapApiResponse<unknown>(await response.json(), '角色读取失败，请稍后只读重试。');
       if (!data || typeof data !== 'object') throw new Error('角色当前状态格式异常，请稍后只读重试。');
       const observedRole = data as Role;
       if (Number(observedRole.id) !== pending.roleId || typeof observedRole.code !== 'string'
@@ -477,7 +379,7 @@ export default function PermissionManagement() {
   };
 
   const acceptObservedRoleAfterDelete = () => {
-    if (!pendingRoleDeleteVerification?.observedRole) return;
+    if (!roleRecoveryActorScopeReady || !pendingRoleDeleteVerification?.observedRole) return;
     if (authUserId) clearRoleRecoveryMarker(roleDeleteRecoveryStorageKey(authUserId));
     setPendingRoleDeleteVerification(null);
     setDeletingRole(null);
@@ -485,7 +387,7 @@ export default function PermissionManagement() {
   };
 
   const handleUpdateRole = async () => {
-    if (!editingRole || mutationLockRef.current || pendingRoleVerification || pendingRoleCreateVerification || pendingRoleDeleteVerification || loadError || confirmedWriteNotice) return;
+    if (!roleRecoveryActorScopeReady || !editingRole || mutationLockRef.current || pendingRoleVerification || pendingRoleCreateVerification || pendingRoleDeleteVerification || loadError || confirmedWriteNotice) return;
     const recoverySnapshot = {
       roleId: editingRole.id,
       name: formData.name,
@@ -539,7 +441,7 @@ export default function PermissionManagement() {
 
   const verifyPendingRoleUpdate = async () => {
     const pending = pendingRoleVerification;
-    if (!pending || roleVerificationLockRef.current) return;
+    if (!roleRecoveryActorScopeReady || !pending || roleVerificationLockRef.current) return;
     roleVerificationLockRef.current = true;
     setRoleVerificationBusy(true);
     setPendingRoleVerification({ ...pending, readError: null });
@@ -559,7 +461,7 @@ export default function PermissionManagement() {
       }
       if (!response.ok) throw new Error(await getResponseMessage(response, '暂时无法读取角色当前状态，请稍后只读重试。'));
 
-      const data = await response.json() as Partial<Role>;
+      const data = unwrapApiResponse<Partial<Role>>(await response.json(), '角色读取失败，请稍后只读重试。');
       if (Number(data.id) !== pending.roleId || typeof data.name !== 'string' || typeof data.description !== 'string' || !Array.isArray(data.permissions)) {
         throw new Error('角色当前状态格式异常，请稍后只读重试。');
       }
@@ -609,7 +511,7 @@ export default function PermissionManagement() {
 
   const acceptObservedRoleAndClose = () => {
     const observedRole = pendingRoleVerification?.observedRole;
-    if (!observedRole) return;
+    if (!roleRecoveryActorScopeReady || !observedRole) return;
     setRoles((current) => current.map((role) => role.id === observedRole.id ? { ...role, ...observedRole } : role));
     if (authUserId) clearRoleRecoveryMarker(roleUpdateRecoveryStorageKey(authUserId));
     setPendingRoleVerification(null);
@@ -621,7 +523,7 @@ export default function PermissionManagement() {
   const restoreUnappliedRoleUpdateForm = () => {
     const pending = pendingRoleVerification;
     const observedRole = pending?.observedRole;
-    if (!pending || !observedRole) return;
+    if (!roleRecoveryActorScopeReady || !pending || !observedRole) return;
     setEditingRole(observedRole);
     setFormData({
       code: observedRole.code,
@@ -636,7 +538,7 @@ export default function PermissionManagement() {
 
   const handleDeleteRole = async () => {
     const role = deletingRole;
-    if (!role || mutationLockRef.current || pendingRoleVerification || pendingRoleCreateVerification || pendingRoleDeleteVerification || loadError || confirmedWriteNotice) return;
+    if (!roleRecoveryActorScopeReady || !role || mutationLockRef.current || pendingRoleVerification || pendingRoleCreateVerification || pendingRoleDeleteVerification || loadError || confirmedWriteNotice) return;
     try {
       persistRoleDeleteRecovery(authUserId, { roleId: role.id, name: role.name });
     } catch {
@@ -685,6 +587,7 @@ export default function PermissionManagement() {
   };
 
   const startEdit = (role: Role) => {
+    if (!roleRecoveryActorScopeReady) return;
     setEditingRole(role);
     setFormData({
       code: role.code,
@@ -740,7 +643,7 @@ export default function PermissionManagement() {
     return labels[module] || module;
   };
 
-  const mutationsLocked = loading || mutationBusy || roleVerificationBusy || roleCreateVerificationBusy || roleDeleteVerificationBusy || !!loadError || !!confirmedWriteNotice || !!pendingRoleVerification || !!pendingRoleCreateVerification || !!pendingRoleDeleteVerification;
+  const mutationsLocked = !roleRecoveryActorScopeReady || loading || mutationBusy || roleVerificationBusy || roleCreateVerificationBusy || roleDeleteVerificationBusy || !!loadError || !!confirmedWriteNotice || !!pendingRoleVerification || !!pendingRoleCreateVerification || !!pendingRoleDeleteVerification;
   const roleFormOpen = showCreateForm || Boolean(editingRole);
   const closeRoleForm = useCallback(() => {
     if (mutationsLocked) return;

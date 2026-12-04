@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import { act, createElement } from 'react';
 import { JSDOM } from 'jsdom';
 import type { Socket } from 'socket.io-client';
+import { test } from 'vitest';
 import { useRealtimeSync } from '../../src/hooks/useRealtimeSync';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
 type Handler = (data?: unknown) => void;
 
@@ -45,6 +47,8 @@ class FakeSocket {
   }
 }
 
+test('realtime sync keeps current handlers and scopes reconnect cleanup', async () =>
+  withSanitizedTestEnvironment(async () => {
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://xmt.test/' });
 Object.assign(globalThis, {
   window: dom.window,
@@ -125,3 +129,6 @@ try {
 }
 
 console.log('Realtime sync lifecycle test passed: handlers stay current, reconnect is idempotent, and cleanup is listener-scoped.');
+  }),
+  30_000,
+);

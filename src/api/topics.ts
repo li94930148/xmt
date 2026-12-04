@@ -1,6 +1,7 @@
 import { useAuthStore } from '../store';
 import type { Topic } from '../types';
 import type { TopicCreatePayload } from '../utils/topicCreateRecovery';
+import { readApiPayload, unwrapApiResponse } from './response';
 
 const BASE_URL = '/api';
 
@@ -108,14 +109,25 @@ export async function getTopicDeleteStatus(id: number): Promise<'present' | 'mis
   }
 }
 
-export async function repairCurrentTopicStageRecord(id: number): Promise<{ stage: 'production' | 'shooting' | 'publishing'; created: boolean }> {
+export async function repairCurrentTopicStageRecord(id: number, expectedStatus: Topic['status']): Promise<{ stage: 'production' | 'shooting' | 'publishing'; created: boolean }> {
   const response = await fetch(`${BASE_URL}/topics/${id}/repair-stage-record`, {
     method: 'POST',
-    headers: getAuthHeader(),
+    headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_status: expectedStatus }),
   });
   if (!response.ok) throw new TopicApiError(await getErrorMessage(response, '补齐阶段记录失败'), response.status);
-  const result = await response.json();
-  return result.data;
+  const result: unknown = await response.json();
+  const envelope = result && typeof result === 'object' && !Array.isArray(result) ? result as Record<string, unknown> : null;
+  const data = envelope?.data && typeof envelope.data === 'object' && !Array.isArray(envelope.data)
+    ? envelope.data as Record<string, unknown> : null;
+  const expectedStage = expectedStatus === 'approved' || expectedStatus === 'production' ? 'production'
+    : expectedStatus === 'shooting' ? 'shooting'
+      : expectedStatus === 'publishing' ? 'publishing' : null;
+  if (envelope?.success !== true || !data || expectedStage === null
+    || data.stage !== expectedStage || typeof data.created !== 'boolean') {
+    throw new Error('阶段记录操作结果无法确认');
+  }
+  return { stage: expectedStage, created: data.created };
 }
 
 export type TopicCreateRequestStatus =
@@ -215,8 +227,14 @@ async function getTopicResourcesWithCache(topicId: number, cache?: RequestCache)
     headers: getAuthHeader(),
     ...(cache ? { cache } : {}),
   });
-  if (!response.ok) throw new Error(await getErrorMessage(response, '获取关联资料失败'));
-  return (await response.json()).data;
+  const payload = await readApiPayload(response, '获取关联资料失败');
+  const result = unwrapApiResponse<unknown>(payload, '获取关联资料失败');
+  if (Array.isArray(result)) return result as TopicResource[];
+  if (result && typeof result === 'object' && !Array.isArray(result)) {
+    const legacyData = (result as { data?: unknown }).data;
+    if (Array.isArray(legacyData)) return legacyData as TopicResource[];
+  }
+  throw new Error('关联资料响应格式异常');
 }
 
 export function getTopicResources(topicId: number): Promise<TopicResource[]> {

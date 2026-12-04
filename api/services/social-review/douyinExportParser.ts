@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import * as XLSX from 'xlsx';
 import type { NormalizedVideoSnapshot } from '@shared/types/social-review';
+import { dateKeyBjt, parseStoredBjt } from '../../../shared/time/index.js';
 
 type ExportRow = Record<string, unknown>;
 
@@ -31,8 +32,8 @@ function normalizeAssetTitle(title: string) {
 
 function normalizePublishDate(publishTime: string) {
   const normalized = publishTime.normalize('NFKC').replace(/[年月]/g, '-').replace(/日/g, '').replace(/[/.]/g, '-').replace(/\s+/g, ' ').trim();
-  const parsed = new Date(normalized);
-  return Number.isNaN(parsed.getTime()) ? normalized : parsed.toISOString().slice(0, 10);
+  const parsed = parseStoredBjt(normalized);
+  return parsed ? dateKeyBjt(parsed) : normalized;
 }
 
 function createInternalVideoKey(accountId: number, title: string, publishTime: string) {

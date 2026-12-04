@@ -10,6 +10,35 @@ import * as Y from 'yjs';
 const version = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 const user = { id: 91, username: 'workflow-detail-qa', role: 'admin', name: '详情验收', enabled: true, force_change_password: false };
 
+type QaStorageWindow = Window & {
+  __qaOriginalStorageGetItem?: Storage['getItem'];
+  __qaOriginalStorageSetItem?: Storage['setItem'];
+  __qaOriginalStorageRemoveItem?: Storage['removeItem'];
+};
+
+async function rejectLocalStorageOperation(page: import('playwright').Page, operation: 'getItem' | 'setItem' | 'removeItem', blockedKey: string) {
+  await page.evaluate(({ operation: blockedOperation, key }) => {
+    const qaWindow = window as QaStorageWindow;
+    const original = Storage.prototype[blockedOperation] as (...args: never[]) => unknown;
+    qaWindow[`__qaOriginalStorage${blockedOperation.replace(/^./, (letter) => letter.toUpperCase())}` as keyof QaStorageWindow] = original as never;
+    const failForKey = function (this: Storage, candidate: string, ...remaining: string[]) {
+      if (this === window.localStorage && candidate === key) throw new DOMException('Storage denied by isolated QA fixture', 'QuotaExceededError');
+      return (original as (this: Storage, ...args: string[]) => unknown).apply(this, [candidate, ...remaining]);
+    };
+    (Storage.prototype as unknown as Record<string, unknown>)[blockedOperation] = failForKey;
+  }, { operation, key: blockedKey });
+}
+
+async function restoreLocalStorageOperation(page: import('playwright').Page, operation: 'getItem' | 'setItem' | 'removeItem') {
+  await page.evaluate((restoredOperation) => {
+    const qaWindow = window as QaStorageWindow;
+    const propertyName = `__qaOriginalStorage${restoredOperation.replace(/^./, (letter) => letter.toUpperCase())}` as keyof QaStorageWindow;
+    const original = qaWindow[propertyName];
+    if (original) (Storage.prototype as unknown as Record<string, unknown>)[restoredOperation] = original;
+    delete qaWindow[propertyName];
+  }, operation);
+}
+
 function parseCssColor(value: string) {
   if (value.startsWith('#')) {
     const hex = value.slice(1);
@@ -1110,6 +1139,35 @@ try {
       assert.ok(await contrastRatio(metric) >= 4.5, `${theme} 390px ${label} text maintains at least 4.5:1 contrast`);
     }
   }
+  const writingGoalStorageKey = 'xmt:writing-goal:v1:91:shooting:301';
+  const writingGoalApiWrites: string[] = [];
+  writingMetricsPage.on('request', (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.startsWith('/api/') && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) writingGoalApiWrites.push(`${request.method()} ${pathname}`);
+  });
+  const writingGoal = writingMetricsPage.getByRole('spinbutton', { name: '目标字数', exact: true });
+  await rejectLocalStorageOperation(writingMetricsPage, 'setItem', writingGoalStorageKey);
+  await writingGoal.fill('1200');
+  const deniedGoalSave = writingMetricsPage.getByRole('alert');
+  await deniedGoalSave.getByText('目标已在当前页面更新，但未能保存到本机；刷新后可能丢失。', { exact: true }).waitFor();
+  assert.equal(await writingGoal.inputValue(), '1200', 'the writing goal stays visible in the current page after storage denies a save');
+  assert.equal(await writingMetricsPage.evaluate((key) => localStorage.getItem(key), writingGoalStorageKey), null, 'a denied writing-goal save does not claim a persisted value');
+  await restoreLocalStorageOperation(writingMetricsPage, 'setItem');
+  await deniedGoalSave.getByRole('button', { name: '重试保存目标', exact: true }).click();
+  await deniedGoalSave.waitFor({ state: 'hidden' });
+  assert.equal(await writingMetricsPage.evaluate((key) => localStorage.getItem(key), writingGoalStorageKey), '1200', 'explicit retry persists the retained writing goal');
+
+  await rejectLocalStorageOperation(writingMetricsPage, 'removeItem', writingGoalStorageKey);
+  await writingGoal.fill('');
+  const deniedGoalClear = writingMetricsPage.getByRole('alert');
+  await deniedGoalClear.getByText('目标已在当前页面清除，但本机旧记录仍可能保留；刷新后可能重新出现。', { exact: true }).waitFor();
+  assert.equal(await writingGoal.inputValue(), '', 'a denied goal removal remains cleared in the current page');
+  assert.equal(await writingMetricsPage.evaluate((key) => localStorage.getItem(key), writingGoalStorageKey), '1200', 'a denied goal removal leaves the old local record intact');
+  await restoreLocalStorageOperation(writingMetricsPage, 'removeItem');
+  await deniedGoalClear.getByRole('button', { name: '重试清除目标', exact: true }).click();
+  await deniedGoalClear.waitFor({ state: 'hidden' });
+  assert.equal(await writingMetricsPage.evaluate((key) => localStorage.getItem(key), writingGoalStorageKey), null, 'explicit retry removes the retained writing-goal record');
+  assert.deepEqual(writingGoalApiWrites, [], 'writing-goal save and removal are local-only and issue no business API writes');
   await writingMetricsPage.close();
 
   const historyErrorContrastPage = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
@@ -2133,6 +2191,14 @@ try {
       materialResizeWrites.push(`${request.method()} ${pathname}`);
     }
   });
+  await materialResizePage.addInitScript((storageKey) => {
+    const originalGetItem = Storage.prototype.getItem;
+    (window as QaStorageWindow).__qaOriginalStorageGetItem = originalGetItem;
+    Storage.prototype.getItem = function getItem(candidate) {
+      if (this === window.localStorage && candidate === storageKey) throw new DOMException('Storage denied by isolated QA fixture', 'QuotaExceededError');
+      return originalGetItem.call(this, candidate);
+    };
+  }, 'xmt:production-materials-height:v1:user:91');
   await materialResizePage.goto(`${base}/__qa?script=historical-derived`);
   await materialResizePage.getByRole('heading', { name: '城市早餐探店拍摄计划' }).waitFor();
   await materialResizePage.goto(`${base}/production/303`);
@@ -2141,6 +2207,12 @@ try {
   const materialResizeHandle = materialResizePanel.getByRole('separator', { name: '拖动调整创作资料区域高度，双击恢复默认高度' });
   const materialWritesBeforeResize = await materialResizePage.request.get(`${base}/__qa/material-draft-state`).then((response) => response.json());
   assert.equal(await materialResizeHandle.getAttribute('aria-valuenow'), '360', 'the isolated material panel starts at its documented default height');
+  await materialResizePage.getByRole('alert').getByText('无法读取此设备上次保存的资料区高度；当前使用默认高度。', { exact: true }).waitFor();
+  await materialResizePage.evaluate(() => {
+    const qaWindow = window as QaStorageWindow;
+    if (qaWindow.__qaOriginalStorageGetItem) Storage.prototype.getItem = qaWindow.__qaOriginalStorageGetItem;
+    delete qaWindow.__qaOriginalStorageGetItem;
+  });
   const resizeBounds = await materialResizeHandle.boundingBox();
   assert.ok(resizeBounds, 'the material resize handle is visible before dragging');
   const resizeX = resizeBounds.x + resizeBounds.width / 2;
@@ -2159,6 +2231,17 @@ try {
   await materialResizeHandle.press('ArrowUp');
   assert.equal(await materialResizeHandle.getAttribute('aria-valuenow'), '360', 'keyboard resizing decreases the panel by one step');
   assert.equal(await materialResizePage.evaluate(() => localStorage.getItem('xmt:production-materials-height:v1:user:91')), '360', 'keyboard resizing persists its layout preference');
+
+  const materialHeightStorageKey = 'xmt:production-materials-height:v1:user:91';
+  await rejectLocalStorageOperation(materialResizePage, 'setItem', materialHeightStorageKey);
+  await materialResizeHandle.press('ArrowDown');
+  assert.equal(await materialResizeHandle.getAttribute('aria-valuenow'), '380', 'material panel height remains adjustable when local storage denies a write');
+  await materialResizePage.getByRole('alert').getByText(/高度已在当前页面调整，但浏览器未能保存到本机/).waitFor();
+  assert.equal(await materialResizePage.evaluate((key) => localStorage.getItem(key), materialHeightStorageKey), '360', 'a failed material-height write leaves the previous stored value unchanged');
+  await restoreLocalStorageOperation(materialResizePage, 'setItem');
+  await materialResizeHandle.press('ArrowDown');
+  assert.equal(await materialResizeHandle.getAttribute('aria-valuenow'), '400', 'the user can adjust the panel again after storage is restored');
+  assert.equal(await materialResizePage.evaluate((key) => localStorage.getItem(key), materialHeightStorageKey), '400', 'a later explicit resize persists the updated height');
 
   await materialResizePage.setViewportSize({ width: 390, height: 844 });
   await materialResizeHandle.scrollIntoViewIfNeeded();

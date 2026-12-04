@@ -1,3 +1,4 @@
+import { BJT_SQLITE_OFFSET_MODIFIER } from '../../../shared/time/index.js';
 import type { DatabaseMigration } from './types';
 
 const TABLE_NAME = 'production_origin_snapshots';
@@ -19,7 +20,7 @@ export const productionOutlineOriginSnapshotMigration: DatabaseMigration = {
           production_id INTEGER PRIMARY KEY NOT NULL REFERENCES production(id) ON DELETE CASCADE,
           source_type TEXT NOT NULL CHECK (source_type = 'topic_outline'),
           source_content_snapshot TEXT NOT NULL,
-          captured_at DATETIME NOT NULL DEFAULT (datetime('now', '+8 hours'))
+          captured_at DATETIME NOT NULL DEFAULT (datetime('now', '${BJT_SQLITE_OFFSET_MODIFIER}'))
         )
       `);
     }

@@ -11,6 +11,7 @@ import { BaseModal } from '../common';
 import { ActionButton } from '../studio';
 import RetroAssigneeDirectoryNotice, { type RetroAssigneeDirectoryStatus } from './RetroAssigneeDirectoryNotice';
 import { retroCategoryLabels, retroScopeLabels } from './retroLabels';
+import { addBjtCalendarDays, dateKeyBjt } from '../../../shared/time/index.js';
 
 type Props = {
   open: boolean;
@@ -37,13 +38,11 @@ const categories: RetroTemplateCategory[] = ['weekly', 'project', 'channel', 'to
 const scopes: RetrospectiveScopeType[] = ['team', 'project', 'topic', 'channel', 'user', 'daily_report', 'custom'];
 
 function today() {
-  return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  return dateKeyBjt();
 }
 
 function daysAgo(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() - days);
-  return date.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  return addBjtCalendarDays(today(), -days);
 }
 
 function rangeDays(start: string, end: string) {

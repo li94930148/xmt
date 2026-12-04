@@ -1,10 +1,12 @@
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'node:crypto';
 import type { JwtPayload } from '@shared/types';
+import { readJwtRuntimeConfig } from '../../config/jwt-runtime.js';
 
 export type { JwtPayload };
 
-const SECRET = process.env.JWT_SECRET;
+const jwtConfig = readJwtRuntimeConfig();
+const SECRET = jwtConfig.secret;
 if (!SECRET) {
   console.error('[FATAL] JWT_SECRET 环境变量未设置！请在 .env 文件中配置。');
   process.exit(1);
@@ -13,8 +15,8 @@ if (!SECRET) {
 const EXPIRES_IN = '7d';
 const JWT_SECRET: string = SECRET;
 const V1_ACCESS_EXPIRES_IN_SECONDS = 15 * 60;
-const V1_ACCESS_ISSUER = process.env.JWT_V1_ISSUER?.trim() || 'xmt-api';
-const V1_ACCESS_AUDIENCE = process.env.JWT_V1_AUDIENCE?.trim() || 'xmt-clients';
+const V1_ACCESS_ISSUER = jwtConfig.v1Issuer;
+const V1_ACCESS_AUDIENCE = jwtConfig.v1Audience;
 
 export type AccessTokenV1Payload = {
   sub: string;

@@ -1,26 +1,28 @@
 import { authenticate } from '../middleware/auth';
 import { createAsyncRouter } from '../middleware/async-router';
+import { noStoreResponse } from '../middleware/no-store';
 import { clearPermissionCache, requirePermission } from '../middleware/permissions';
 import { queryOne, queryAll, execute, executeInsert } from '../database/utils';
+import { sendError, sendSafeServerError, sendSuccess } from '../utils/response.js';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 
 // 获取所有权限（按模块分组）
-router.get('/', authenticate, requirePermission('system:permission'), async (req, res) => {
+router.get('/', authenticate, requirePermission('system:permission'), async (_req, res) => {
   try {
     const permissions = await queryAll(`SELECT * FROM permissions ORDER BY module, code`);
 
-    // 按模块分组
     const grouped: Record<string, unknown[]> = {};
-    for (const perm of permissions) {
-      const module = String(perm.module || 'other');
+    for (const permission of permissions) {
+      const module = String(permission.module || 'other');
       if (!grouped[module]) grouped[module] = [];
-      grouped[module].push(perm);
+      grouped[module].push(permission);
     }
 
-    res.json({ permissions, grouped });
-  } catch {
-    res.status(500).json({ message: '获取权限列表失败' });
+    sendSuccess(res, { permissions, grouped });
+  } catch (error) {
+    sendSafeServerError(res, '获取权限列表失败', 'permissions.list', error);
   }
 });
 
@@ -28,18 +30,18 @@ router.get('/', authenticate, requirePermission('system:permission'), async (req
 router.get('/my', authenticate, async (req, res) => {
   try {
     const userId = req.user?.id;
-    if (!userId) return res.status(401).json({ message: '未登录' });
+    if (!userId) return sendError(res, '未登录', 401);
 
-    const permissions = await queryAll(`
+    const permissions = await queryAll<{ code: string }>(`
       SELECT DISTINCT p.code FROM permissions p
       JOIN role_permissions rp ON p.id = rp.permission_id
       JOIN user_roles ur ON rp.role_id = ur.role_id
       WHERE ur.user_id = ?
     `, [userId]);
 
-    res.json(permissions.map(p => p.code));
-  } catch {
-    res.status(500).json({ message: '获取用户权限失败' });
+    sendSuccess(res, permissions.map((permission) => permission.code));
+  } catch (error) {
+    sendSafeServerError(res, '获取用户权限失败', 'permissions.current_user', error);
   }
 });
 
@@ -49,42 +51,41 @@ router.post('/', authenticate, requirePermission('system:permission'), async (re
     const { code, name, module } = req.body;
 
     if (!code || !name || !module) {
-      return res.status(400).json({ message: '权限编码、名称和模块必填' });
+      return sendError(res, '权限编码、名称和模块必填', 400);
     }
 
     const existing = await queryOne(`SELECT id FROM permissions WHERE code = ?`, [code]);
-    if (existing) {
-      return res.status(400).json({ message: '权限编码已存在' });
-    }
+    if (existing) return sendError(res, '权限编码已存在', 400);
 
-    const permId = await executeInsert(
+    const permissionId = await executeInsert(
       `INSERT INTO permissions (code, name, module) VALUES (?, ?, ?)`,
-      [code, name, module]
+      [code, name, module],
     );
 
     clearPermissionCache();
-    res.json({ message: '权限创建成功', id: permId });
-  } catch {
-    res.status(500).json({ message: '创建权限失败' });
+    sendSuccess(res, { id: permissionId }, '权限创建成功');
+  } catch (error) {
+    sendSafeServerError(res, '创建权限失败', 'permissions.create', error);
   }
 });
 
 // 删除权限
 router.delete('/:id', authenticate, requirePermission('system:permission'), async (req, res) => {
   try {
-    const permId = req.params.id;
-
-    // 检查是否有角色使用此权限
-    const roleCount = await queryOne(`SELECT COUNT(*) as count FROM role_permissions WHERE permission_id = ?`, [permId]);
+    const permissionId = req.params.id;
+    const roleCount = await queryOne<{ count: number }>(
+      `SELECT COUNT(*) as count FROM role_permissions WHERE permission_id = ?`,
+      [permissionId],
+    );
     if (roleCount && Number(roleCount.count) > 0) {
-      return res.status(400).json({ message: `该权限被 ${roleCount.count} 个角色使用，请先移除` });
+      return sendError(res, `该权限被 ${roleCount.count} 个角色使用，请先移除`, 400);
     }
 
-    await execute(`DELETE FROM permissions WHERE id = ?`, [permId]);
+    await execute(`DELETE FROM permissions WHERE id = ?`, [permissionId]);
     clearPermissionCache();
-    res.json({ message: '权限删除成功' });
-  } catch {
-    res.status(500).json({ message: '删除权限失败' });
+    sendSuccess(res, undefined, '权限删除成功');
+  } catch (error) {
+    sendSafeServerError(res, '删除权限失败', 'permissions.delete', error);
   }
 });
 

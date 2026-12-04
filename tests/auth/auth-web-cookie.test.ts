@@ -4,24 +4,40 @@ import os from 'node:os';
 import path from 'node:path';
 import bcrypt from 'bcrypt';
 import express, { type Request, type Response } from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
-const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-auth-web-cookie-'));
-process.env.XMT_DB_PATH = path.join(tempDirectory, 'auth-web-cookie.test.db');
-process.env.JWT_SECRET = 'auth-web-cookie-legacy-secret';
-process.env.JWT_V1_ISSUER = 'xmt-auth-web-cookie-test';
-process.env.JWT_V1_AUDIENCE = 'xmt-auth-web-cookie-clients';
+test('web refresh cookies enforce CSRF, rotation, replay detection, and rollback', async () => withSanitizedTestEnvironment(async () => {
+  let tempDirectory = '';
+  let closeDatabase: (() => void | Promise<void>) | undefined;
+  let server: Server | undefined;
+  let resetAuthMetrics: (() => void) | undefined;
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
-const { executeInsert, queryOne } = await import('../../api/database/utils.js');
-const { requestId } = await import('../../api/middleware/request-id.js');
-const { createAuthV1Module } = await import('../../api/modules/auth/v1/index.js');
-const { authEventService, authMetricsMemoryExporter, authMetricsService } = await import('../../api/modules/auth/events/index.js');
-const { SqliteAuthWebLoginRepository } = await import('../../api/modules/auth/web/auth-web-login.sqlite-repository.js');
-const { sendV1Error } = await import('../../api/utils/response.js');
+  try {
+    tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-auth-web-cookie-'));
+    process.env.XMT_DB_PATH = path.join(tempDirectory, 'auth-web-cookie.test.db');
+    process.env.JWT_SECRET = 'auth-web-cookie-legacy-secret';
+    process.env.JWT_V1_ISSUER = 'xmt-auth-web-cookie-test';
+    process.env.JWT_V1_AUDIENCE = 'xmt-auth-web-cookie-clients';
 
-await initDatabase();
-authEventService.reset();
-authMetricsMemoryExporter.reset();
+    const databaseModule = await import('../../api/database/db.js');
+    closeDatabase = databaseModule.closeDatabase;
+    const [{ executeInsert, queryOne }, { requestId }, { createAuthV1Module }, authEvents, { SqliteAuthWebLoginRepository }, { sendV1Error }] = await Promise.all([
+      import('../../api/database/utils.js'),
+      import('../../api/middleware/request-id.js'),
+      import('../../api/modules/auth/v1/index.js'),
+      import('../../api/modules/auth/events/index.js'),
+      import('../../api/modules/auth/web/auth-web-login.sqlite-repository.js'),
+      import('../../api/utils/response.js'),
+    ]);
+    const { authEventService, authMetricsMemoryExporter, authMetricsService } = authEvents;
+    resetAuthMetrics = () => {
+      authEventService.reset();
+      authMetricsMemoryExporter.reset();
+    };
+    resetAuthMetrics();
+    await databaseModule.initDatabase();
 
 const password = 'web-cookie-password';
 const passwordHash = await bcrypt.hash(password, 10);
@@ -51,9 +67,13 @@ app.use((req: Request, res: Response) => sendV1Error(
   404,
 ));
 
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+server = app.listen(0, '127.0.0.1');
+const activeServer = server;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const baseUrl = `http://127.0.0.1:${address.port}`;
 
@@ -82,7 +102,6 @@ async function login() {
   });
 }
 
-try {
   const loginResponse = await login();
   assert.equal(loginResponse.status, 200);
   assert.equal(loginResponse.headers.get('cache-control'), 'no-store');
@@ -232,9 +251,10 @@ try {
   assert.equal(metrics.token_reuse_detected, 1);
   assert.equal(metrics.logout_success, 1);
 
-  console.log('Auth Web Cookie and CSRF HTTP tests passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
-  fs.rmSync(tempDirectory, { recursive: true, force: true });
+    if (server?.listening) await new Promise<void>((resolve, reject) => server?.close(error => error ? reject(error) : resolve()));
+    await closeDatabase?.();
+    resetAuthMetrics?.();
+    if (tempDirectory) fs.rmSync(tempDirectory, { recursive: true, force: true });
 }
+}));

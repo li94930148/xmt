@@ -1,11 +1,10 @@
-import { useCallback, useState, useEffect, useRef } from 'react';
+import { lazy, Suspense, useCallback, useState, useEffect, useRef } from 'react';
 import PageHeading from '@/components/common/PageHeading';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useAppStore, useAuthStore } from '../store';
-import { getPublishingById, getPublishingScriptVersions, syncPublishingPublishedArchive, updatePublishing } from '../api';
+import { getPublishingById, getPublishingScriptVersions, syncPublishingPublishedArchive } from '../api';
 import type { WorkflowDocumentVersion } from '../api';
 import { ChevronLeft, FileText, Camera, Send, Clock, Save, CheckCircle, ArrowRight, ExternalLink } from 'lucide-react';
-import ContentEditor from '../components/ContentEditor';
 import { useThemeStyles } from '../hooks/useThemeStyles';
 import { formatBeijingTime, formatBeijingDate } from '../lib/utils';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
@@ -15,133 +14,16 @@ import { ActionButton, PageShell } from '../components/studio';
 import { useCompactEditorToolbar } from '../hooks/useCompactEditorToolbar';
 import { getWorkflowStatusLabel, isKnownWorkflowStatus } from '../platform/workflow-status-labels';
 import { getPlatformLabel } from '../platform/platform-labels';
-import { workflowScriptSourceLabel, workflowScriptSourceReference, workflowScriptSourceTimestamp } from '../utils/workflow-script-source';
+import { workflowScriptSourceLabel, workflowScriptSourceTimestamp } from '../utils/workflow-script-source';
 import { productionSourceSnapshotHref } from '../lib/productionSourceSnapshot';
 import { usePermission } from '../hooks/usePermission';
 import { useRouteNavigationGuard, type RouteNavigationAttempt } from '../hooks/useRouteNavigationGuard';
 import ConfirmModal from '../components/common/ConfirmModal';
 import LoadingState from '../components/common/LoadingState';
+import type { PublishingDetailData } from './publishing/publishingDetailTypes';
+import { usePublishingDetailScriptSaveWorkflow } from './publishing/usePublishingDetailScriptSaveWorkflow';
 
-interface PublishingDetailData {
-  id: number;
-  topic_id: number;
-  topic_title: string;
-  topic_description: string;
-  topic_platform: string;
-  topic_deadline: string;
-  topic_status: string;
-  platform: string;
-  url: string;
-  status: string;
-  publish_time: string;
-  script_content: string | null;
-  script_source_production_id?: number | null;
-  script_source_version?: string | null;
-  script_source_production?: { id: number; version: string; status: string; created_at?: string; version_timestamp?: string; operator_name?: string | null } | null;
-  operator_name: string;
-  created_at: string;
-  updated_at: string;
-  production: {
-    id: number;
-    version: string;
-    content: string;
-    content_markdown: string;
-    status: string;
-    created_at: string;
-    updated_at?: string;
-    version_timestamp?: string;
-    operator_name: string;
-  } | null;
-  shooting: {
-    id: number;
-    plan_date: string;
-    location: string;
-    equipment: string;
-    status: string;
-    operator_name: string;
-    created_at: string;
-  } | null;
-  topicHistory: Array<{
-    action: string;
-    comment: string;
-    created_at: string;
-    operator_name: string;
-  }>;
-  published_archive_script_sync_pending?: boolean | null;
-  can_sync_published_archive?: boolean;
-}
-
-type PublishingScriptVersionAction = 'minor' | 'major';
-
-interface PublishingScriptSaveVerification {
-  publishingId: number;
-  userId: number;
-  title: string;
-  scriptContent: string;
-  sourceProductionId: number | null;
-  sourceVersion: string | null;
-  originalScriptContent: string | null;
-  originalSourceProductionId: number | null;
-  originalSourceVersion: string | null;
-  expectedContent: string;
-  versionAction?: PublishingScriptVersionAction;
-  baselineMaxVersionId: number;
-  status: 'checking' | 'uncertain';
-  readError: string | null;
-}
-
-function publishingScriptSaveVerificationKey(userId: number | undefined, publishingId: number) {
-  return userId && Number.isInteger(publishingId) && publishingId > 0
-    ? `xmt:publishing-script-save-pending:v1:user:${userId}:publishing:${publishingId}`
-    : null;
-}
-
-function loadPublishingScriptSaveVerification(userId: number | undefined, publishingId: number): PublishingScriptSaveVerification | null {
-  const key = publishingScriptSaveVerificationKey(userId, publishingId);
-  if (!key || typeof window === 'undefined') return null;
-  try {
-    const value = JSON.parse(sessionStorage.getItem(key) || 'null') as Partial<PublishingScriptSaveVerification> | null;
-    const isNullableString = (candidate: unknown) => candidate === null || typeof candidate === 'string';
-    const isNullableNumber = (candidate: unknown) => candidate === null || (typeof candidate === 'number' && Number.isInteger(candidate) && candidate > 0);
-    if (!value || value.userId !== userId || value.publishingId !== publishingId
-      || typeof value.title !== 'string' || typeof value.scriptContent !== 'string' || typeof value.expectedContent !== 'string'
-      || !isNullableString(value.originalScriptContent) || !Number.isInteger(value.baselineMaxVersionId) || Number(value.baselineMaxVersionId) < 0
-      || !['minor', 'major', undefined].includes(value.versionAction)
-      || !isNullableNumber(value.sourceProductionId) || !isNullableString(value.sourceVersion)
-      || !isNullableNumber(value.originalSourceProductionId) || !isNullableString(value.originalSourceVersion)) return null;
-    return { ...value, status: 'uncertain', readError: null } as PublishingScriptSaveVerification;
-  } catch {
-    return null;
-  }
-}
-
-function removePublishingScriptSaveVerification(userId: number, publishingId: number) {
-  const key = publishingScriptSaveVerificationKey(userId, publishingId);
-  if (!key || typeof window === 'undefined') return;
-  try {
-    sessionStorage.removeItem(key);
-  } catch {
-    // A read-only server check remains safe even when session cleanup is unavailable.
-  }
-}
-
-function workflowScriptContentValue(value: unknown) {
-  return sanitizeHtml(typeof value === 'string' ? value : '');
-}
-
-function nullableWorkflowScriptContentValue(value: unknown) {
-  return value === null || value === undefined ? null : workflowScriptContentValue(value);
-}
-
-function workflowScriptSourceId(value: unknown) {
-  const id = value == null || value === '' ? null : Number(value);
-  return Number.isInteger(id) && Number(id) > 0 ? Number(id) : null;
-}
-
-function isDefinitivePublishingScriptSaveRejection(error: unknown) {
-  const status = (error as { status?: unknown } | null)?.status;
-  return typeof status === 'number' && status >= 400 && status < 500 && ![408, 425, 429].includes(status);
-}
+const ContentEditor = lazy(() => import('../components/ContentEditor'));
 
 const WORKFLOW_STEPS = [
   { key: 'topic', label: '选题提交', icon: FileText },
@@ -175,22 +57,13 @@ export default function PublishingDetail() {
   const scriptVersionRequestSequenceRef = useRef(0);
   const [editMode, setEditMode] = useState(false);
   const [scriptContent, setScriptContent] = useState('');
-  const [saving, setSaving] = useState(false);
   const [pendingLeaveAttempt, setPendingLeaveAttempt] = useState<Pick<RouteNavigationAttempt, 'proceed' | 'stay'> | null>(null);
-  const scriptSaveInFlightRef = useRef(false);
-  const scriptSaveVerificationInFlightRef = useRef(false);
-  const [pendingScriptSaveVerification, setPendingScriptSaveVerification] = useState<PublishingScriptSaveVerification | null>(
-    () => loadPublishingScriptSaveVerification(authUserId, Number(id)),
-  );
-  const initialPendingScriptSaveRef = useRef(pendingScriptSaveVerification);
-  const restoredPendingScriptSaveStartedRef = useRef(false);
   const [scriptVersions, setScriptVersions] = useState<WorkflowDocumentVersion[]>([]);
   const [scriptVersionsLoading, setScriptVersionsLoading] = useState(false);
   const [scriptVersionsLoadError, setScriptVersionsLoadError] = useState(false);
   const [archiveSyncPending, setArchiveSyncPending] = useState(false);
   const [archiveSyncRetrying, setArchiveSyncRetrying] = useState(false);
   const archiveSyncRetryInFlightRef = useRef(false);
-  const [pendingScriptSaveAccessRevoked, setPendingScriptSaveAccessRevoked] = useState(false);
   const sourceProductionId = data
     ? data.script_content !== null ? data.script_source_production_id : data.production?.id
     : null;
@@ -204,11 +77,6 @@ export default function PublishingDetail() {
   const sourceProductionTimestamp = workflowScriptSourceTimestamp(sourceProduction);
   const savedScriptContent = data?.script_content ?? data?.production?.content ?? data?.production?.content_markdown ?? '';
   const hasUnsavedScript = Boolean(data && editMode && scriptContent !== savedScriptContent);
-  const hasPendingScriptSaveForCurrentRecord = Boolean(
-    pendingScriptSaveVerification
-    && pendingScriptSaveVerification.userId === authUserId
-    && pendingScriptSaveVerification.publishingId === Number(id),
-  );
 
   const loadScriptVersions = useCallback(async (recordId: number, detailRequestId?: number) => {
     const requestId = ++scriptVersionRequestSequenceRef.current;
@@ -233,13 +101,29 @@ export default function PublishingDetail() {
     }
   }, []);
 
-  useEffect(() => {
-    const pending = loadPublishingScriptSaveVerification(authUserId, Number(id));
-    setPendingScriptSaveVerification(pending);
-    setPendingScriptSaveAccessRevoked(false);
-    initialPendingScriptSaveRef.current = pending;
-    restoredPendingScriptSaveStartedRef.current = false;
-  }, [authUserId, id]);
+  const {
+    pendingScriptSaveVerification,
+    pendingScriptSaveAccessRevoked,
+    hasPendingScriptSaveForCurrentRecord,
+    saving,
+    verifyPendingScriptSave,
+    handleSaveScript,
+  } = usePublishingDetailScriptSaveWorkflow({
+    authUserId,
+    publishingId: id,
+    currentPublishingIdRef,
+    data,
+    setData,
+    scriptContent,
+    setScriptContent,
+    setEditMode,
+    setLoading,
+    scriptVersionRequestSequenceRef,
+    setScriptVersions,
+    setScriptVersionsLoadError,
+    setArchiveSyncPending,
+    addNotification,
+  });
 
   const handleRouteNavigationAttempt = useCallback(({ proceed, stay }: RouteNavigationAttempt) => {
     if (hasPendingScriptSaveForCurrentRecord) {
@@ -297,14 +181,7 @@ export default function PublishingDetail() {
         setArchiveSyncPending(result.published_archive_script_sync_pending === true);
         // 优先使用本地编辑的剧本，其次使用创作管理的剧本
         const content = result.script_content ?? result.production?.content ?? result.production?.content_markdown ?? '';
-        const pendingSave = loadPublishingScriptSaveVerification(authUserId, result.id);
-        if (pendingSave) {
-          setPendingScriptSaveVerification(pendingSave);
-          setScriptContent(pendingSave.scriptContent);
-          setEditMode(true);
-        } else {
-          setScriptContent(content);
-        }
+        setScriptContent(content);
       } catch (error) {
         if (requestId === detailRequestSequenceRef.current && Number(currentPublishingIdRef.current) === Number(id)) {
           addNotification({ title: '获取数据失败', message: getUserFacingErrorMessage(error, '暂时无法读取发布详情，请稍后重试。'), type: 'error' });
@@ -319,244 +196,6 @@ export default function PublishingDetail() {
       scriptVersionRequestSequenceRef.current += 1;
     };
   }, [addNotification, authUserId, id, loadScriptVersions]);
-
-  const verifyPendingScriptSave = useCallback(async (pending: PublishingScriptSaveVerification): Promise<boolean> => {
-    if (scriptSaveVerificationInFlightRef.current) return false;
-    scriptSaveVerificationInFlightRef.current = true;
-    setPendingScriptSaveVerification({ ...pending, status: 'checking' });
-    try {
-      const [current, versions] = await Promise.all([
-        getPublishingById(pending.publishingId) as Promise<PublishingDetailData>,
-        getPublishingScriptVersions(pending.publishingId),
-      ]);
-      if (Number(currentPublishingIdRef.current) !== pending.publishingId) return false;
-      const currentContent = nullableWorkflowScriptContentValue(current.script_content);
-      const expectedContent = workflowScriptContentValue(pending.scriptContent);
-      const originalContent = nullableWorkflowScriptContentValue(pending.originalScriptContent);
-      const currentSourceId = workflowScriptSourceId(current.script_source_production_id);
-      const currentSourceVersion = current.script_source_version ?? null;
-      const matchesTarget = currentContent !== null && currentContent === expectedContent
-        && currentSourceId === pending.sourceProductionId
-        && currentSourceVersion === pending.sourceVersion;
-      const matchesOriginal = currentContent === originalContent
-        && currentSourceId === pending.originalSourceProductionId
-        && currentSourceVersion === pending.originalSourceVersion;
-      const matchingVersion = pending.versionAction
-        ? versions.some((version) => Number(version.id) > pending.baselineMaxVersionId
-          && Number(version.is_baseline) !== 1
-          && version.change_type === pending.versionAction
-          && workflowScriptContentValue(version.content) === expectedContent
-          && workflowScriptSourceId(version.source_production_id) === pending.sourceProductionId
-          && (version.source_production_version ?? null) === pending.sourceVersion)
-        : false;
-      const hasNewVersion = versions.some((version) => Number(version.id) > pending.baselineMaxVersionId && Number(version.is_baseline) !== 1);
-      const applied = pending.versionAction ? matchesTarget && matchingVersion : matchesTarget && !matchesOriginal;
-      const unchanged = matchesOriginal && !hasNewVersion;
-
-      removePublishingScriptSaveVerification(pending.userId, pending.publishingId);
-      setPendingScriptSaveVerification(null);
-      setPendingScriptSaveAccessRevoked(false);
-      setData(current);
-      setArchiveSyncPending(current.published_archive_script_sync_pending === true);
-      setScriptVersions(versions);
-      setScriptVersionsLoadError(false);
-      if (applied) {
-        setScriptContent(current.script_content ?? current.production?.content ?? current.production?.content_markdown ?? '');
-        setEditMode(false);
-        addNotification({
-          title: pending.versionAction ? '版本保存结果已核实' : '剧本保存结果已核实',
-          message: '服务器已确认本次保存，没有重复提交。',
-          type: 'success',
-        });
-        return true;
-      } else if (unchanged) {
-        setScriptContent(pending.scriptContent);
-        setEditMode(true);
-        addNotification({
-          title: '剧本尚未保存',
-          message: '服务器仍保留原内容，编辑草稿已恢复；核对后如需保存，请由你手动再次提交。',
-          type: 'warning',
-        });
-      } else {
-        setScriptContent(pending.scriptContent);
-        setEditMode(true);
-        addNotification({
-          title: '剧本服务器状态已变化',
-          message: '已读取最新剧本和版本历史，并保留你的编辑草稿；请核对后再明确保存，不会自动重试。',
-          type: 'warning',
-        });
-      }
-      return false;
-    } catch (error) {
-      if (Number(currentPublishingIdRef.current) !== pending.publishingId) return false;
-      if ((error as { status?: unknown } | null)?.status === 404) {
-        removePublishingScriptSaveVerification(pending.userId, pending.publishingId);
-        setPendingScriptSaveVerification(null);
-        setPendingScriptSaveAccessRevoked(false);
-        setData(null);
-        setLoading(false);
-        addNotification({ title: '发布记录已不存在', message: '服务器没有找到这条发布记录；未重复提交剧本保存。', type: 'warning' });
-        return false;
-      }
-      if ((error as { status?: unknown } | null)?.status === 403) {
-        setPendingScriptSaveAccessRevoked(true);
-        scriptVersionRequestSequenceRef.current += 1;
-        setData(null);
-        setLoading(false);
-        setScriptVersions([]);
-        setScriptVersionsLoadError(false);
-        setScriptContent('');
-        setEditMode(false);
-        setArchiveSyncPending(false);
-        setPendingScriptSaveVerification({
-          ...pending,
-          status: 'uncertain',
-          readError: '当前账号已无权读取这条发布记录或剧本历史。待核实编号和草稿仅保存在当前标签页会话；权限恢复后重新打开此详情并只读核实。离开详情不会重新提交，但请勿关闭标签页，以免丢失恢复信息。',
-        });
-        addNotification({ title: '无权核实剧本保存结果', message: '已隐藏当前详情并保留本标签页中的待核实草稿；权限恢复后可重新打开并只读核实。请勿关闭标签页。', type: 'warning' });
-        return false;
-      }
-      setPendingScriptSaveAccessRevoked(false);
-      const readError = getUserFacingErrorMessage(error, '');
-      setScriptContent(pending.scriptContent);
-      setEditMode(true);
-      setPendingScriptSaveVerification({
-        ...pending,
-        status: 'uncertain',
-        readError: `剧本保存结果尚未确认，当前内容和版本历史暂时无法读取${readError ? `（${readError}）` : ''}。请只读核实，不要重复保存。`,
-      });
-      addNotification({ title: '剧本保存结果待确认', message: '服务器状态暂时无法读取；当前发布详情已锁定写入，请先只读核实。', type: 'warning' });
-      return false;
-    } finally {
-      scriptSaveVerificationInFlightRef.current = false;
-    }
-  }, [addNotification]);
-
-  useEffect(() => {
-    const pending = initialPendingScriptSaveRef.current;
-    if (restoredPendingScriptSaveStartedRef.current || !pending || pending.userId !== authUserId || pending.publishingId !== Number(id)) return;
-    restoredPendingScriptSaveStartedRef.current = true;
-    initialPendingScriptSaveRef.current = null;
-    void verifyPendingScriptSave(pending);
-  }, [authUserId, id, verifyPendingScriptSave]);
-
-  const handleSaveScript = async (versionAction?: PublishingScriptVersionAction): Promise<boolean> => {
-    if (!data || scriptSaveInFlightRef.current || hasPendingScriptSaveForCurrentRecord) return false;
-    const requestedPublishingId = data.id;
-    if (!authUserId || !Number.isInteger(authUserId)) {
-      appStore.addNotification({ title: '剧本未提交', message: '登录状态尚未确认；为保证异常恢复安全，本次没有发送保存请求。', type: 'warning' });
-      return false;
-    }
-    scriptSaveInFlightRef.current = true;
-    setSaving(true);
-    let requestStarted = false;
-    let serverConfirmed = false;
-    try {
-      const source = workflowScriptSourceReference(
-        data.script_content,
-        { id: data.script_source_production_id, version: data.script_source_version },
-        data.production,
-      );
-      const baselineVersions = versionAction ? await getPublishingScriptVersions(requestedPublishingId) : [];
-      const expectedContent = data.script_content ?? data.production?.content ?? data.production?.content_markdown ?? '';
-      const pending: PublishingScriptSaveVerification = {
-        publishingId: requestedPublishingId,
-        userId: authUserId,
-        title: data.topic_title || `#${requestedPublishingId}`,
-        scriptContent,
-        sourceProductionId: source.script_source_production_id ?? data.script_source_production_id ?? null,
-        sourceVersion: source.script_source_version ?? data.script_source_version ?? null,
-        originalScriptContent: data.script_content ?? null,
-        originalSourceProductionId: data.script_source_production_id ?? null,
-        originalSourceVersion: data.script_source_version ?? null,
-        expectedContent,
-        versionAction,
-        baselineMaxVersionId: baselineVersions.reduce((max, version) => Math.max(max, Number(version.id) || 0), 0),
-        status: 'checking',
-        readError: null,
-      };
-      const storageKey = publishingScriptSaveVerificationKey(authUserId, requestedPublishingId);
-      if (!storageKey) throw new Error('无法保存本次请求的恢复编号');
-      try {
-        const serialized = JSON.stringify(pending);
-        sessionStorage.setItem(storageKey, serialized);
-        if (sessionStorage.getItem(storageKey) !== serialized) throw new Error('恢复信息回读不一致');
-      } catch {
-        throw new Error('浏览器无法保存异常恢复信息；本次没有发送保存请求');
-      }
-      setPendingScriptSaveVerification(pending);
-      requestStarted = true;
-
-      try {
-        const result = await updatePublishing(requestedPublishingId, {
-          script_content: scriptContent,
-          ...source,
-          ...(versionAction ? { version_action: versionAction, expected_content: expectedContent } : {}),
-        });
-        serverConfirmed = true;
-        removePublishingScriptSaveVerification(authUserId, requestedPublishingId);
-        setPendingScriptSaveVerification(null);
-        if (Number(currentPublishingIdRef.current) !== requestedPublishingId) {
-          appStore.addNotification({ title: versionAction ? '版本已保存' : '剧本已保存', message: '服务端已确认保存；页面已切换，未用旧详情覆盖当前内容。', type: 'warning' });
-          return true;
-        }
-        setArchiveSyncPending(result.archiveSync === 'pending');
-        setData({
-          ...data,
-          script_content: scriptContent,
-          script_source_production_id: source.script_source_production_id ?? data.script_source_production_id,
-          script_source_version: source.script_source_version ?? data.script_source_version,
-        });
-        setEditMode(false);
-        const refreshedVersions = versionAction ? await loadScriptVersions(requestedPublishingId) : undefined;
-        if (Number(currentPublishingIdRef.current) !== requestedPublishingId) {
-          appStore.addNotification({ title: '版本已保存', message: '服务端已确认版本；页面已切换，未用旧详情覆盖当前内容。', type: 'warning' });
-          return true;
-        }
-        if (result.archiveSync === 'pending') {
-          appStore.addNotification({
-            title: '剧本已保存，归档待同步',
-            message: '发布剧本已保存，但发布归档暂未更新；可在页面提示中安全重试归档同步。',
-            type: 'warning',
-          });
-        } else {
-          appStore.addNotification({
-            title: versionAction ? refreshedVersions ? '版本已保存' : '版本已保存，历史列表未刷新' : '保存成功',
-            message: versionAction
-              ? refreshedVersions
-                ? `发布剧本已保存为${versionAction === 'major' ? '大版本' : '小版本'}`
-                : '服务端已确认版本；请重新加载查看历史，不要重复创建。'
-              : '剧本内容已保存（仅在发布管理及资源库存档中生效）',
-            type: versionAction && !refreshedVersions ? 'warning' : 'success',
-          });
-        }
-        return true;
-      } catch (error) {
-        if (isDefinitivePublishingScriptSaveRejection(error)) {
-          removePublishingScriptSaveVerification(authUserId, requestedPublishingId);
-          setPendingScriptSaveVerification(null);
-          addNotification({ title: '保存失败', message: getUserFacingErrorMessage(error, '发布剧本保存失败，请检查后重试。'), type: 'error' });
-          return false;
-        } else {
-          return await verifyPendingScriptSave(pending);
-        }
-      }
-    } catch (error) {
-      if (serverConfirmed) {
-        addNotification({ title: '剧本已保存', message: '服务端已确认保存，但页面状态更新未完成；请重新加载确认，不要重复保存。', type: 'warning' });
-        return true;
-      }
-      addNotification({
-        title: requestStarted ? '保存结果待核实' : '剧本未提交',
-        message: getUserFacingErrorMessage(error, requestStarted ? '剧本保存结果暂时无法确认，请先只读核实。' : '发布剧本未保存，请检查后重试。'),
-        type: requestStarted ? 'warning' : 'error',
-      });
-      return false;
-    } finally {
-      scriptSaveInFlightRef.current = false;
-      setSaving(false);
-    }
-  };
 
   const handleRetryPublishedArchiveSync = async () => {
     if (!data || archiveSyncRetryInFlightRef.current || saving || editMode || hasPendingScriptSaveForCurrentRecord) return;
@@ -940,17 +579,19 @@ export default function PublishingDetail() {
         <div className="p-0">
           {editMode ? (
             <div className="min-h-[calc(100vh-22rem)] overflow-hidden bg-[var(--editor-bg)]">
-              <ContentEditor
-                writingGoalKey={`publishing:${id}`}
-                ariaLabel="发布剧本正文"
-                value={scriptContent}
-                onChange={setScriptContent}
-                readOnly={hasPendingScriptSaveForCurrentRecord}
-                onSave={() => handleSaveScript()}
-                mode="rich"
-                immersive
-                toolbarVariant={compactEditorToolbar ? 'basic' : 'full'}
-              />
+              <Suspense fallback={<LoadingState type="section" text="正在准备剧本编辑器…" className="min-h-[calc(100vh-22rem)]" />}>
+                <ContentEditor
+                  writingGoalKey={`publishing:${id}`}
+                  ariaLabel="发布剧本正文"
+                  value={scriptContent}
+                  onChange={setScriptContent}
+                  readOnly={hasPendingScriptSaveForCurrentRecord}
+                  onSave={() => handleSaveScript()}
+                  mode="rich"
+                  immersive
+                  toolbarVariant={compactEditorToolbar ? 'basic' : 'full'}
+                />
+              </Suspense>
             </div>
           ) : (
             <div className="p-6">

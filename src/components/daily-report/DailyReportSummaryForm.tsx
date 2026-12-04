@@ -13,6 +13,7 @@ import {
 import { ActionButton, GlassPanel } from '../studio';
 import { getUserFacingErrorMessage } from '../../lib/userFacingError';
 import { useAuthStore, useAppStore } from '../../store';
+import { yearMonthBjt } from '@shared/time';
 import {
   markReportSummaryRecoveryRejected,
   monthlySummaryPayload,
@@ -91,19 +92,19 @@ function SummaryField({ name, label, value, onChange, placeholder, disabled }: {
 }
 
 export default function DailyReportSummaryForm({ kind }: Props) {
-  const now = new Date();
+  const [initialPeriod] = useState(() => yearMonthBjt());
   const actorId = useAuthStore((state) => Number(state.user?.id) || 0);
   const initialActorId = Number(useAuthStore.getState().user?.id) || 0;
   const initialRead = initialActorId > 0 ? readBrowserRecovery(initialActorId) : null;
   const initialRecovery = initialRead?.kind === 'ready' ? initialRead.recovery : null;
-  const [year, setYear] = useState(initialRecovery?.year ?? now.getFullYear());
-  const [month, setMonth] = useState(initialRecovery?.month ?? now.getMonth() + 1);
+  const [year, setYear] = useState(initialRecovery?.year ?? initialPeriod.year);
+  const [month, setMonth] = useState(initialRecovery?.month ?? initialPeriod.month);
   const [monthly, setMonthly] = useState<MonthlyRecord>(() => initialRecovery?.kind === 'monthly'
     ? restoreSnapshot('monthly', initialRecovery.formSnapshot, initialRecovery.year, initialRecovery.month) as MonthlyRecord
-    : emptyMonthly(now.getFullYear(), now.getMonth() + 1));
+    : emptyMonthly(initialPeriod.year, initialPeriod.month));
   const [yearly, setYearly] = useState<YearlyRecord>(() => initialRecovery?.kind === 'yearly'
     ? restoreSnapshot('yearly', initialRecovery.formSnapshot, initialRecovery.year, null) as YearlyRecord
-    : emptyYearly(now.getFullYear()));
+    : emptyYearly(initialPeriod.year));
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [loadError, setLoadError] = useState('');

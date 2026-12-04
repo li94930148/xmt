@@ -3,18 +3,26 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('resource creation HTTP idempotency, receipt, and permission contracts', async () => withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-resource-create-idempotency-http-'));
 process.env.XMT_DB_PATH = path.join(directory, 'resources.db');
 process.env.JWT_SECRET = 'resource-create-idempotency-http-test-secret';
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let server: Server | undefined;
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+try {
+const database = await import('../../api/database/db.js');
+closeDatabase = database.closeDatabase;
 const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 const { default: routes } = await import('../../api/routes/resource-center.js');
 const { generateOpenApiDocument } = await import('../../api/openapi.js');
 
-await initDatabase();
+await database.initDatabase();
 const createAdmin = async (username: string) => {
   const userId = await executeInsert(
     `INSERT INTO users(username,password,email,role,name,enabled,force_change_password)
@@ -35,9 +43,13 @@ const noPermissionId = await executeInsert(
 const app = express();
 app.use(express.json());
 app.use('/api/resource-center', routes);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/resource-center`;
 const headersFor = (userId: number) => ({
@@ -53,16 +65,17 @@ const payload = {
 };
 const requestId = '61e33e45-2db0-4e0e-87f3-84a84d2b2045';
 
-try {
   const firstResponse = await fetch(`${base}/resources`, {
     method: 'POST', headers: headersFor(actorId),
     body: JSON.stringify({ ...payload, client_request_id: requestId }),
   });
   assert.equal(firstResponse.status, 201);
-  const first = await firstResponse.json() as { message: string; id: number };
+  const first = await firstResponse.json() as { success?: boolean; data?: { message: string; id: number }; message: string; id: number };
   assert.equal(first.message, '资料创建成功');
   assert.ok(Number.isSafeInteger(first.id) && first.id > 0);
-  assert.deepEqual(Object.keys(first).sort(), ['id', 'message'], 'keyed responses retain the original response shape');
+  assert.equal(first.success, true);
+  assert.deepEqual(first.data, { message: first.message, id: first.id }, 'standard data wraps the original keyed response');
+  assert.deepEqual(Object.keys(first).sort(), ['data', 'id', 'message', 'success'], 'legacy fields remain available beside the standard envelope');
 
   const duplicateResponse = await fetch(`${base}/resources`, {
     method: 'POST', headers: headersFor(actorId),
@@ -77,15 +90,28 @@ try {
   const statusResponse = await fetch(`${base}/resources/create-requests/${requestId}`, { headers: headersFor(actorId) });
   assert.equal(statusResponse.status, 200);
   assert.equal(statusResponse.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await statusResponse.json(), { state: 'created', resourceId: first.id });
+  assert.deepEqual(await statusResponse.json(), {
+    success: true,
+    data: { state: 'created', resourceId: first.id },
+    state: 'created',
+    resourceId: first.id,
+  });
 
   const otherActorStatus = await fetch(`${base}/resources/create-requests/${requestId}`, { headers: headersFor(otherActorId) });
   assert.equal(otherActorStatus.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await otherActorStatus.json(), { state: 'not_found' }, 'other actors receive no existence or ID signal');
+  assert.deepEqual(await otherActorStatus.json(), {
+    success: true,
+    data: { state: 'not_found' },
+    state: 'not_found',
+  }, 'other actors receive no existence or ID signal');
 
   const unknownRequestId = '61e33e45-2db0-4e0e-87f3-84a84d2b2046';
   const missingStatus = await fetch(`${base}/resources/create-requests/${unknownRequestId}`, { headers: headersFor(actorId) });
-  assert.deepEqual(await missingStatus.json(), { state: 'not_found' });
+  assert.deepEqual(await missingStatus.json(), {
+    success: true,
+    data: { state: 'not_found' },
+    state: 'not_found',
+  });
   const invalidStatus = await fetch(`${base}/resources/create-requests/not-a-uuid`, { headers: headersFor(actorId) });
   assert.equal(invalidStatus.status, 400);
   assert.equal(invalidStatus.headers.get('cache-control'), 'no-store');
@@ -129,7 +155,10 @@ try {
     body: JSON.stringify({ ...payload, title: '兼容旧客户端创建' }),
   });
   assert.equal(legacyResponse.status, 201, 'unkeyed legacy clients preserve the original create contract');
-  assert.deepEqual(Object.keys(await legacyResponse.json()).sort(), ['id', 'message']);
+  const legacyPayload = await legacyResponse.json() as { success?: boolean; data?: { id: number; message: string }; id: number; message: string };
+  assert.equal(legacyPayload.success, true);
+  assert.deepEqual(legacyPayload.data, { id: legacyPayload.id, message: legacyPayload.message });
+  assert.deepEqual(Object.keys(legacyPayload).sort(), ['data', 'id', 'message', 'success'], 'legacy clients retain their original fields');
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM resources'))?.count ?? 0), 2);
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM resource_create_request_keys'))?.count ?? 0), 1, 'legacy creates do not require or create a receipt');
 
@@ -137,12 +166,28 @@ try {
   assert.equal(unauthenticatedStatus.status, 401);
   assert.equal(unauthenticatedStatus.headers.get('cache-control'), 'no-store', 'the no-store header is applied before authentication');
 
+  await execute('DROP TABLE resource_create_request_keys');
+  const failedStatus = await fetch(`${base}/resources/create-requests/${requestId}`, { headers: headersFor(actorId) });
+  assert.equal(failedStatus.status, 500);
+  assert.equal(failedStatus.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await failedStatus.json(), {
+    success: false,
+    code: 'INTERNAL_ERROR',
+    message: '核实资料创建状态失败',
+  }, 'database details stay private while the failure is recorded by the safe error handler');
+
   const document = generateOpenApiDocument();
   assert.ok(document.paths['/api/resource-center/resources']?.post, 'OpenAPI documents resource creation');
   assert.ok(document.paths['/api/resource-center/resources/create-requests/{requestId}']?.get, 'OpenAPI documents the read-only status endpoint');
-  console.log('Resource create idempotency HTTP tests passed.');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
-  fs.rmSync(directory, { recursive: true, force: true });
+  try {
+    if (server?.listening) await new Promise<void>((resolve, reject) => server?.close((error) => error ? reject(error) : resolve()));
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
 }
+}), 60_000);

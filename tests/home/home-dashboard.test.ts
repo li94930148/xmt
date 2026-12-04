@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('home dashboard attention counts and previews respect scope and ordering', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-home-dashboard-'));
 process.env.XMT_DB_PATH = path.join(directory, 'home-dashboard.test.db');
 process.env.JWT_SECRET = 'home-dashboard-test-secret';
@@ -270,6 +274,13 @@ assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/dashboard/home-attention`;
 const activityBase = `http://127.0.0.1:${address.port}/api/dashboard/home-activity`;
 
+async function readData(response: Response) {
+  const payload = await response.json().catch(() => null) as { success?: unknown; data?: unknown } | null;
+  assert.equal(payload?.success, true, 'dashboard APIs return the standard success envelope');
+  assert.ok(payload && Object.prototype.hasOwnProperty.call(payload, 'data'));
+  return payload.data;
+}
+
 try {
   const unauthenticated = await fetch(base);
   assert.equal(unauthenticated.status, 401, 'home attention requires authentication');
@@ -281,7 +292,8 @@ try {
 
   const directorResponse = await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: directorId })}` } });
   assert.equal(directorResponse.status, 200);
-  const director = await directorResponse.json() as {
+  assert.match(directorResponse.headers.get('cache-control') || '', /no-store/i);
+  const director = await readData(directorResponse) as {
     scope: string;
     counts: { overdue: number; due_soon: number; stalled: number; stage_time_unknown: number; total: number };
     topics: Array<{ title: string; is_overdue: boolean; is_due_soon: boolean; is_stalled: boolean }>;
@@ -344,7 +356,7 @@ try {
 
   const personalResponse = await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: customId })}` } });
   assert.equal(personalResponse.status, 200);
-  const personal = await personalResponse.json() as {
+  const personal = await readData(personalResponse) as {
     scope: string;
     counts: { overdue: number; due_soon: number; stalled: number; stage_time_unknown: number; total: number };
     topics: Array<{ title: string }>;
@@ -381,7 +393,8 @@ try {
 
   const personalActivityResponse = await fetch(activityBase, { headers: { authorization: `Bearer ${signToken({ userId: customId })}` } });
   assert.equal(personalActivityResponse.status, 200);
-  const personalActivity = await personalActivityResponse.json() as {
+  assert.match(personalActivityResponse.headers.get('cache-control') || '', /no-store/i);
+  const personalActivity = await readData(personalActivityResponse) as {
     scope: string;
     events: Array<{ id: string; kind: string; label: string; title: string; detail: string; occurred_at: string; path: string }>;
   };
@@ -401,13 +414,13 @@ try {
 
   const directorActivityResponse = await fetch(activityBase, { headers: { authorization: `Bearer ${signToken({ userId: directorId })}` } });
   assert.equal(directorActivityResponse.status, 200);
-  const directorActivity = await directorActivityResponse.json() as { scope: string; events: Array<{ title: string }> };
+  const directorActivity = await readData(directorActivityResponse) as { scope: string; events: Array<{ title: string }> };
   assert.equal(directorActivity.scope, 'all-visible-content');
   assert.ok(directorActivity.events.some((event) => event.title === '范围外最近变化'), 'managers retain the established all-content visibility scope');
 
   const retroPersonalResponse = await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: retroPersonalId })}` } });
   assert.equal(retroPersonalResponse.status, 200);
-  const retroPersonal = await retroPersonalResponse.json() as {
+  const retroPersonal = await readData(retroPersonalResponse) as {
     retrospectives: { total: number; tasks: Array<{ title: string }> };
     my_retro_actions: { available: boolean; total: number; tasks: Array<{ id: number; retro_id: number; title: string; retro_title: string; due_date: string | null; status: string; description_md?: string }> };
   };
@@ -424,13 +437,13 @@ try {
 
   const retroPermissionResponse = await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: retroPermissionViewerId })}` } });
   assert.equal(retroPermissionResponse.status, 200);
-  const retroPermission = await retroPermissionResponse.json() as { retrospectives: { total: number; tasks: Array<{ title: string }> } };
+  const retroPermission = await readData(retroPermissionResponse) as { retrospectives: { total: number; tasks: Array<{ title: string }> } };
   assert.equal(retroPermission.retrospectives.total, 10, 'analytics:retro:view keeps the existing full-list visibility semantics');
   assert.equal(retroPermission.retrospectives.tasks.length, 3);
 
   const unprivilegedDirectorResponse = await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: unprivilegedDirectorId })}` } });
   assert.equal(unprivilegedDirectorResponse.status, 200);
-  const unprivilegedDirector = await unprivilegedDirectorResponse.json() as {
+  const unprivilegedDirector = await readData(unprivilegedDirectorResponse) as {
     sync_anomalies: { available: boolean; total: number; tasks: Array<unknown> };
     production_reviews: { available: boolean; total: number; tasks: Array<unknown> };
   };
@@ -440,7 +453,7 @@ try {
   assert.equal(unprivilegedDirector.production_reviews.available, false, 'review items are hidden without production:update');
   assert.equal(unprivilegedDirector.production_reviews.total, 0);
   assert.deepEqual(unprivilegedDirector.production_reviews.tasks, []);
-  const beforeActive = await (await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: customId })}` } })).json();
+  const beforeActive = await readData(await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: customId })}` } })) as { active_topics: { total: number } };
   const newActiveIds: number[] = [];
   for (let index = 0; index < 35; index += 1) {
     const id = await createTopic({ title: `完整进行中统计 ${index}`, creatorId: customId, assigneeId: otherId, status: index === 34 ? 'approved' : 'pending', deadline: shiftedDate(30), stageEnteredAt: now });
@@ -453,12 +466,16 @@ try {
     const id = await createTopic({ title: `不计入进行中 ${status}`, creatorId: customId, assigneeId: customId, status, deadline: shiftedDate(30), stageEnteredAt: now });
     await execute("UPDATE topics SET created_at = '2092-01-01 12:00:00' WHERE id = ?", [id]);
   }
-  const activePersonal = await (await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: customId })}` } })).json();
+  const activePersonal = await readData(await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: customId })}` } })) as {
+    active_topics: { total: number; topics: Array<{ id: number; status?: string }> };
+  };
   assert.equal(activePersonal.active_topics.total, beforeActive.active_topics.total + 35, 'the active count is exact beyond one page and excludes completed/rejected topics');
   assert.deepEqual(activePersonal.active_topics.topics.map((topic: { id: number }) => topic.id), newActiveIds.slice(-3).reverse(), 'the latest three active previews use stable id ordering for tied timestamps');
   assert.equal(activePersonal.active_topics.topics[0].status, 'approved', 'approved topics remain active even though the five-stage strip omits them');
   assert.ok(activePersonal.active_topics.topics.every((topic: object) => Object.keys(topic).sort().join(',') === 'id,status,title'), 'active previews contain only allowlisted navigation metadata');
-  const activeTeam = await (await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: directorId })}` } })).json();
+  const activeTeam = await readData(await fetch(base, { headers: { authorization: `Bearer ${signToken({ userId: directorId })}` } })) as {
+    active_topics: { total: number; topics: Array<{ id: number }> };
+  };
   assert.equal(activeTeam.active_topics.topics[0].id, outsideId, 'the existing team visibility scope remains unchanged');
   assert.ok(activeTeam.active_topics.total > activePersonal.active_topics.total);
   console.log('Home dashboard attention and activity API tests passed.');
@@ -467,3 +484,6 @@ try {
   await closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

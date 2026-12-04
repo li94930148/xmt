@@ -1,5 +1,6 @@
 import { useAuthStore } from '../store';
 import type { PomodoroSession, PomodoroStats, PomodoroRanking } from '@shared/types';
+import { getApiErrorMessage, readApiResponse } from './response';
 
 const BASE_URL = '/api';
 
@@ -37,7 +38,7 @@ export async function startPomodoro(data?: { duration?: number; topic_id?: numbe
     body: JSON.stringify(data || {})
   });
   if (!response.ok) throw new Error('开始番茄钟失败');
-  return response.json();
+  return readApiResponse(response, '开始番茄钟失败');
 }
 
 export async function getActivePomodoro(): Promise<ActivePomodoroSession | null> {
@@ -46,7 +47,7 @@ export async function getActivePomodoro(): Promise<ActivePomodoroSession | null>
     cache: 'no-store',
   });
   if (!response.ok) throw new Error('读取当前番茄钟失败');
-  const payload: unknown = await response.json();
+  const payload: unknown = await readApiResponse(response, '读取当前番茄钟失败');
   if (!isRecord(payload) || !Object.prototype.hasOwnProperty.call(payload, 'session')) {
     throw new Error('当前番茄钟数据格式异常');
   }
@@ -84,6 +85,7 @@ export async function cancelPomodoro(id: number): Promise<void> {
     method: 'POST', headers: getAuthHeader()
   });
   if (!response.ok) throw new Error('放弃番茄钟失败');
+  await readApiResponse<unknown>(response, '放弃番茄钟失败');
 }
 
 export async function completePomodoro(id: number): Promise<{ message: string }> {
@@ -93,12 +95,12 @@ export async function completePomodoro(id: number): Promise<{ message: string }>
   });
   if (!response.ok) {
     if (response.status === 400) {
-      const payload = await response.json().catch(() => null) as { message?: unknown } | null;
-      if (payload?.message === '该番茄钟已完成') return { message: '番茄钟完成！' };
+      const payload = await response.json().catch(() => null);
+      if (getApiErrorMessage(payload, '') === '该番茄钟已完成') return { message: '番茄钟完成！' };
     }
     throw new Error('完成番茄钟失败');
   }
-  return response.json();
+  return readApiResponse(response, '完成番茄钟失败');
 }
 
 export async function getPomodoroStats(): Promise<{ today: number; week: number; totalMinutes: number }> {
@@ -106,7 +108,7 @@ export async function getPomodoroStats(): Promise<{ today: number; week: number;
     headers: getAuthHeader()
   });
   if (!response.ok) throw new Error('获取番茄钟统计失败');
-  return response.json();
+  return readApiResponse(response, '获取番茄钟统计失败');
 }
 
 export async function getPomodoroRanking(): Promise<PomodoroRanking[]> {
@@ -114,6 +116,7 @@ export async function getPomodoroRanking(): Promise<PomodoroRanking[]> {
     headers: getAuthHeader()
   });
   if (!response.ok) throw new Error('获取番茄钟排行榜失败');
-  const payload = await response.json() as { data?: PomodoroRanking[] };
-  return Array.isArray(payload.data) ? payload.data : [];
+  const payload = await readApiResponse<unknown>(response, '获取番茄钟排行榜失败');
+  if (Array.isArray(payload)) return payload as PomodoroRanking[];
+  return isRecord(payload) && Array.isArray(payload.data) ? payload.data as PomodoroRanking[] : [];
 }

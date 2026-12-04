@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { productionMaterialHistorySnapshotMigration } from '../../api/database/migrations/028_production_material_history_snapshot.js';
+import { test } from 'vitest';
 
+test('keeps legacy manuscript history unchanged and records explicit empty snapshots', async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-production-material-history-'));
 const client = createClient({ url: `file:${path.join(directory, 'legacy.db')}` });
 
@@ -32,8 +34,8 @@ try {
   });
   const intentionalEmpty = await client.execute('SELECT material_draft_snapshot_html FROM production_history WHERE id=2');
   assert.deepEqual(intentionalEmpty.rows[0], { material_draft_snapshot_html: '' }, 'an empty draft snapshot is distinct from a legacy unrecorded snapshot');
-  console.log('Production material history snapshot migration test passed.');
 } finally {
   client.close();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+});

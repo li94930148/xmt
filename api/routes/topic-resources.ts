@@ -1,4 +1,3 @@
-import express from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
 import { beijingNow, queryAll, queryOne, runInTransaction } from '../database/utils';
 import { authenticate } from '../middleware/auth';
@@ -6,7 +5,7 @@ import { noStoreResponse } from '../middleware/no-store';
 import { requireAllPermissions, requirePermission } from '../middleware/permissions';
 import { canEditTopic, canViewTopic } from '../utils/access';
 import { getScopedResource, normalizeTagName, positiveInteger, recordResourceAuditInTransaction, resourceScopeArgs, resourceScopePredicate, userHasPermission } from '../services/resourceCenter';
-import { sendSafeServerError } from '../utils/response';
+import { sendCompatibleApiError, sendSafeServerError, sendSuccess } from '../utils/response';
 
 const router = createAsyncRouter();
 
@@ -36,17 +35,17 @@ function parseAssetDimension(value: unknown): { type: AssetDimensionType; value:
   return { type: input.type as AssetDimensionType, value: label, normalizedValue };
 }
 
-router.get('/:id/asset-dimensions', authenticate, requirePermission('topic:view'), async (req, res) => {
+router.get('/:id/asset-dimensions', noStoreResponse, authenticate, requirePermission('topic:view'), async (req, res) => {
   const topicId = positiveInteger(req.params.id);
-  if (!topicId) return res.status(400).json({ message: '选题 ID 无效' });
+  if (!topicId) return sendCompatibleApiError(res, '选题 ID 无效', 400, 'VALIDATION_ERROR');
   const topic = await getTopic(topicId);
-  if (!topic) return res.status(404).json({ message: '选题不存在' });
-  if (!canViewTopic(req.user, topic)) return res.status(403).json({ message: '无权查看该选题' });
+  if (!topic) return sendCompatibleApiError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
+  if (!canViewTopic(req.user, topic)) return sendCompatibleApiError(res, '无权查看该选题', 403, 'PERMISSION_DENIED');
 
   try {
     const data = await queryAll(`SELECT id, dimension_type AS type, value, created_by, created_at
       FROM topic_asset_dimensions WHERE topic_id = ? ORDER BY dimension_type, normalized_value, id`, [topicId]);
-    return res.json({ data });
+    return sendSuccess(res, data);
   } catch (error) {
     return sendSafeServerError(res, '读取选题维度失败', 'topic-assets:dimensions-read', error);
   }
@@ -55,15 +54,15 @@ router.get('/:id/asset-dimensions', authenticate, requirePermission('topic:view'
 router.post('/:id/asset-dimensions', authenticate, requirePermission('topic:update'), async (req, res) => {
   const topicId = positiveInteger(req.params.id);
   const dimension = parseAssetDimension(req.body);
-  if (!topicId || !dimension) return res.status(400).json({ message: '维度类型或名称无效；名称需为 1–80 个字符' });
+  if (!topicId || !dimension) return sendCompatibleApiError(res, '维度类型或名称无效；名称需为 1–80 个字符', 400, 'VALIDATION_ERROR');
   const topic = await getTopic(topicId);
-  if (!topic) return res.status(404).json({ message: '选题不存在' });
-  if (!canEditTopic(req.user, topic)) return res.status(403).json({ message: '无权修改该选题' });
+  if (!topic) return sendCompatibleApiError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
+  if (!canEditTopic(req.user, topic)) return sendCompatibleApiError(res, '无权修改该选题', 403, 'PERMISSION_DENIED');
   const existing = await queryOne<{ id: number }>(
     'SELECT id FROM topic_asset_dimensions WHERE topic_id = ? AND dimension_type = ? AND normalized_value = ?',
     [topicId, dimension.type, dimension.normalizedValue],
   );
-  if (existing) return res.status(409).json({ message: '该选题已登记此维度' });
+  if (existing) return sendCompatibleApiError(res, '该选题已登记此维度', 409, 'CONFLICT');
 
   try {
     const id = await runInTransaction(async (tx) => {
@@ -73,9 +72,10 @@ router.post('/:id/asset-dimensions', authenticate, requirePermission('topic:upda
         VALUES (?, 'asset_dimension_added', ?, ?, ?)`, [topicId, `${ASSET_DIMENSION_LABELS[dimension.type]}：${dimension.value}`, req.user!.id, beijingNow()]);
       return dimensionId;
     });
-    return res.status(201).json({ message: '维度已登记', id, data: { id, type: dimension.type, value: dimension.value } });
+    const data = { message: '维度已登记', id, data: { id, type: dimension.type, value: dimension.value } };
+    return sendSuccess(res, data, data.message, 201);
   } catch (error) {
-    if (String(error).toLowerCase().includes('unique constraint')) return res.status(409).json({ message: '该选题已登记此维度' });
+    if (String(error).toLowerCase().includes('unique constraint')) return sendCompatibleApiError(res, '该选题已登记此维度', 409, 'CONFLICT');
     return sendSafeServerError(res, '登记选题维度失败', 'topic-assets:dimensions-add', error);
   }
 });
@@ -83,10 +83,10 @@ router.post('/:id/asset-dimensions', authenticate, requirePermission('topic:upda
 router.delete('/:topicId/asset-dimensions/:dimensionId', authenticate, requirePermission('topic:update'), async (req, res) => {
   const topicId = positiveInteger(req.params.topicId);
   const dimensionId = positiveInteger(req.params.dimensionId);
-  if (!topicId || !dimensionId) return res.status(400).json({ message: '维度参数无效' });
+  if (!topicId || !dimensionId) return sendCompatibleApiError(res, '维度参数无效', 400, 'VALIDATION_ERROR');
   const topic = await getTopic(topicId);
-  if (!topic) return res.status(404).json({ message: '选题不存在' });
-  if (!canEditTopic(req.user, topic)) return res.status(403).json({ message: '无权修改该选题' });
+  if (!topic) return sendCompatibleApiError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
+  if (!canEditTopic(req.user, topic)) return sendCompatibleApiError(res, '无权修改该选题', 403, 'PERMISSION_DENIED');
   try {
     const removed = await runInTransaction(async (tx) => {
       const dimension = await tx.queryOne<{ dimension_type: string; value: string }>(
@@ -99,51 +99,54 @@ router.delete('/:topicId/asset-dimensions/:dimensionId', authenticate, requirePe
         VALUES (?, 'asset_dimension_removed', ?, ?, ?)`, [topicId, `${ASSET_DIMENSION_LABELS[dimension.dimension_type as AssetDimensionType] || '内容维度'}：${dimension.value}`, req.user!.id, beijingNow()]);
       return true;
     });
-    if (!removed) return res.status(404).json({ message: '维度记录不存在' });
-    return res.json({ message: '维度已移除' });
+    if (!removed) return sendCompatibleApiError(res, '维度记录不存在', 404, 'RESOURCE_NOT_FOUND');
+    const data = { message: '维度已移除' };
+    return sendSuccess(res, data, data.message);
   } catch (error) {
     return sendSafeServerError(res, '移除选题维度失败', 'topic-assets:dimensions-remove', error);
   }
 });
 
 router.get('/:id/resources', noStoreResponse, authenticate, requirePermission('topic:view'), async (req, res) => {
-  const topicId = positiveInteger(req.params.id);
-  if (!topicId) return res.status(400).json({ message: '选题 ID 无效' });
-  const topic = await getTopic(topicId);
-  if (!topic) return res.status(404).json({ message: '选题不存在' });
-  if (!canViewTopic(req.user, topic)) return res.status(403).json({ message: '无权查看该选题' });
+  try {
+    const topicId = positiveInteger(req.params.id);
+    if (!topicId) return sendCompatibleApiError(res, '选题 ID 无效', 400, 'VALIDATION_ERROR');
+    const topic = await getTopic(topicId);
+    if (!topic) return sendCompatibleApiError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
+    if (!canViewTopic(req.user, topic)) return sendCompatibleApiError(res, '无权查看该选题', 403, 'PERMISSION_DENIED');
 
-  const canManageResources = await userHasPermission(req.user, 'resource:manage');
-  const resources = await queryAll(`
-    SELECT r.id, r.title, r.summary, r.library_type,
-           CASE WHEN c.id IS NULL THEN NULL ELSE json_object('id', c.id, 'name', c.name, 'path', c.path) END AS category_json
-    FROM resource_relations rr
-    JOIN resources r ON r.id = rr.resource_id
-    LEFT JOIN resource_categories c ON c.id = r.category_id
-    WHERE rr.target_type = 'topic' AND rr.target_id = ? AND rr.relation_type = 'reference'
-      AND r.status <> 'deleted' AND r.deleted_at IS NULL
-      AND ${resourceScopePredicate('r')}
-    ORDER BY rr.created_at DESC, rr.id DESC
-  `, [topicId, ...resourceScopeArgs(req.user!.id, canManageResources)]);
+    const canManageResources = await userHasPermission(req.user, 'resource:manage');
+    const resources = await queryAll(`
+      SELECT r.id, r.title, r.summary, r.library_type,
+             CASE WHEN c.id IS NULL THEN NULL ELSE json_object('id', c.id, 'name', c.name, 'path', c.path) END AS category_json
+      FROM resource_relations rr
+      JOIN resources r ON r.id = rr.resource_id
+      LEFT JOIN resource_categories c ON c.id = r.category_id
+      WHERE rr.target_type = 'topic' AND rr.target_id = ? AND rr.relation_type = 'reference'
+        AND r.status <> 'deleted' AND r.deleted_at IS NULL
+        AND ${resourceScopePredicate('r')}
+      ORDER BY rr.created_at DESC, rr.id DESC
+    `, [topicId, ...resourceScopeArgs(req.user!.id, canManageResources)]);
 
-  res.json({
-    data: resources.map((resource) => ({
+    return sendSuccess(res, resources.map((resource) => ({
       ...resource,
       category: resource.category_json ? JSON.parse(String(resource.category_json)) : null,
       category_json: undefined,
-    })),
-  });
+    })));
+  } catch (error) {
+    return sendSafeServerError(res, '读取选题关联资料失败', 'topic-resources:list', error);
+  }
 });
 
 router.post('/:id/resources', authenticate, requireAllPermissions('topic:update', 'resource:view'), async (req, res) => {
   const topicId = positiveInteger(req.params.id);
   const resourceId = positiveInteger(req.body.resource_id);
-  if (!topicId || !resourceId) return res.status(400).json({ message: '关联参数无效' });
+  if (!topicId || !resourceId) return sendCompatibleApiError(res, '关联参数无效', 400, 'VALIDATION_ERROR');
   const topic = await getTopic(topicId);
-  if (!topic) return res.status(404).json({ message: '选题不存在' });
-  if (!canEditTopic(req.user, topic)) return res.status(403).json({ message: '无权修改该选题' });
+  if (!topic) return sendCompatibleApiError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
+  if (!canEditTopic(req.user, topic)) return sendCompatibleApiError(res, '无权修改该选题', 403, 'PERMISSION_DENIED');
   const resource = await getScopedResource(resourceId, req.user);
-  if (!resource) return res.status(404).json({ message: '资料不存在或无权访问' });
+  if (!resource) return sendCompatibleApiError(res, '资料不存在或无权访问', 404, 'RESOURCE_NOT_FOUND');
 
   try {
     const relationId = await runInTransaction(async (tx) => {
@@ -159,9 +162,10 @@ router.post('/:id/resources', authenticate, requireAllPermissions('topic:update'
       });
       return id;
     });
-    return res.status(201).json({ message: '资料关联成功', id: relationId });
+    const data = { message: '资料关联成功', id: relationId };
+    return sendSuccess(res, data, data.message, 201);
   } catch (error) {
-    if (String(error).toLowerCase().includes('unique constraint')) return res.status(409).json({ message: '资料已关联' });
+    if (String(error).toLowerCase().includes('unique constraint')) return sendCompatibleApiError(res, '资料已关联', 409, 'CONFLICT');
     return sendSafeServerError(res, '关联资料失败', 'topic-resources:add', error);
   }
 });
@@ -169,10 +173,10 @@ router.post('/:id/resources', authenticate, requireAllPermissions('topic:update'
 router.delete('/:topicId/resources/:resourceId', authenticate, requirePermission('topic:update'), async (req, res) => {
   const topicId = positiveInteger(req.params.topicId);
   const resourceId = positiveInteger(req.params.resourceId);
-  if (!topicId || !resourceId) return res.status(400).json({ message: '关联参数无效' });
+  if (!topicId || !resourceId) return sendCompatibleApiError(res, '关联参数无效', 400, 'VALIDATION_ERROR');
   const topic = await getTopic(topicId);
-  if (!topic) return res.status(404).json({ message: '选题不存在' });
-  if (!canEditTopic(req.user, topic)) return res.status(403).json({ message: '无权修改该选题' });
+  if (!topic) return sendCompatibleApiError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
+  if (!canEditTopic(req.user, topic)) return sendCompatibleApiError(res, '无权修改该选题', 403, 'PERMISSION_DENIED');
   try {
     const relation = await runInTransaction(async (tx) => {
       const current = await tx.queryOne<{ id: number }>(`
@@ -190,8 +194,9 @@ router.delete('/:topicId/resources/:resourceId', authenticate, requirePermission
       });
       return current;
     });
-    if (!relation) return res.status(404).json({ message: '关联不存在' });
-    return res.json({ message: '资料关联已解除' });
+    if (!relation) return sendCompatibleApiError(res, '关联不存在', 404, 'RESOURCE_NOT_FOUND');
+    const data = { message: '资料关联已解除' };
+    return sendSuccess(res, data, data.message);
   } catch (error) {
     return sendSafeServerError(res, '解除资料关联失败', 'topic-resources:remove', error);
   }

@@ -7,12 +7,19 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { test } from 'vitest';
 import { parseStoredBjt } from '../shared/time/index.js';
+import { withSanitizedTestEnvironment } from '../tests/helpers/sanitized-test-environment.js';
 
+test('official export v3 validates data windows, provenance, idempotency, and concurrent batch imports', async () =>
+  withSanitizedTestEnvironment(async () => {
 const root = mkdtempSync(path.join(tmpdir(), 'xmt-official-export-'));
+let closeDatabase = () => {};
+try {
 const databasePath = path.join(root, 'test.db');
 process.env.XMT_DB_PATH = databasePath; process.env.NODE_ENV = 'test';
 const { db, initDatabase } = await import('../api/database/db.js');
+closeDatabase = () => db.close();
 const { execute, executeInsert, queryOne } = await import('../api/database/utils.js');
 const { acceptCreatorDataSync } = await import('../api/services/creatorSyncV291.js');
 const { expectedOfficialDailyDates } = await import('../api/services/douyinDataCenter.js');
@@ -243,4 +250,10 @@ const partialQuality=await acceptCreatorDataSync(envelope(partialQualityPayload)
 assert.deepEqual(partialQuality.data_quality,{source_rows:43,accepted_rows:40,duplicate_rows:0,rejected_rows:3,warnings:['采集器报告 3 行未通过解析；本次入库仅包含已接受的行。','作品列表存在重复身份记录，相关行已跳过。']},'partial row rejection is returned as a clear diagnostic while valid rows remain importable');
 const storedQuality=await queryOne<{result_json:string}>('SELECT result_json FROM creator_ingest_batches WHERE batch_id=?',[partialQualityPayload.batch_id]);
 assert.deepEqual(JSON.parse(storedQuality!.result_json).data_quality,partialQuality.data_quality,'quality feedback survives idempotent retries in the stored receipt');
-console.log('官方导出 v3 契约通过：四文件完整性、精确周期、负值修正、AES-GCM/HMAC/nonce、幂等入库与双进程并发批次去重。'); db.close(); rmSync(root,{recursive:true,force:true});
+console.log('官方导出 v3 契约通过：四文件完整性、精确周期、负值修正、AES-GCM/HMAC/nonce、幂等入库与双进程并发批次去重。');
+} finally {
+  try { closeDatabase(); } finally { rmSync(root, { recursive: true, force: true }); }
+}
+  }),
+  120_000,
+);

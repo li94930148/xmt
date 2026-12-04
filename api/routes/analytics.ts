@@ -1,12 +1,15 @@
-import express from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
-import { beijingNow, beijingToday, queryOne, queryAll, runInTransaction } from '../database/utils';
+import { beijingNow, queryOne, queryAll, runInTransaction } from '../database/utils';
 import { authenticate } from '../middleware/auth';
+import { noStoreResponse } from '../middleware/no-store';
 import { requirePermission } from '../middleware/permissions';
 import { canAccessTopic, getTopicScopeById } from '../utils/access';
 import { getLegacyAnalyticsInventory, getPublishingMetricFacts, sumPublishingMetricFacts } from '../services/publishingMetrics';
+import { sendError, sendSafeServerError, sendSuccess } from '../utils/response';
+import { daysInBjtMonth, yearMonthBjt } from '../../shared/time/index.js';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 const ANALYTICS_METRIC_FIELDS = ['views', 'likes', 'shares', 'comments'] as const;
 
 function parseAnalyticsMetric(value: unknown): number | null {
@@ -15,27 +18,39 @@ function parseAnalyticsMetric(value: unknown): number | null {
 }
 
 function getBeijingMonthYear() {
-  const [year, month] = beijingToday().split('-');
-  return { year: Number(year), month: Number(month) };
+  return yearMonthBjt();
+}
+
+function getAnalyticsMonthYear(monthValue: unknown, yearValue: unknown) {
+  const current = getBeijingMonthYear();
+  const monthText = String(monthValue ?? '').trim();
+  const yearText = String(yearValue ?? '').trim();
+  if ((monthText && !/^\d+$/.test(monthText)) || (yearText && !/^\d+$/.test(yearText))) return null;
+  const month = monthText ? Number(monthText) : current.month;
+  const year = yearText ? Number(yearText) : current.year;
+  if (!Number.isSafeInteger(month) || month < 1 || month > 12 || !Number.isSafeInteger(year) || year < 1 || year > 9999) {
+    return null;
+  }
+  return { month, year };
 }
 
 router.get('/monthly', authenticate, requirePermission('analytics:view'), async (req, res) => {
   try {
     const { month, year } = req.query;
-    const current = getBeijingMonthYear();
-    const targetMonth = parseInt(month as string) || current.month;
-    const targetYear = parseInt(year as string) || current.year;
+    const period = getAnalyticsMonthYear(month, year);
+    if (!period) return sendError(res, '统计月份不合法', 400, 'VALIDATION_ERROR');
+    const { month: targetMonth, year: targetYear } = period;
 
     const monthKey = `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
     const startDate = `${monthKey}-01`;
-    const endDate = `${monthKey}-${String(new Date(targetYear, targetMonth, 0).getDate()).padStart(2, '0')}`;
+    const endDate = `${monthKey}-${String(daysInBjtMonth(targetYear, targetMonth)).padStart(2, '0')}`;
     const [facts, legacyInventory] = await Promise.all([
       getPublishingMetricFacts({ startDate, endDate, publishedOnly: true }),
       getLegacyAnalyticsInventory(startDate, endDate),
     ]);
     const result = sumPublishingMetricFacts(facts);
 
-    res.json({
+    return sendSuccess(res, {
       month: targetMonth,
       year: targetYear,
       total_views: result.total_views,
@@ -48,20 +63,20 @@ router.get('/monthly', authenticate, requirePermission('analytics:view'), async 
       legacy_unlinked_count: Number(legacyInventory?.unlinked_count || 0),
       legacy_ambiguous_count: Number(legacyInventory?.ambiguous_count || 0),
     });
-  } catch {
-    res.status(500).json({ message: '获取月度统计失败' });
+  } catch (error) {
+    return sendSafeServerError(res, '获取月度统计失败', 'analytics.monthly', error);
   }
 });
 
 router.get('/user', authenticate, requirePermission('analytics:view'), async (req, res) => {
   try {
     const { month, year } = req.query;
-    const current = getBeijingMonthYear();
-    const targetMonth = parseInt(month as string) || current.month;
-    const targetYear = parseInt(year as string) || current.year;
+    const period = getAnalyticsMonthYear(month, year);
+    if (!period) return sendError(res, '统计月份不合法', 400, 'VALIDATION_ERROR');
+    const { month: targetMonth, year: targetYear } = period;
 
     const startDate = `${targetYear}-${String(targetMonth).padStart(2, '0')}-01`;
-    const endDate = `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(new Date(targetYear, targetMonth, 0).getDate()).padStart(2, '0')}`;
+    const endDate = `${targetYear}-${String(targetMonth).padStart(2, '0')}-${String(daysInBjtMonth(targetYear, targetMonth)).padStart(2, '0')}`;
     const [topicStats, facts] = await Promise.all([
       queryAll<{ user_id: number; user_name: string; topic_count: number }>(
         `SELECT u.name AS user_name,u.id AS user_id,
@@ -88,18 +103,18 @@ router.get('/user', authenticate, requirePermission('analytics:view'), async (re
     })).filter((user) => user.topic_count > 0 || metricTotals.has(user.user_id))
       .sort((left, right) => right.topic_count - left.topic_count);
 
-    res.json(userStats);
-  } catch {
-    res.status(500).json({ message: '获取用户统计失败' });
+    return sendSuccess(res, userStats);
+  } catch (error) {
+    return sendSafeServerError(res, '获取用户统计失败', 'analytics.user', error);
   }
 });
 
 router.get('/team', authenticate, requirePermission('analytics:view'), async (req, res) => {
   try {
     const { month, year } = req.query;
-    const current = getBeijingMonthYear();
-    const targetMonth = parseInt(month as string) || current.month;
-    const targetYear = parseInt(year as string) || current.year;
+    const period = getAnalyticsMonthYear(month, year);
+    if (!period) return sendError(res, '统计月份不合法', 400, 'VALIDATION_ERROR');
+    const { month: targetMonth, year: targetYear } = period;
 
     const completedTopics = await queryOne(
       `SELECT COUNT(*) as count FROM topics
@@ -129,7 +144,7 @@ router.get('/team', authenticate, requirePermission('analytics:view'), async (re
       [targetYear.toString(), targetMonth.toString().padStart(2, '0')]
     );
 
-    res.json({
+    return sendSuccess(res, {
       month: targetMonth,
       year: targetYear,
       completed_count: Number(completedTopics?.count) || 0,
@@ -145,8 +160,8 @@ router.get('/team', authenticate, requirePermission('analytics:view'), async (re
           : '0',
       avg_days: avgDays && Number(avgDays.avg_days) ? Number(avgDays.avg_days).toFixed(1) : '0',
     });
-  } catch {
-    res.status(500).json({ message: '获取团队统计失败' });
+  } catch (error) {
+    return sendSafeServerError(res, '获取团队统计失败', 'analytics.team', error);
   }
 });
 
@@ -154,16 +169,16 @@ router.post('/', authenticate, requirePermission('analytics:create'), async (req
   try {
     const publishingId = Number(req.body.publishing_id);
     if (!Number.isSafeInteger(publishingId) || publishingId <= 0) {
-      return res.status(400).json({ message: '请选择具体发布记录；历史选题级数据仅保留查看' });
+      return sendError(res, '请选择具体发布记录；历史选题级数据仅保留查看', 400, 'VALIDATION_ERROR');
     }
     const publishing = await queryOne<{ id: number; topic_id: number }>(
       'SELECT id,topic_id FROM publishing WHERE id=?',
       [publishingId],
     );
-    if (!publishing) return res.status(404).json({ message: '发布记录不存在' });
+    if (!publishing) return sendError(res, '发布记录不存在', 404, 'RESOURCE_NOT_FOUND');
     const topic = await getTopicScopeById(publishing.topic_id);
-    if (!topic) return res.status(404).json({ message: '选题不存在' });
-    if (!canAccessTopic(req.user, topic)) return res.status(403).json({ message: '无权限录入该发布记录数据' });
+    if (!topic) return sendError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
+    if (!canAccessTopic(req.user, topic)) return sendError(res, '无权限录入该发布记录数据', 403, 'PERMISSION_DENIED');
 
     const { views, likes, shares, comments } = req.body;
     const rawMetrics = { views, likes, shares, comments };
@@ -171,10 +186,10 @@ router.post('/', authenticate, requirePermission('analytics:create'), async (req
       ANALYTICS_METRIC_FIELDS.filter((field) => rawMetrics[field] !== undefined)
         .map((field) => [field, rawMetrics[field] == null || rawMetrics[field] === '' ? null : parseAnalyticsMetric(rawMetrics[field])]),
     ) as Partial<Record<(typeof ANALYTICS_METRIC_FIELDS)[number], number | null>>;
-    if (Object.keys(metrics).length === 0) return res.status(400).json({ message: '至少填写一项手工补充指标' });
+    if (Object.keys(metrics).length === 0) return sendError(res, '至少填写一项手工补充指标', 400, 'VALIDATION_ERROR');
     if (ANALYTICS_METRIC_FIELDS.some((field) => rawMetrics[field] !== undefined
       && rawMetrics[field] != null && rawMetrics[field] !== '' && metrics[field] === null)) {
-      return res.status(400).json({ message: '播放、点赞、分享和评论必须是非负整数' });
+      return sendError(res, '播放、点赞、分享和评论必须是非负整数', 400, 'VALIDATION_ERROR');
     }
     await runInTransaction(async (tx) => {
       const fields = Object.keys(metrics).map((field) => `manual_${field}=?`);
@@ -184,9 +199,10 @@ router.post('/', authenticate, requirePermission('analytics:create'), async (req
       );
     });
 
-    res.json({ message: '手工补充数据已保存到发布记录' });
-  } catch {
-    res.status(500).json({ message: '录入数据失败' });
+    const message = '手工补充数据已保存到发布记录';
+    return sendSuccess(res, { message }, message);
+  } catch (error) {
+    return sendSafeServerError(res, '录入数据失败', 'analytics.create', error);
   }
 });
 
@@ -194,8 +210,8 @@ router.get('/topic/:topicId', authenticate, requirePermission('analytics:view'),
   try {
     const { topicId } = req.params;
     const topic = await getTopicScopeById(topicId);
-    if (!topic) return res.status(404).json({ message: '选题不存在' });
-    if (!canAccessTopic(req.user, topic)) return res.status(403).json({ message: '无权限查看该选题数据' });
+    if (!topic) return sendError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
+    if (!canAccessTopic(req.user, topic)) return sendError(res, '无权限查看该选题数据', 403, 'PERMISSION_DENIED');
 
     const [facts, legacy] = await Promise.all([
       getPublishingMetricFacts({ topicId: Number(topicId) }),
@@ -247,9 +263,9 @@ router.get('/topic/:topicId', authenticate, requirePermission('analytics:view'),
         comments_source: 'legacy_analytics',
       })),
     ];
-    res.json(timeline.sort((left, right) => String(right.data_date).localeCompare(String(left.data_date))));
-  } catch {
-    res.status(500).json({ message: '获取选题数据失败' });
+    return sendSuccess(res, timeline.sort((left, right) => String(right.data_date).localeCompare(String(left.data_date))));
+  } catch (error) {
+    return sendSafeServerError(res, '获取选题数据失败', 'analytics.topic', error);
   }
 });
 

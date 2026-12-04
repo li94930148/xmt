@@ -23,6 +23,7 @@ import RetroList from '../components/retrospectives/RetroList';
 import { useRetroAssigneeDirectory } from '../components/retrospectives/useRetroAssigneeDirectory';
 import { retroCategoryLabels, toFriendlyRetroError } from '../components/retrospectives/retroLabels';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
+import { addBjtCalendarDays, dateKeyBjt } from '../../shared/time/index.js';
 
 const statusOptions: Array<{ value: RetrospectiveStatus | 'all'; label: string }> = [
   { value: 'all', label: '全部状态' },
@@ -95,14 +96,12 @@ function clearStoredCreateRequest(actorId: number, clientRequestId: string) {
   }
 }
 
-function daysAgo(days: number) {
-  const date = new Date();
-  date.setDate(date.getDate() - days);
-  return date.toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+function today() {
+  return dateKeyBjt();
 }
 
-function today() {
-  return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+function daysAgo(days: number) {
+  return addBjtCalendarDays(today(), -days);
 }
 
 export default function RetrospectivesPage() {

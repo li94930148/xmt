@@ -3,19 +3,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('retrospective update is idempotent and rolls back failed audits', async () => withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-retrospective-update-idempotency-'));
 process.env.XMT_DB_PATH = path.join(directory, 'retrospective-update-idempotency.db');
 process.env.JWT_SECRET = 'retrospective-update-idempotency-test-secret';
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let server: Server | undefined;
 
-const [{ initDatabase, closeDatabase }, database, { signToken }, { default: retrospectivesRouter }] = await Promise.all([
-  import('../../api/database/db.js'),
+try {
+const databaseModule = await import('../../api/database/db.js');
+closeDatabase = databaseModule.closeDatabase;
+const [database, { signToken }, { default: retrospectivesRouter }] = await Promise.all([
   import('../../api/database/utils.js'),
   import('../../api/utils/jwt.js'),
   import('../../api/routes/retrospectives.js'),
 ]);
 
-await initDatabase();
+await databaseModule.initDatabase();
 const actorId = await database.executeInsert(
   "INSERT INTO users(username,password,role,name,enabled) VALUES('retro_update_actor','unused','admin','复盘更新管理员',1)",
 );
@@ -47,9 +55,13 @@ const partialRetroId = await database.executeInsert(
 const app = express();
 app.use(express.json());
 app.use('/api/retrospectives', retrospectivesRouter);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address === 'object');
 const baseUrl = `http://127.0.0.1:${address.port}/api/retrospectives`;
 const headersFor = (userId: number) => ({
@@ -84,7 +96,6 @@ const receiptCount = (id: number, requestKey: string, userId = actorId) => datab
   [userId, id, requestKey],
 );
 
-try {
   const detailResponse = await fetch(`${baseUrl}/${retroId}`, { headers: actorHeaders });
   assert.equal(detailResponse.status, 200);
   assert.equal(detailResponse.headers.get('cache-control'), 'no-store', 'retrospective detail responses must not be cached');
@@ -202,9 +213,19 @@ try {
   assert.equal(afterAuditRecovery.status, 200, 'the original key can be explicitly retried after transaction rollback');
   assert.equal(Number((await auditCount(secondRetroId))?.count), 2, 'successful retry records a single update audit');
 
-  console.log('Retrospective update idempotency HTTP tests passed.');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
-  fs.rmSync(directory, { recursive: true, force: true });
+  try {
+    const activeServer = server;
+    if (activeServer?.listening) {
+      activeServer.closeAllConnections();
+      await new Promise<void>((resolve, reject) => activeServer.close((error) => error ? reject(error) : resolve()));
+    }
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  }
 }
+}), 60_000);

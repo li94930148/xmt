@@ -200,17 +200,33 @@ async function getReportSummaryMutationStatus<T>(kind: 'monthly' | 'yearly', yea
     headers: getAuthHeader(),
     cache: 'no-store',
   });
-  const payload = await response.json().catch(() => null) as ({ status?: string; data?: T; success?: boolean; message?: string; code?: string } | null);
-  if (response.status === 409 && payload?.status === 'conflict') return { status: 'conflict' };
+  const payload = await response.json().catch(() => null) as ({
+    success?: boolean;
+    status?: string;
+    data?: unknown;
+    message?: string;
+    error?: unknown;
+    code?: string;
+  } | null);
+  const envelopeData = payload?.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+    ? payload.data as { status?: string; data?: T }
+    : null;
+  const statusPayload: { status?: string; data?: unknown } | null = (payload?.success === true || payload?.success === false) && envelopeData
+    ? envelopeData
+    : payload as { status?: string; data?: unknown } | null;
+  if (response.status === 409 && statusPayload?.status === 'conflict') return { status: 'conflict' };
   if (!response.ok) {
-    const error = new Error(payload?.message || '核实总结保存结果失败') as Error & { status?: number; code?: string };
+    const errorMessage = typeof payload?.message === 'string'
+      ? payload.message
+      : typeof payload?.error === 'string' ? payload.error : '核实总结保存结果失败';
+    const error = new Error(errorMessage) as Error & { status?: number; code?: string };
     error.status = response.status;
     error.code = payload?.code;
     throw error;
   }
-  if (payload?.status === 'processed' && payload.data) return { status: 'processed', data: payload.data };
-  if (payload?.status === 'not_found') return { status: 'not_found' };
-  if (payload?.status === 'conflict') return { status: 'conflict' };
+  if (statusPayload?.status === 'processed' && statusPayload.data) return { status: 'processed', data: statusPayload.data as T };
+  if (statusPayload?.status === 'not_found') return { status: 'not_found' };
+  if (statusPayload?.status === 'conflict') return { status: 'conflict' };
   throw new Error('总结保存状态无法识别');
 }
 

@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('production material drafts preserve permissions, recovery, and source references', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-production-material-draft-'));
 process.env.XMT_DB_PATH = path.join(directory, 'materials.db');
 process.env.JWT_SECRET = 'production-material-draft-test-secret';
@@ -102,7 +106,10 @@ const scopedEditorHeaders = { Authorization: `Bearer ${signToken({ userId: scope
 try {
   const initial = await fetch(`${base}/${productionId}/material-draft`, { headers: editorHeaders });
   assert.equal(initial.status, 200);
-  const initialDraft = (await initial.json()).data;
+  assert.equal(initial.headers.get('cache-control'), 'no-store');
+  const initialPayload = await initial.json();
+  assert.equal(initialPayload.success, true);
+  const initialDraft = initialPayload.data;
   assert.match(initialDraft.content_html, /第一段/);
   assert.match(initialDraft.content_html, /卡片二/);
 
@@ -113,11 +120,12 @@ try {
   });
   assert.equal(insertions.status, 200);
   const insertionPayload = await insertions.json();
-  assert.deepEqual(insertionPayload.data.map((item: { resource_id: number }) => item.resource_id), [secondResourceId, resourceId]);
-  assert.deepEqual(insertionPayload.data.map((item: { title: string }) => item.title), ['来源二', '来源一']);
-  assert.deepEqual(insertionPayload.empty_resource_ids, [emptyResourceId]);
-  assert.match(insertionPayload.data[0].content_html, /第三段/);
-  assert.match(insertionPayload.data[1].content_html, /第一段/);
+  assert.equal(insertionPayload.success, true);
+  assert.deepEqual(insertionPayload.data.data.map((item: { resource_id: number }) => item.resource_id), [secondResourceId, resourceId]);
+  assert.deepEqual(insertionPayload.data.data.map((item: { title: string }) => item.title), ['来源二', '来源一']);
+  assert.deepEqual(insertionPayload.data.empty_resource_ids, [emptyResourceId]);
+  assert.match(insertionPayload.data.data[0].content_html, /第三段/);
+  assert.match(insertionPayload.data.data[1].content_html, /第一段/);
 
   const saved = await fetch(`${base}/${productionId}/material-draft`, {
     method: 'PUT',
@@ -128,7 +136,9 @@ try {
     }),
   });
   assert.equal(saved.status, 200);
-  const savedDraft = (await saved.json()).data;
+  const savedPayload = await saved.json();
+  assert.equal(savedPayload.success, true);
+  const savedDraft = savedPayload.data;
   assert.equal(savedDraft.revision, initialDraft.revision + 1);
   assert.equal(savedDraft.content_html.includes('<script'), false);
   assert.equal(savedDraft.content_html.includes('javascript:'), false);
@@ -153,19 +163,32 @@ try {
     body: JSON.stringify({ content_html: '<p>旧请求</p>', revision: initialDraft.revision }),
   });
   assert.equal(stale.status, 409, 'stale autosave cannot overwrite the current draft');
+  const stalePayload = await stale.json();
+  assert.equal(stalePayload.success, false);
+  assert.equal(stalePayload.code, 'CONFLICT');
+  assert.equal(stalePayload.message, stalePayload.error, 'legacy callers retain the error message field');
 
   const readerView = await fetch(`${base}/${productionId}/material-draft`, { headers: memberHeaders });
   assert.equal(readerView.status, 200, 'a visible read-only participant can read the draft');
+  assert.equal(readerView.headers.get('cache-control'), 'no-store');
   const readerWrite = await fetch(`${base}/${productionId}/material-draft`, {
     method: 'PUT', headers: memberHeaders,
     body: JSON.stringify({ content_html: '<p>越权</p>', revision: savedDraft.revision }),
   });
   assert.equal(readerWrite.status, 403);
+  assert.equal((await readerWrite.json()).code, 'PERMISSION_DENIED');
   const crossUserWrite = await fetch(`${base}/${outsiderProductionId}/material-draft`, {
     method: 'PUT', headers: scopedEditorHeaders,
     body: JSON.stringify({ content_html: '<p>跨用户越权</p>', revision: 0 }),
   });
   assert.equal(crossUserWrite.status, 403);
+
+  const invalidProductionId = await fetch(`${base}/not-an-id/material-draft`, { headers: editorHeaders });
+  assert.equal(invalidProductionId.status, 400);
+  assert.equal(invalidProductionId.headers.get('cache-control'), 'no-store');
+  const invalidProductionIdPayload = await invalidProductionId.json();
+  assert.equal(invalidProductionIdPayload.success, false);
+  assert.equal(invalidProductionIdPayload.code, 'VALIDATION_ERROR');
 
   const firstSave = await fetch(`${base}/${emptyProductionId}/material-draft`, {
     method: 'PUT', headers: editorHeaders,
@@ -243,3 +266,6 @@ try {
   closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import ContentEditor from '../components/ContentEditor';
 import { ActionButton, ErrorState, GlassPanel, PageHeader, PageShell, StudioSkeletonCard } from '../components/studio';
-import { getProductionSourceSnapshot, type ProductionSourceSnapshot as ProductionSourceSnapshotData } from '../api/workflow';
+import type { ProductionSourceSnapshot as ProductionSourceSnapshotData } from '../api/workflow';
 import { formatBeijingTime } from '../lib/utils';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
-import { sanitizeHtml } from '../utils/sanitizeHtml';
+
+const ProductionSourceSnapshotEditor = lazy(() => import('./production/ProductionSourceSnapshotEditor'));
 
 function parsePositiveId(value: string | undefined) {
   if (!value || !/^\d+$/.test(value)) return null;
@@ -41,6 +41,7 @@ export default function ProductionSourceSnapshot() {
     setLoading(true);
     setError('');
     try {
+      const { getProductionSourceSnapshot } = await import('../api/workflow');
       const result = await getProductionSourceSnapshot(productionId, version);
       setSnapshot(result);
     } catch (readError) {
@@ -89,15 +90,15 @@ export default function ProductionSourceSnapshot() {
             </div>
           </GlassPanel>
           <GlassPanel className="min-w-0 p-3 sm:p-5">
-            {content.trim() ? <ContentEditor
-              value={sanitizeHtml(content)}
-              readOnly
-              mode="readonly"
-              collaborationEnabled={false}
-              ariaLabel={`创作来源版本 ${snapshot.version} 正文`}
-              minHeight={420}
-              toolbarVariant="basic"
-            /> : <p className="px-2 py-6 text-sm text-studio-text-muted">该来源版本正文为空。</p>}
+            {content.trim() ? (
+              <Suspense fallback={(
+                <div role="status" aria-live="polite" className="min-h-[420px] rounded-panel border border-studio-border-soft bg-studio-surface-soft p-5 text-sm text-studio-text-muted">
+                  <span className="sr-only">正在准备只读正文预览…</span>
+                </div>
+              )}>
+                <ProductionSourceSnapshotEditor content={content} version={snapshot.version} />
+              </Suspense>
+            ) : <p className="px-2 py-6 text-sm text-studio-text-muted">该来源版本正文为空。</p>}
           </GlassPanel>
         </> : null}
       </div>

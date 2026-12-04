@@ -2,6 +2,7 @@ import express, { type Request, type Response } from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
 import { authenticate } from '../middleware/auth.js';
 import { noStoreResponse } from '../middleware/no-store.js';
+import { sendSuccess } from '../utils/response.js';
 import {
   RetrospectiveServiceError,
   archiveRetrospective,
@@ -36,6 +37,7 @@ import { apiLogger } from '../observability/logger.js';
 
 const router = createAsyncRouter();
 
+router.use(noStoreResponse);
 router.use('/create-requests/:requestId', noStoreResponse);
 router.use('/:id/actions/create-requests/:requestId', noStoreResponse);
 router.use('/actions/:actionId/update-requests/:requestId', noStoreResponse);
@@ -79,7 +81,7 @@ function getCreateRequestId(req: Request, label = '复盘创建') {
 }
 
 function sendData(res: Response, data: unknown) {
-  res.json({ success: true, data });
+  return sendSuccess(res, data);
 }
 
 function handleError(error: unknown, res: Response) {

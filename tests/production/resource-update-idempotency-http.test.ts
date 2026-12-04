@@ -3,7 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('resource update HTTP idempotency, recovery, and permission contracts', async () => withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-resource-update-idempotency-http-'));
 process.env.XMT_DB_PATH = path.join(directory, 'resources.db');
 process.env.JWT_SECRET = 'resource-update-idempotency-http-test-secret';
@@ -89,8 +92,10 @@ try {
     method: 'PUT', headers: headersFor(actorId), body: JSON.stringify(payload),
   });
   assert.equal(firstResponse.status, 200);
-  const first = await firstResponse.json();
-  assert.deepEqual(first, { message: '资料更新成功' });
+  const first = await firstResponse.json() as { success?: boolean; data?: { message: string }; message: string };
+  assert.equal(first.success, true);
+  assert.equal(first.message, '资料更新成功');
+  assert.deepEqual(first.data, { message: first.message });
 
   await execute('UPDATE resource_categories SET enabled=0 WHERE id=?', [categoryId]);
 
@@ -122,19 +127,32 @@ try {
   const statusResponse = await fetch(`${base}/resources/${resourceId}/update-requests/${requestId}`, { headers: headersFor(actorId) });
   assert.equal(statusResponse.status, 200);
   assert.equal(statusResponse.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await statusResponse.json(), { state: 'updated', resourceId });
+  assert.deepEqual(await statusResponse.json(), {
+    success: true,
+    data: { state: 'updated', resourceId },
+    state: 'updated',
+    resourceId,
+  });
 
   const otherActorStatus = await fetch(`${base}/resources/${resourceId}/update-requests/${requestId}`, { headers: headersFor(otherActorId) });
   assert.equal(otherActorStatus.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await otherActorStatus.json(), { state: 'not_found' }, 'other actors receive no existence or ID signal');
+  assert.deepEqual(await otherActorStatus.json(), {
+    success: true,
+    data: { state: 'not_found' },
+    state: 'not_found',
+  }, 'other actors receive no existence or ID signal');
   const readOnlyActorStatus = await fetch(`${base}/resources/${resourceId}/update-requests/${requestId}`, { headers: headersFor(noPermissionId) });
   assert.equal(readOnlyActorStatus.status, 200, 'the status endpoint requires authentication but does not grant or require resource:update');
-  assert.deepEqual(await readOnlyActorStatus.json(), { state: 'not_found' });
+  assert.deepEqual(await readOnlyActorStatus.json(), { success: true, data: { state: 'not_found' }, state: 'not_found' });
   const otherResourceStatus = await fetch(`${base}/resources/${secondResourceId}/update-requests/${requestId}`, { headers: headersFor(actorId) });
-  assert.deepEqual(await otherResourceStatus.json(), { state: 'not_found' }, 'status is scoped to the requested resource');
+  assert.deepEqual(await otherResourceStatus.json(), {
+    success: true,
+    data: { state: 'not_found' },
+    state: 'not_found',
+  }, 'status is scoped to the requested resource');
   const unknownRequestId = 'd350f580-7877-492f-9b70-a3f8e1ca9f06';
   const missingStatus = await fetch(`${base}/resources/${resourceId}/update-requests/${unknownRequestId}`, { headers: headersFor(actorId) });
-  assert.deepEqual(await missingStatus.json(), { state: 'not_found' });
+  assert.deepEqual(await missingStatus.json(), { success: true, data: { state: 'not_found' }, state: 'not_found' });
   const invalidStatus = await fetch(`${base}/resources/${resourceId}/update-requests/not-a-uuid`, { headers: headersFor(actorId) });
   assert.equal(invalidStatus.status, 400);
   assert.equal(invalidStatus.headers.get('cache-control'), 'no-store');
@@ -183,8 +201,21 @@ try {
     method: 'PUT', headers: headersFor(actorId), body: JSON.stringify({ title: '旧客户端无请求编号' }),
   });
   assert.equal(legacyResponse.status, 200, 'legacy clients remain compatible without a request key');
-  assert.deepEqual(await legacyResponse.json(), { message: '资料更新成功' });
+  const legacyPayload = await legacyResponse.json() as { success?: boolean; data?: { message: string }; message: string };
+  assert.equal(legacyPayload.success, true);
+  assert.equal(legacyPayload.message, '资料更新成功');
+  assert.deepEqual(legacyPayload.data, { message: legacyPayload.message }, 'the standardized envelope preserves the legacy message field');
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM resource_update_request_keys'))?.count ?? 0), 1, 'legacy updates do not create receipts');
+
+  await execute('DROP TABLE resource_update_request_keys');
+  const failedStatus = await fetch(`${base}/resources/${resourceId}/update-requests/${requestId}`, { headers: headersFor(actorId) });
+  assert.equal(failedStatus.status, 500);
+  assert.equal(failedStatus.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await failedStatus.json(), {
+    success: false,
+    code: 'INTERNAL_ERROR',
+    message: '核实资料更新状态失败',
+  }, 'database details stay private while the failure is recorded by the safe error handler');
 
   const document = generateOpenApiDocument();
   assert.ok(document.paths['/api/resource-center/resources/{id}']?.put, 'OpenAPI documents keyed and legacy resource updates');
@@ -195,3 +226,4 @@ try {
   await closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+}), 60_000);

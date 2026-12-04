@@ -3,13 +3,21 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('global search HTTP scopes, filters, and sorts results safely', async () => withSanitizedTestEnvironment(async () => {
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-global-search-'));
 process.env.XMT_DB_PATH = path.join(tempDirectory, 'global-search.test.db');
 process.env.JWT_SECRET = 'global-search-test-secret';
+let closeDatabase: (() => void | Promise<void>) | undefined;
+let server: Server | undefined;
 
-const [{ initDatabase, closeDatabase }, database, { signToken }, { default: workflowRouter }, { default: dailyReportsRouter }, { default: resourceCenterRouter }, { default: retrospectivesRouter }] = await Promise.all([
-  import('../../api/database/db.js'),
+try {
+const databaseModule = await import('../../api/database/db.js');
+closeDatabase = databaseModule.closeDatabase;
+const [database, { signToken }, { default: workflowRouter }, { default: dailyReportsRouter }, { default: resourceCenterRouter }, { default: retrospectivesRouter }] = await Promise.all([
   import('../../api/database/utils.js'),
   import('../../api/utils/jwt.js'),
   import('../../api/routes/workflow.js'),
@@ -18,11 +26,11 @@ const [{ initDatabase, closeDatabase }, database, { signToken }, { default: work
   import('../../api/routes/retrospectives.js'),
 ]);
 
-await initDatabase();
+await databaseModule.initDatabase();
 const userId = await database.executeInsert("INSERT INTO users(username,password,role,name,enabled) VALUES('global_search_user','unused','analyst','搜索成员',1)");
 const coworkerId = await database.executeInsert("INSERT INTO users(username,password,role,name,enabled) VALUES('global_search_coworker','unused','analyst','其他成员',1)");
 const roleId = await database.executeInsert("INSERT INTO roles(code,name,is_system) VALUES('global_search_test','全局搜索测试角色',1)");
-for (const code of ['report:daily:submit', 'resource:view', 'analytics:retro:view', 'production:view']) {
+for (const code of ['report:daily:submit', 'resource:view', 'resource:audit', 'analytics:retro:view', 'production:view']) {
   await database.execute(`INSERT INTO role_permissions(role_id,permission_id) SELECT ?,id FROM permissions WHERE code=?`, [roleId, code]);
 }
 await database.execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [userId, roleId]);
@@ -78,15 +86,18 @@ app.use('/api/workflow', workflowRouter);
 app.use('/api/daily-reports', dailyReportsRouter);
 app.use('/api/resource-center', resourceCenterRouter);
 app.use('/api/retrospectives', retrospectivesRouter);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('listening', resolve);
+  activeServer.once('error', reject);
+});
+const address = activeServer.address();
 assert(address && typeof address === 'object');
 const base = `http://127.0.0.1:${address.port}/api`;
 const token = signToken({ userId });
 const headers = { Authorization: `Bearer ${token}` };
 
-try {
   const productionResponse = await fetch(`${base}/workflow/production?search=manuscript-needle`, { headers });
   assert.equal(productionResponse.status, 200);
   const productions = await productionResponse.json() as { data: Array<Record<string, unknown>> };
@@ -103,6 +114,32 @@ try {
   assert.equal(ownArchive.status, 200, 'daily submit permission can open the user-scoped archive destination');
   const archive = await ownArchive.json() as { data: { reports: Array<{ id: number }> } };
   assert.deepEqual(archive.data.reports.map((row) => Number(row.id)), [Number(ownReportId)]);
+
+  const resourceListResponse = await fetch(`${base}/resource-center/resources?page=1&page_size=8`, { headers });
+  assert.equal(resourceListResponse.status, 200);
+  const resourceList = await resourceListResponse.json() as {
+    success: boolean;
+    data: Array<{ title: string }>;
+    pagination: { page: number; limit: number; total: number; page_size: number; total_pages: number };
+  };
+  assert.equal(resourceList.success, true);
+  assert.deepEqual(resourceList.data.map((row) => row.title).sort(), ['A资料检索', '本地检索资料']);
+  assert.deepEqual(resourceList.pagination, { page: 1, limit: 8, total: 2, page_size: 8, total_pages: 1 });
+
+  await database.execute(
+    `INSERT INTO resource_audit_logs(resource_id,user_id,action,detail_json) VALUES(?,?,'read_contract','{"source":"test"}')`,
+    [ownResourceId, userId],
+  );
+  const resourceAuditResponse = await fetch(`${base}/resource-center/resources/${ownResourceId}/audit?page=1&page_size=5`, { headers });
+  assert.equal(resourceAuditResponse.status, 200);
+  const resourceAudit = await resourceAuditResponse.json() as {
+    success: boolean;
+    data: Array<{ action: string }>;
+    pagination: { page: number; limit: number; total: number; page_size: number };
+  };
+  assert.equal(resourceAudit.success, true);
+  assert.deepEqual(resourceAudit.data.map((row) => row.action), ['read_contract']);
+  assert.deepEqual(resourceAudit.pagination, { page: 1, limit: 5, total: 1, page_size: 5 });
 
   const resourceResponse = await fetch(`${base}/resource-center/search?keyword=resource-needle`, { headers });
   assert.equal(resourceResponse.status, 200);
@@ -132,9 +169,40 @@ try {
   assert.equal(retroResponse.status, 200);
   const retros = await retroResponse.json() as { data: { retrospectives: Array<{ id: number }> } };
   assert.deepEqual(retros.data.retrospectives.map((row) => Number(row.id)), [Number(ownRetroId)], 'retrospective action bodies are included in full-text search');
-  console.log('Global search HTTP tests passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
-  fs.rmSync(tempDirectory, { recursive: true, force: true });
+  try {
+    if (server?.listening) await new Promise<void>((resolve, reject) => server?.close((error) => error ? reject(error) : resolve()));
+  } finally {
+    try {
+      await closeDatabase?.();
+    } finally {
+      fs.rmSync(tempDirectory, { recursive: true, force: true });
+    }
+  }
 }
+}), 60_000);
+
+test('global search reads users from a standardized paginated response', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      success: true,
+      data: [{ id: 7, username: 'member-7', name: '成员七' }],
+      pagination: { page: 1, limit: 8, total: 1 },
+    }));
+    const { searchGlobalContent } = await import('../../src/api/globalSearch.js');
+    const result = await searchGlobalContent('成员', {
+      topics: false,
+      production: false,
+      resources: false,
+      dailyReports: false,
+      retrospectives: false,
+      users: true,
+    }, new AbortController().signal);
+    assert.deepEqual(result.hits.map((hit) => hit.id), ['user-7']);
+    assert.equal(result.hits[0]?.label, '成员七');
+    assert.equal(result.unavailableScopes, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

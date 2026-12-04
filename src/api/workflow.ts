@@ -1,5 +1,6 @@
 import { useAuthStore } from '../store';
 import type { Production, ProductionHistory, Shooting, Publishing, Comment } from '../types';
+import { readApiPayload, unwrapApiResponse } from './response';
 
 const BASE_URL = '/api';
 
@@ -21,14 +22,20 @@ export interface WorkflowDocumentVersion {
 }
 
 async function getWorkflowDocumentVersions(path: string): Promise<WorkflowDocumentVersion[]> {
-  const response = await fetch(`${BASE_URL}${path}`, { headers: getAuthHeader() });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '获取剧本版本历史失败')) as Error & { status?: number };
-    error.status = response.status;
+  const fallback = '获取剧本版本历史失败';
+  const response = await fetch(`${BASE_URL}${path}`, { headers: getAuthHeader(), cache: 'no-store' });
+  try {
+    const payload = unwrapApiResponse<unknown>(await readApiPayload(response, fallback), fallback);
+    if (Array.isArray(payload)) return payload as WorkflowDocumentVersion[];
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const versions = (payload as { data?: unknown }).data;
+      if (Array.isArray(versions)) return versions as WorkflowDocumentVersion[];
+    }
+    throw new Error(fallback);
+  } catch (error) {
+    if (error instanceof Error && !response.ok) (error as Error & { status?: number }).status = response.status;
     throw error;
   }
-  const payload = await response.json() as { data?: WorkflowDocumentVersion[] };
-  return Array.isArray(payload.data) ? payload.data : [];
 }
 
 function getAuthHeader(): Record<string, string> {
@@ -44,6 +51,15 @@ async function getErrorMessage(response: Response, fallback: string) {
   return fallback;
 }
 
+async function readWorkflowMutation<T>(response: Response, fallback: string): Promise<T> {
+  try {
+    return unwrapApiResponse<T>(await readApiPayload(response, fallback), fallback);
+  } catch (error) {
+    if (error instanceof Error && !response.ok) (error as Error & { status?: number }).status = response.status;
+    throw error;
+  }
+}
+
 // Production
 export async function getProduction(): Promise<Production[]>;
 export async function getProduction(params: { topic_id: number }): Promise<Production[]>;
@@ -54,10 +70,37 @@ export async function getProduction(params?: { topic_id?: number; page?: number;
   if (params?.page !== undefined) query.set('page', String(params.page));
   if (params?.limit !== undefined) query.set('limit', String(params.limit));
   const response = await fetch(`${BASE_URL}/workflow/production?${query}`, {
-    headers: getAuthHeader()
+    headers: getAuthHeader(),
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error('获取创作列表失败');
-  return response.json();
+  const payload = await readApiPayload(response, '获取创作列表失败');
+  if (Array.isArray(payload)) return payload as Production[];
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if (record.success === true && Array.isArray(record.data)) {
+      if (typeof record.total === 'number' && typeof record.page === 'number' && typeof record.limit === 'number') {
+        return {
+          data: record.data as Production[],
+          total: record.total,
+          page: record.page,
+          limit: record.limit,
+        };
+      }
+      const pagination = record.pagination && typeof record.pagination === 'object'
+        ? record.pagination as Record<string, unknown>
+        : null;
+      if (pagination && typeof pagination.total === 'number' && typeof pagination.page === 'number' && typeof pagination.limit === 'number') {
+        return {
+          data: record.data as Production[],
+          total: pagination.total,
+          page: pagination.page,
+          limit: pagination.limit,
+        };
+      }
+      return record.data as Production[];
+    }
+  }
+  return payload as Production[] | PaginatedWorkflowResult<Production>;
 }
 
 export async function getProductionCreateStatus(clientRequestId: string): Promise<
@@ -87,12 +130,7 @@ export async function createProduction(
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify(clientRequestId ? { ...data, client_request_id: clientRequestId } : data)
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '添加创作记录失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '添加创作记录失败');
 }
 
 export async function getProductionById(id: number, options?: { cache?: RequestCache }): Promise<Production> {
@@ -100,12 +138,15 @@ export async function getProductionById(id: number, options?: { cache?: RequestC
     headers: getAuthHeader(),
     ...(options?.cache ? { cache: options.cache } : {}),
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '获取创作详情失败')) as Error & { status?: number };
-    error.status = response.status;
+  try {
+    const payload = await readApiPayload(response, '获取创作详情失败');
+    return unwrapApiResponse<Production>(payload, '获取创作详情失败');
+  } catch (error) {
+    if (error instanceof Error && !response.ok) {
+      (error as Error & { status?: number }).status = response.status;
+    }
     throw error;
   }
-  return response.json();
 }
 
 export function getProductionByIdForRecovery(id: number): Promise<Production> {
@@ -134,12 +175,7 @@ export async function getProductionSourceSnapshot(
     headers: getAuthHeader(),
     cache: 'no-store',
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '读取创作来源快照失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '读取创作来源快照失败');
 }
 
 export async function updateProduction(id: number, data: { topic_id: number; version?: string; content?: string; expected_content?: string; contentMarkdown?: string; contentJson?: string; status?: string; change_type?: string; version_action?: 'minor' | 'major' | 'none' }): Promise<{ message: string; version?: string }> {
@@ -148,12 +184,7 @@ export async function updateProduction(id: number, data: { topic_id: number; ver
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify(data)
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '更新创作记录失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '更新创作记录失败');
 }
 
 export async function deleteProduction(id: number): Promise<{ message: string }> {
@@ -161,12 +192,7 @@ export async function deleteProduction(id: number): Promise<{ message: string }>
     method: 'DELETE',
     headers: getAuthHeader()
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '删除创作记录失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '删除创作记录失败');
 }
 
 export async function getProductionHistory(productionId: number, page = 1, limit = 20, includeContent = true, version?: string): Promise<{ data: ProductionHistory[]; total: number; page: number; limit: number }> {
@@ -175,8 +201,23 @@ export async function getProductionHistory(productionId: number, page = 1, limit
   const response = await fetch(`${BASE_URL}/workflow/production/${productionId}/history?${params}`, {
     headers: getAuthHeader()
   });
-  if (!response.ok) throw new Error('获取版本历史失败');
-  return response.json();
+  const payload = await readApiPayload(response, '获取版本历史失败');
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('获取版本历史失败');
+  const record = payload as Record<string, unknown>;
+  if (!Array.isArray(record.data)) throw new Error('获取版本历史失败');
+  const pagination = record.pagination && typeof record.pagination === 'object' && !Array.isArray(record.pagination)
+    ? record.pagination as Record<string, unknown>
+    : record;
+  const total = Number(pagination.total);
+  const responsePage = Number(pagination.page);
+  const responseLimit = Number(pagination.limit);
+  if (![total, responsePage, responseLimit].every(Number.isSafeInteger)) throw new Error('获取版本历史失败');
+  return {
+    data: record.data as ProductionHistory[],
+    total,
+    page: responsePage,
+    limit: responseLimit,
+  };
 }
 
 export interface ProductionReviewAnchor {
@@ -222,9 +263,13 @@ export async function getProductionReviewThreads(productionId: number, version: 
     headers: getAuthHeader(),
     cache: 'no-store',
   });
-  if (!response.ok) throw new Error(await getErrorMessage(response, '获取批注与建议失败'));
-  const payload = await response.json() as { data?: ProductionReviewThread[] };
-  return Array.isArray(payload.data) ? payload.data : [];
+  const payload = await readWorkflowMutation<unknown>(response, '获取批注与建议失败');
+  if (Array.isArray(payload)) return payload as ProductionReviewThread[];
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const data = (payload as { data?: unknown }).data;
+    if (Array.isArray(data)) return data as ProductionReviewThread[];
+  }
+  throw new Error('获取批注与建议失败');
 }
 
 export interface ProductionReviewThreadCreateInput {
@@ -269,8 +314,7 @@ export async function createProductionReviewThread(
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ ...normalizedInput, ...(clientRequestId ? { client_request_id: clientRequestId } : {}) }),
   });
-  if (!response.ok) throw new Error(await getErrorMessage(response, '添加批注或建议失败'));
-  return response.json();
+  return readWorkflowMutation(response, '添加批注或建议失败');
 }
 
 export async function getProductionReviewThreadRequestStatus(
@@ -284,8 +328,7 @@ export async function getProductionReviewThreadRequestStatus(
     cache: 'no-store',
   });
   if (response.status === 409) return { status: 'conflict' };
-  if (!response.ok) throw new Error(await getErrorMessage(response, '核实批注或建议创建状态失败'));
-  return response.json();
+  return readWorkflowMutation(response, '核实批注或建议创建状态失败');
 }
 
 async function productionReviewReplyFingerprint(content: string) {
@@ -299,8 +342,7 @@ export async function replyToProductionReviewThread(productionId: number, thread
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ content, client_request_id: clientRequestId }),
   });
-  if (!response.ok) throw new Error(await getErrorMessage(response, '添加回复失败'));
-  return response.json();
+  return readWorkflowMutation(response, '添加回复失败');
 }
 
 export async function getProductionReviewReplyRequestStatus(
@@ -315,8 +357,7 @@ export async function getProductionReviewReplyRequestStatus(
     cache: 'no-store',
   });
   if (response.status === 409) return { status: 'conflict' };
-  if (!response.ok) throw new Error(await getErrorMessage(response, '核实回复状态失败'));
-  return response.json();
+  return readWorkflowMutation(response, '核实回复状态失败');
 }
 
 export async function updateProductionReviewThreadStatus(
@@ -333,8 +374,7 @@ export async function updateProductionReviewThreadStatus(
   if (response.status === 403) return { forbidden: true };
   if (response.status === 404) return { missing: true };
   if (response.status === 409) return { conflict: true };
-  if (!response.ok) throw new Error(await getErrorMessage(response, '更新批注或建议状态失败'));
-  return response.json();
+  return readWorkflowMutation(response, '更新批注或建议状态失败');
 }
 
 export async function getProductionReviewStatusRequestStatus(
@@ -349,8 +389,7 @@ export async function getProductionReviewStatusRequestStatus(
     cache: 'no-store',
   });
   if (response.status === 409) return { status: 'conflict' };
-  if (!response.ok) throw new Error(await getErrorMessage(response, '核实批注或建议状态失败'));
-  return response.json();
+  return readWorkflowMutation(response, '核实批注或建议状态失败');
 }
 
 export interface ProductionMaterialDraft {
@@ -363,18 +402,53 @@ export interface ProductionMaterialDraft {
   updated_at: string | null;
 }
 
+async function readProductionMaterialDraft<T>(response: Response, fallback: string): Promise<T> {
+  let payload: unknown;
+  try {
+    payload = await readApiPayload(response, fallback);
+  } catch (error) {
+    const wrapped = new Error(error instanceof Error ? error.message : fallback) as Error & { status?: number };
+    wrapped.status = response.status;
+    throw wrapped;
+  }
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if (record.success === true || Object.prototype.hasOwnProperty.call(record, 'data')) return record.data as T;
+  }
+  return payload as T;
+}
+
+async function readProductionMaterialInsertions<T>(response: Response, fallback: string): Promise<T> {
+  const payload = await readApiPayload(response, fallback);
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload as T;
+  const record = payload as Record<string, unknown>;
+  if (record.success !== true) return payload as T;
+  const nestedData = record.data;
+  if (nestedData && typeof nestedData === 'object' && !Array.isArray(nestedData)) {
+    const nestedRecord = nestedData as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(nestedRecord, 'data')
+      || Object.prototype.hasOwnProperty.call(nestedRecord, 'empty_resource_ids')) {
+      return {
+        ...nestedRecord,
+        ...(typeof record.message === 'string' ? { message: record.message } : {}),
+      } as T;
+    }
+  }
+  const legacyShape = { ...record };
+  delete legacyShape.success;
+  return legacyShape as T;
+}
+
 export async function getProductionMaterialDraft(productionId: number): Promise<ProductionMaterialDraft> {
   const response = await fetch(`${BASE_URL}/productions/${productionId}/material-draft`, { headers: getAuthHeader(), cache: 'no-store' });
-  if (!response.ok) throw Object.assign(new Error(await getErrorMessage(response, '获取创作资料草稿失败')), { status: response.status });
-  return (await response.json()).data;
+  return readProductionMaterialDraft<ProductionMaterialDraft>(response, '获取创作资料草稿失败');
 }
 
 export async function updateProductionMaterialDraft(productionId: number, input: { content_html: string; revision: number }): Promise<ProductionMaterialDraft> {
   const response = await fetch(`${BASE_URL}/productions/${productionId}/material-draft`, {
     method: 'PUT', headers: { ...getAuthHeader(), 'Content-Type': 'application/json' }, body: JSON.stringify(input),
   });
-  if (!response.ok) throw Object.assign(new Error(await getErrorMessage(response, '保存创作资料草稿失败')), { status: response.status });
-  return (await response.json()).data;
+  return readProductionMaterialDraft<ProductionMaterialDraft>(response, '保存创作资料草稿失败');
 }
 
 export async function getProductionResourceInsertions(productionId: number, resourceIds: number[]): Promise<{
@@ -385,8 +459,11 @@ export async function getProductionResourceInsertions(productionId: number, reso
   const response = await fetch(`${BASE_URL}/productions/${productionId}/material-draft/resources`, {
     method: 'POST', headers: { ...getAuthHeader(), 'Content-Type': 'application/json' }, body: JSON.stringify({ resource_ids: resourceIds }),
   });
-  if (!response.ok) throw new Error(await getErrorMessage(response, '读取资料正文失败'));
-  return response.json();
+  return readProductionMaterialInsertions<{
+    data: Array<{ resource_id: number; title: string; content_html: string }>;
+    empty_resource_ids: number[];
+    message?: string;
+  }>(response, '读取资料正文失败');
 }
 
 // Comments
@@ -394,8 +471,12 @@ export async function getComments(targetType: string, targetId: number): Promise
   const response = await fetch(`${BASE_URL}/workflow/comments?target_type=${targetType}&target_id=${targetId}`, {
     headers: getAuthHeader()
   });
-  if (!response.ok) throw new Error('获取评论失败');
-  return response.json();
+  const payload = await readApiPayload(response, '获取评论失败');
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if (record.success === true && Array.isArray(record.data)) return record.data as Comment[];
+  }
+  return payload as Comment[];
 }
 
 export async function addComment(targetType: string, targetId: number, content: string): Promise<{ message: string; commentId: number }> {
@@ -404,8 +485,18 @@ export async function addComment(targetType: string, targetId: number, content: 
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ target_type: targetType, target_id: targetId, content })
   });
-  if (!response.ok) throw new Error('添加评论失败');
-  return response.json();
+  const payload = await readApiPayload(response, '添加评论失败');
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if (record.success === true && record.data && typeof record.data === 'object' && !Array.isArray(record.data)) {
+      const data = record.data as Record<string, unknown>;
+      return {
+        message: typeof record.message === 'string' ? record.message : '评论添加成功',
+        commentId: Number(data.commentId),
+      };
+    }
+  }
+  return payload as { message: string; commentId: number };
 }
 
 export async function deleteComment(id: number): Promise<{ message: string }> {
@@ -413,8 +504,14 @@ export async function deleteComment(id: number): Promise<{ message: string }> {
     method: 'DELETE',
     headers: getAuthHeader()
   });
-  if (!response.ok) throw new Error('删除评论失败');
-  return response.json();
+  const payload = await readApiPayload(response, '删除评论失败');
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    const record = payload as Record<string, unknown>;
+    if (record.success === true) {
+      return { message: typeof record.message === 'string' ? record.message : '评论删除成功' };
+    }
+  }
+  return payload as { message: string };
 }
 
 export type PaginatedWorkflowResult<T> = { data: T[]; total: number; page: number; limit: number };
@@ -424,20 +521,44 @@ export type PublishingSummary = { today: number; pending: number; published: num
 export async function getShooting(params?: { topic_id?: number; page?: number; limit?: number }): Promise<PaginatedWorkflowResult<Shooting>> {
   const query = new URLSearchParams(params as Record<string, string>);
   const response = await fetch(`${BASE_URL}/workflow/shooting?${query}`, {
-    headers: getAuthHeader()
+    headers: getAuthHeader(),
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error('获取成片制作列表失败');
-  return response.json();
+  try {
+    const payload = await readApiPayload(response, '获取成片制作列表失败');
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const record = payload as Record<string, unknown>;
+      const data = Array.isArray(record.data) ? record.data as Shooting[] : null;
+      const pagination = record.pagination && typeof record.pagination === 'object'
+        ? record.pagination as Record<string, unknown>
+        : null;
+      const total = typeof pagination?.total === 'number' ? pagination.total : record.total;
+      const page = typeof pagination?.page === 'number' ? pagination.page : record.page;
+      const limit = typeof pagination?.limit === 'number' ? pagination.limit : record.limit;
+      if (data && typeof total === 'number' && typeof page === 'number' && typeof limit === 'number') {
+        return { data, total, page, limit };
+      }
+    }
+    throw new Error('获取成片制作列表失败');
+  } catch (error) {
+    if (error instanceof Error && !response.ok) (error as Error & { status?: number }).status = response.status;
+    throw error;
+  }
 }
 
 // Existing detail pages refine this legacy envelope locally.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function getShootingById(id: number): Promise<any> {
   const response = await fetch(`${BASE_URL}/workflow/shooting/${id}`, {
-    headers: getAuthHeader()
+    headers: getAuthHeader(),
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error('获取成片制作记录失败');
-  return response.json();
+  try {
+    return unwrapApiResponse(await readApiPayload(response, '获取成片制作记录失败'), '获取成片制作记录失败');
+  } catch (error) {
+    if (error instanceof Error && !response.ok) (error as Error & { status?: number }).status = response.status;
+    throw error;
+  }
 }
 
 export async function getShootingDeleteStatus(id: number): Promise<'deleted' | 'exists'> {
@@ -463,7 +584,7 @@ export async function getShootingCompletionStatus(id: number): Promise<{ state: 
     error.status = response.status;
     throw error;
   }
-  const record: unknown = await response.json();
+  const record: unknown = unwrapApiResponse(await readApiPayload(response, '读取成片制作状态失败'), '读取成片制作状态失败');
   if (!record || typeof record !== 'object' || !('status' in record)
     || typeof record.status !== 'string' || record.status.length === 0) {
     throw new Error('服务器返回的成片制作状态无效');
@@ -478,12 +599,7 @@ export async function deleteShooting(id: number): Promise<{ message: string }> {
     method: 'DELETE',
     headers: getAuthHeader(),
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '删除成片制作记录失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '删除成片制作记录失败');
 }
 
 export async function updateShooting(id: number, data: { topic_id?: number; plan_date?: string; location?: string; equipment?: string; status?: string; script_content?: string; script_source_production_id?: number; script_source_version?: string; version_action?: 'minor' | 'major' | 'none'; expected_content?: string }): Promise<{ message: string; archiveSync?: PublishedArchiveSyncState }> {
@@ -492,12 +608,7 @@ export async function updateShooting(id: number, data: { topic_id?: number; plan
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify(data)
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '更新成片制作记录失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '更新成片制作记录失败');
 }
 
 export async function getShootingScriptVersions(id: number) {
@@ -509,8 +620,7 @@ export async function syncShootingPublishedArchive(id: number): Promise<{ messag
     method: 'POST',
     headers: getAuthHeader(),
   });
-  if (!response.ok) throw new Error(await getErrorMessage(response, '同步发布归档失败'));
-  return response.json();
+  return readWorkflowMutation(response, '同步发布归档失败');
 }
 
 export async function getShootingCreateStatus(clientRequestId: string): Promise<
@@ -524,11 +634,18 @@ export async function getShootingCreateStatus(clientRequestId: string): Promise<
   });
   if (response.status === 404) return { status: 'missing' };
   if (response.status === 410) return { status: 'deleted' };
-  if (!response.ok) throw new Error('核实成片制作计划创建状态失败');
-  const payload: unknown = await response.json();
-  const shootingId = Number((payload as { shootingId?: unknown } | null)?.shootingId);
-  if (!Number.isSafeInteger(shootingId) || shootingId <= 0) throw new Error('制作计划创建状态与请求编号不一致');
-  return { status: 'created', shootingId };
+  try {
+    const payload = unwrapApiResponse<{ shootingId?: unknown }>(
+      await readApiPayload(response, '核实成片制作计划创建状态失败'),
+      '核实成片制作计划创建状态失败',
+    );
+    const shootingId = Number((payload as { shootingId?: unknown } | null)?.shootingId);
+    if (!Number.isSafeInteger(shootingId) || shootingId <= 0) throw new Error('制作计划创建状态与请求编号不一致');
+    return { status: 'created', shootingId };
+  } catch (error) {
+    if (error instanceof Error && !response.ok) (error as Error & { status?: number }).status = response.status;
+    throw error;
+  }
 }
 
 export async function createShooting(
@@ -540,36 +657,59 @@ export async function createShooting(
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify(clientRequestId ? { ...data, client_request_id: clientRequestId } : data),
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '添加拍摄计划失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '添加拍摄计划失败');
 }
 
 // Publishing
 export async function getPublishing(params?: { topic_id?: number; page?: number; limit?: number }): Promise<PaginatedWorkflowResult<Publishing> & { summary: PublishingSummary }> {
   const query = new URLSearchParams(params as Record<string, string>);
+  const fallback = '获取发布列表失败';
   const response = await fetch(`${BASE_URL}/workflow/publishing?${query}`, {
-    headers: getAuthHeader()
+    headers: getAuthHeader(),
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error('获取发布列表失败');
-  return response.json();
+  try {
+    const payload = await readApiPayload(response, fallback);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error(fallback);
+    const record = payload as Record<string, unknown>;
+    if (!Array.isArray(record.data)) throw new Error(fallback);
+    const pagination = record.pagination && typeof record.pagination === 'object' && !Array.isArray(record.pagination)
+      ? record.pagination as Record<string, unknown>
+      : record;
+    const total = Number(pagination.total);
+    const page = Number(pagination.page);
+    const limit = Number(pagination.limit);
+    if (![total, page, limit].every(Number.isSafeInteger) || total < 0 || page < 1 || limit < 1) throw new Error(fallback);
+    const rawSummary = record.summary;
+    if (!rawSummary || typeof rawSummary !== 'object' || Array.isArray(rawSummary)) throw new Error(fallback);
+    const summaryRecord = rawSummary as Record<string, unknown>;
+    const summary = {
+      today: Number(summaryRecord.today),
+      pending: Number(summaryRecord.pending),
+      published: Number(summaryRecord.published),
+      failed: Number(summaryRecord.failed),
+    };
+    if (!Object.values(summary).every(Number.isSafeInteger)) throw new Error(fallback);
+    return { data: record.data as Publishing[], total, page, limit, summary };
+  } catch (error) {
+    if (error instanceof Error && !response.ok) (error as Error & { status?: number }).status = response.status;
+    throw error;
+  }
 }
 
 // Existing detail pages refine this legacy envelope locally.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export async function getPublishingById(id: number): Promise<any> {
   const response = await fetch(`${BASE_URL}/workflow/publishing/${id}`, {
-    headers: getAuthHeader()
+    headers: getAuthHeader(),
+    cache: 'no-store',
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '获取发布详情失败')) as Error & { status?: number };
-    error.status = response.status;
+  try {
+    return unwrapApiResponse(await readApiPayload(response, '获取发布详情失败'), '获取发布详情失败');
+  } catch (error) {
+    if (error instanceof Error && !response.ok) (error as Error & { status?: number }).status = response.status;
     throw error;
   }
-  return response.json();
 }
 
 export async function getPublishingDeleteStatus(id: number): Promise<'exists' | 'deleted'> {
@@ -578,8 +718,7 @@ export async function getPublishingDeleteStatus(id: number): Promise<'exists' | 
     cache: 'no-store',
   });
   if (response.status === 404) return 'deleted';
-  if (!response.ok) throw new Error('获取发布记录状态失败');
-  const payload: unknown = await response.json();
+  const payload = unwrapApiResponse<unknown>(await readApiPayload(response, '获取发布记录状态失败'), '获取发布记录状态失败');
   if (!payload || typeof payload !== 'object' || Number((payload as { id?: unknown }).id) !== id) {
     throw new Error('发布详情与待核实记录不一致');
   }
@@ -597,10 +736,9 @@ export async function getPublishingCreateStatus(clientRequestId: string): Promis
   });
   if (response.status === 404) return { status: 'missing' };
   if (response.status === 410) return { status: 'deleted' };
-  if (!response.ok) throw new Error('核实发布记录创建状态失败');
-  const payload: unknown = await response.json();
+  const payload = unwrapApiResponse<unknown>(await readApiPayload(response, '核实发布记录创建状态失败'), '核实发布记录创建状态失败');
   const publishingId = Number((payload as { publishingId?: unknown } | null)?.publishingId);
-  if (!Number.isInteger(publishingId) || publishingId <= 0) throw new Error('发布创建状态与请求编号不一致');
+  if (!Number.isSafeInteger(publishingId) || publishingId <= 0) throw new Error('发布创建状态与请求编号不一致');
   return { status: 'created', publishingId };
 }
 
@@ -691,12 +829,7 @@ export async function createPublishing(data: {
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify(clientRequestId ? { ...data, client_request_id: clientRequestId } : data)
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '添加发布记录失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '添加发布记录失败');
 }
 
 export async function updatePublishing(id: number, data: PublishingUpdatePayload & {
@@ -711,12 +844,7 @@ export async function updatePublishing(id: number, data: PublishingUpdatePayload
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify(data)
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '更新发布记录失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '更新发布记录失败');
 }
 
 export async function getPublishingScriptVersions(id: number) {
@@ -728,8 +856,7 @@ export async function syncPublishingPublishedArchive(id: number): Promise<{ mess
     method: 'POST',
     headers: getAuthHeader(),
   });
-  if (!response.ok) throw new Error(await getErrorMessage(response, '同步发布归档失败'));
-  return response.json();
+  return readWorkflowMutation(response, '同步发布归档失败');
 }
 
 export async function deletePublishing(id: number): Promise<{ message: string }> {
@@ -737,12 +864,7 @@ export async function deletePublishing(id: number): Promise<{ message: string }>
     method: 'DELETE',
     headers: getAuthHeader()
   });
-  if (!response.ok) {
-    const error = new Error(await getErrorMessage(response, '删除发布记录失败')) as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '删除发布记录失败');
 }
 
 export type PublishingDouyinCandidate = {
@@ -771,8 +893,7 @@ export async function reconcilePublishingDouyin(): Promise<{
     method: 'POST',
     headers: getAuthHeader(),
   });
-  if (!response.ok) throw new Error((await response.json().catch(() => null))?.message || '刷新抖音作品关联失败');
-  return response.json();
+  return readWorkflowMutation(response, '刷新抖音作品关联失败');
 }
 
 export async function getPublishingDouyinCandidates(id: number, query?: string): Promise<{
@@ -783,9 +904,12 @@ export async function getPublishingDouyinCandidates(id: number, query?: string):
   if (query?.trim()) search.set('query', query.trim());
   const response = await fetch(`${BASE_URL}/workflow/publishing/${id}/douyin-candidates?${search}`, {
     headers: getAuthHeader(),
+    cache: 'no-store',
   });
-  if (!response.ok) throw new Error((await response.json().catch(() => null))?.message || '获取抖音作品候选失败');
-  return response.json();
+  return unwrapApiResponse(await readApiPayload(response, '获取抖音作品候选失败'), '获取抖音作品候选失败') as {
+    publishing: { id: number; title: string };
+    candidates: PublishingDouyinCandidate[];
+  };
 }
 
 export async function updatePublishingDouyinLink(id: number, douyinWorkId: number | null): Promise<{ message: string }> {
@@ -794,12 +918,7 @@ export async function updatePublishingDouyinLink(id: number, douyinWorkId: numbe
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
     body: JSON.stringify({ douyin_work_id: douyinWorkId }),
   });
-  if (!response.ok) {
-    const error = new Error((await response.json().catch(() => null))?.message || '更新抖音作品关联失败') as Error & { status?: number };
-    error.status = response.status;
-    throw error;
-  }
-  return response.json();
+  return readWorkflowMutation(response, '更新抖音作品关联失败');
 }
 
 export type PublishingDouyinLinkState =
@@ -809,10 +928,10 @@ export type PublishingDouyinLinkState =
 export async function getPublishingDouyinLinkState(id: number): Promise<PublishingDouyinLinkState> {
   const response = await fetch(`${BASE_URL}/workflow/publishing/${id}`, {
     headers: getAuthHeader(),
+    cache: 'no-store',
   });
   if (response.status === 404) return { status: 'missing' };
-  if (!response.ok) throw new Error('获取发布记录抖音关联状态失败');
-  const payload: unknown = await response.json();
+  const payload = unwrapApiResponse<unknown>(await readApiPayload(response, '获取发布记录抖音关联状态失败'), '获取发布记录抖音关联状态失败');
   if (!payload || typeof payload !== 'object') throw new Error('发布记录抖音关联状态无效');
   const row = payload as Record<string, unknown>;
   if (!Object.prototype.hasOwnProperty.call(row, 'douyin_work_id')) {

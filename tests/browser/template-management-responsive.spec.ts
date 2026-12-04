@@ -117,7 +117,7 @@ app.get('/api/templates', async (_req, res) => {
 app.get('/api/templates/requests/:requestId', (req, res) => {
   if (failNextTemplateStatus > 0) {
     failNextTemplateStatus -= 1;
-    return res.status(503).json({ message: '隔离夹具模拟核实失败' });
+    return res.status(503).json({ success: false, error: '隔离夹具模拟核实失败' });
   }
   const requestId = req.params.requestId.toLowerCase();
   const operation = String(req.query.operation || '');
@@ -127,19 +127,19 @@ app.get('/api/templates/requests/:requestId', (req, res) => {
   if (receipt) {
     const matches = receipt.actorId === admin.id && receipt.operation === operation
       && receipt.fingerprint === fingerprint && (operation === 'create' || receipt.targetId === targetId);
-    return res.json({ data: matches ? { state: 'processed', ...(operation === 'create' ? { target_id: receipt.targetId } : {}) } : { state: 'conflict' } });
+    return res.json({ success: true, data: matches ? { state: 'processed', ...(operation === 'create' ? { target_id: receipt.targetId } : {}) } : { state: 'conflict' } });
   }
   if (operation !== 'create' && !templates.some((template) => template.id === targetId)) {
-    return res.json({ data: { state: 'target_missing' } });
+    return res.json({ success: true, data: { state: 'target_missing' } });
   }
-  return res.json({ data: { state: 'not_found' } });
+  return res.json({ success: true, data: { state: 'not_found' } });
 });
 app.post('/api/templates', (req, res) => {
   templateCreateAttempts += 1;
   recordTemplateMutation(req);
   if (failNextTemplateWrite) {
     failNextTemplateWrite = false;
-    return res.status(503).json({ message: '隔离夹具模拟保存失败' });
+    return res.status(503).json({ success: false, error: '隔离夹具模拟保存失败' });
   }
   const { client_request_id, request_fingerprint, ...payload } = req.body;
   const created = { id: nextId++, ...payload, is_default: Boolean(payload.is_default), creator_name: admin.name, base_fingerprint: nextTemplateFingerprint() } as QaTemplate;
@@ -151,7 +151,7 @@ app.post('/api/templates', (req, res) => {
     loseNextTemplateCreateResponse = false;
     return res.socket?.destroy();
   }
-  void waitForTemplateWriteIfRequested().then(() => res.status(201).json({ success: true, data: created, id: created.id }));
+  void waitForTemplateWriteIfRequested().then(() => res.status(201).json({ success: true, data: created }));
 });
 app.put('/api/templates/:id', (req, res) => {
   templateUpdateAttempts += 1;
@@ -162,29 +162,29 @@ app.put('/api/templates/:id', (req, res) => {
     templates = templates.map((template) => template.id === current.id
       ? { ...template, name: '外部新版本', base_fingerprint: nextTemplateFingerprint() }
       : template);
-    return res.status(409).json({ code: 'TOPIC_TEMPLATE_UPDATE_BASE_CONFLICT', message: '隔离夹具模拟版本冲突' });
+    return res.status(409).json({ success: false, code: 'TOPIC_TEMPLATE_UPDATE_BASE_CONFLICT', error: '隔离夹具模拟版本冲突' });
   }
   if (failNextTemplateWrite) {
     failNextTemplateWrite = false;
-    return res.status(503).json({ message: '隔离夹具模拟保存失败' });
+    return res.status(503).json({ success: false, error: '隔离夹具模拟保存失败' });
   }
   const { client_request_id, request_fingerprint, base_fingerprint, ...payload } = req.body;
   if (!current || current.base_fingerprint !== base_fingerprint) {
-    return res.status(409).json({ code: 'TOPIC_TEMPLATE_UPDATE_BASE_CONFLICT', message: '隔离夹具模拟版本冲突' });
+    return res.status(409).json({ success: false, code: 'TOPIC_TEMPLATE_UPDATE_BASE_CONFLICT', error: '隔离夹具模拟版本冲突' });
   }
   templates = templates.map((template) => template.id === Number(req.params.id) ? { ...template, ...payload, base_fingerprint: nextTemplateFingerprint() } : template);
   if (typeof client_request_id === 'string' && typeof request_fingerprint === 'string') {
     templateReceipts.set(client_request_id, { actorId: admin.id, operation: 'update', targetId: Number(req.params.id), fingerprint: request_fingerprint });
   }
-  void waitForTemplateWriteIfRequested().then(() => res.json({ success: true }));
+  void waitForTemplateWriteIfRequested().then(() => res.json({ success: true, data: { idempotent_replay: false }, message: '模板更新成功' }));
 });
 app.delete('/api/templates/:id', (req, res) => {
   templateDeleteAttempts += 1;
   recordTemplateMutation(req);
   const target = templates.find((template) => template.id === Number(req.params.id));
-  if (!target) return res.status(404).json({ message: '模板不存在', code: 'TOPIC_TEMPLATE_MUTATION_TARGET_MISSING' });
+  if (!target) return res.status(404).json({ success: false, error: '模板不存在', code: 'TOPIC_TEMPLATE_MUTATION_TARGET_MISSING' });
   if (target.base_fingerprint !== req.body?.base_fingerprint) {
-    return res.status(409).json({ code: 'TOPIC_TEMPLATE_DELETE_BASE_CONFLICT', message: '隔离夹具模拟版本冲突' });
+    return res.status(409).json({ success: false, code: 'TOPIC_TEMPLATE_DELETE_BASE_CONFLICT', error: '隔离夹具模拟版本冲突' });
   }
   templates = templates.filter((template) => template.id !== Number(req.params.id));
   if (typeof req.body?.client_request_id === 'string' && typeof req.body?.request_fingerprint === 'string') {
@@ -194,7 +194,7 @@ app.delete('/api/templates/:id', (req, res) => {
     loseNextTemplateDeleteResponse = false;
     return res.socket?.destroy();
   }
-  res.json({ success: true });
+  res.json({ success: true, data: { idempotent_replay: false }, message: '模板删除成功' });
 });
 app.use('/api', (_req, res) => res.json({ success: true, data: {} }));
 

@@ -4,17 +4,27 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
+import { test } from 'vitest';
 import { databaseMigrations } from '../../api/database/migrations/index.js';
 import { migrationPolicies } from '../../api/database/migrations/policy.js';
 import { assessMigrationReadiness } from '../../api/modules/ops/migration-readiness-decision.js';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
-const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-migration-readiness-test-'));
-const database = path.join(directory, 'xmt.db');
-const client = createClient({ url: `file:${database}` });
-await client.execute('CREATE TABLE database_migrations (version TEXT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, status TEXT NOT NULL)');
-for (const migration of databaseMigrations) await client.execute({ sql: 'INSERT INTO database_migrations (version, name, checksum, status) VALUES (?, ?, ?, ?)', args: [migration.version, migration.name, migration.checksum, 'applied'] });
-await client.execute({ sql: 'DELETE FROM database_migrations WHERE version = ?', args: ['001'] });
-const run = () => spawnSync('npx', ['tsx', 'scripts/migration-readiness.ts'], { cwd: process.cwd(), env: { ...process.env, XMT_DB_PATH: database }, encoding: 'utf8' });
+test('migration readiness preserves safe retry and rollback decisions', async () => withSanitizedTestEnvironment(async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-migration-readiness-test-'));
+  let client: ReturnType<typeof createClient> | undefined;
+  try {
+    const database = path.join(directory, 'xmt.db');
+    client = createClient({ url: `file:${database}` });
+    await client.execute('CREATE TABLE database_migrations (version TEXT PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, status TEXT NOT NULL)');
+    for (const migration of databaseMigrations) await client.execute({ sql: 'INSERT INTO database_migrations (version, name, checksum, status) VALUES (?, ?, ?, ?)', args: [migration.version, migration.name, migration.checksum, 'applied'] });
+    await client.execute({ sql: 'DELETE FROM database_migrations WHERE version = ?', args: ['001'] });
+    const run = () => spawnSync('npx', ['tsx', 'scripts/migration-readiness.ts'], {
+      cwd: process.cwd(),
+      env: { ...process.env, XMT_DB_PATH: database },
+      encoding: 'utf8',
+      timeout: 60_000,
+    });
 assert.equal(run().status, 0, 'safe expand migration may proceed');
 await client.execute({ sql: `UPDATE database_migrations SET status = 'failed' WHERE version = ?`, args: ['001'] });
 assert.equal(run().status, 0, 'matching failed safe expand migration may retry');
@@ -96,5 +106,8 @@ assert.equal(assessMigrationReadiness([inspirationVoteIdempotencyMigration], mig
 const retrospectiveUpdateIdempotencyMigration = databaseMigrations.find((migration) => migration.version === '057')!;
 assert.equal(migrationPolicies['057'], 'SAFE_EXPAND', 'retrospective update receipts are additive and preserve legacy unkeyed PUT clients');
 assert.equal(assessMigrationReadiness([retrospectiveUpdateIdempotencyMigration], migrationPolicies, []).decision, 'GO', 'retrospective update recovery may proceed after replay, actor-scope, CAS conflict, and audit rollback regressions pass');
-client.close(); fs.rmSync(directory, { recursive: true, force: true });
-console.log('migration readiness tests passed');
+  } finally {
+    client?.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}));

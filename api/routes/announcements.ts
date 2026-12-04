@@ -1,16 +1,18 @@
-﻿import express from 'express';
-import { createHmac } from 'node:crypto';
+﻿import { createHmac } from 'node:crypto';
+import { requireJwtSecret } from '../config/jwt-runtime.js';
 import { createAsyncRouter } from '../middleware/async-router';
 import { beijingNow, queryOne, queryAll, execute, executeInsert, runInTransaction } from '../database/utils';
 import { authenticate } from '../middleware/auth';
+import { noStoreResponse } from '../middleware/no-store';
 import { requirePermission } from '../middleware/permissions';
+import { sendError, sendSafeServerError, sendSuccess } from '../utils/response.js';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 const CREATE_REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 function createRequestFingerprint(payload: { content: string; type: string; pinned: boolean }) {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error('JWT_SECRET_MISSING');
+  const secret = requireJwtSecret();
   return createHmac('sha256', secret)
     .update(JSON.stringify([payload.content, payload.type, payload.pinned]))
     .digest('hex');
@@ -26,9 +28,9 @@ router.get('/', authenticate, async (req, res) => {
       ORDER BY a.pinned DESC, a.created_at DESC
     `);
 
-    res.json({ data: announcements });
-  } catch {
-    res.status(500).json({ message: '获取公告列表失败' });
+    sendSuccess(res, announcements);
+  } catch (error) {
+    sendSafeServerError(res, '获取公告列表失败', 'announcements.list', error);
   }
 });
 
@@ -41,24 +43,24 @@ router.get('/create-request/:requestId', (req, res, next) => {
   try {
     const requestId = String(req.params.requestId || '').trim().toLowerCase();
     if (!CREATE_REQUEST_ID_PATTERN.test(requestId)) {
-      return res.status(400).json({ message: '公告请求编号无效' });
+      return sendError(res, '公告请求编号无效', 400);
     }
 
     const request = await queryOne<{ actor_id: number; announcement_id: number }>(
       `SELECT actor_id, announcement_id FROM announcement_create_request_keys WHERE client_request_id = ?`,
       [requestId],
     );
-    if (!request) return res.json({ state: 'not_found' });
-    if (Number(request.actor_id) !== Number(req.user?.id)) return res.json({ state: 'conflict' });
+    if (!request) return sendSuccess(res, { state: 'not_found' });
+    if (Number(request.actor_id) !== Number(req.user?.id)) return sendSuccess(res, { state: 'conflict' });
 
     const announcement = await queryOne<{ id: number }>(
       'SELECT id FROM announcements WHERE id = ?',
       [request.announcement_id],
     );
-    if (!announcement) return res.json({ state: 'deleted' });
-    return res.json({ state: 'committed', announcementId: Number(announcement.id) });
-  } catch {
-    return res.status(500).json({ message: '核实公告创建状态失败' });
+    if (!announcement) return sendSuccess(res, { state: 'deleted' });
+    return sendSuccess(res, { state: 'committed', announcementId: Number(announcement.id) });
+  } catch (error) {
+    return sendSafeServerError(res, '核实公告创建状态失败', 'announcements.create_status', error);
   }
 });
 
@@ -71,16 +73,16 @@ router.post('/', authenticate, requirePermission('system:announcement'), async (
     const requestId = typeof rawRequestId === 'string' ? rawRequestId.trim().toLowerCase() : '';
 
     if (rawRequestId !== undefined && rawRequestId !== null && !CREATE_REQUEST_ID_PATTERN.test(requestId)) {
-      return res.status(400).json({ message: '公告请求编号无效' });
+      return sendError(res, '公告请求编号无效', 400);
     }
 
     if (!content) {
-      return res.status(400).json({ message: '公告内容不能为空' });
+      return sendError(res, '公告内容不能为空', 400);
     }
 
     if (requestId) {
       if (typeof content !== 'string' || !content.trim() || (type !== undefined && typeof type !== 'string') || (pinned !== undefined && typeof pinned !== 'boolean')) {
-        return res.status(400).json({ message: '公告内容格式无效' });
+        return sendError(res, '公告内容格式无效', 400);
       }
       const normalizedPayload = {
         content,
@@ -127,16 +129,17 @@ router.post('/', authenticate, requirePermission('system:announcement'), async (
       });
 
       if ('conflict' in creation) {
-        return res.status(409).json({ message: '公告请求编号已用于其他内容，请先核实原请求状态。', code: 'ANNOUNCEMENT_CREATE_REQUEST_CONFLICT' });
+        return sendError(res, '公告请求编号已用于其他内容，请先核实原请求状态。', 409, 'ANNOUNCEMENT_CREATE_REQUEST_CONFLICT');
       }
       if ('deleted' in creation) {
-        return res.status(410).json({ message: '该请求对应的公告已删除，不会因为重试而重新创建。', deleted: true });
+        return sendError(res, '该请求对应的公告已删除，不会因为重试而重新创建。', 410, 'ANNOUNCEMENT_CREATE_REQUEST_DELETED');
       }
-      return res.status(creation.replayed ? 200 : 201).json({
-        message: '公告创建成功',
-        id: creation.id,
-        idempotent_replay: creation.replayed,
-      });
+      return sendSuccess(
+        res,
+        { id: creation.id, idempotent_replay: creation.replayed },
+        '公告创建成功',
+        creation.replayed ? 200 : 201,
+      );
     }
 
     const now = beijingNow();
@@ -145,9 +148,9 @@ router.post('/', authenticate, requirePermission('system:announcement'), async (
       [content, type || 'note', pinned ? 1 : 0, userId, now, now]
     );
 
-    res.json({ message: '公告创建成功', id: announcementId });
-  } catch {
-    res.status(500).json({ message: '创建公告失败' });
+    sendSuccess(res, { id: announcementId }, '公告创建成功');
+  } catch (error) {
+    sendSafeServerError(res, '创建公告失败', 'announcements.create', error);
   }
 });
 
@@ -159,7 +162,7 @@ router.put('/:id', authenticate, requirePermission('system:announcement'), async
 
     const announcement = await queryOne(`SELECT * FROM announcements WHERE id = ?`, [id]);
     if (!announcement) {
-      return res.status(404).json({ message: '公告不存在' });
+      return sendError(res, '公告不存在', 404);
     }
 
     const updates: string[] = [];
@@ -170,7 +173,7 @@ router.put('/:id', authenticate, requirePermission('system:announcement'), async
     if (pinned !== undefined) { updates.push('pinned = ?'); params.push(pinned ? 1 : 0); }
 
     if (updates.length === 0) {
-      return res.status(400).json({ message: '没有需要更新的字段' });
+      return sendError(res, '没有需要更新的字段', 400);
     }
 
     updates.push('updated_at = ?');
@@ -178,9 +181,9 @@ router.put('/:id', authenticate, requirePermission('system:announcement'), async
 
     await execute(`UPDATE announcements SET ${updates.join(', ')} WHERE id = ?`, params);
 
-    res.json({ message: '公告更新成功' });
-  } catch {
-    res.status(500).json({ message: '更新公告失败' });
+    sendSuccess(res, undefined, '公告更新成功');
+  } catch (error) {
+    sendSafeServerError(res, '更新公告失败', 'announcements.update', error);
   }
 });
 
@@ -191,14 +194,14 @@ router.delete('/:id', authenticate, requirePermission('system:announcement'), as
 
     const announcement = await queryOne(`SELECT * FROM announcements WHERE id = ?`, [id]);
     if (!announcement) {
-      return res.status(404).json({ message: '公告不存在' });
+      return sendError(res, '公告不存在', 404);
     }
 
     await execute(`DELETE FROM announcements WHERE id = ?`, [id]);
 
-    res.json({ message: '公告删除成功' });
-  } catch {
-    res.status(500).json({ message: '删除公告失败' });
+    sendSuccess(res, undefined, '公告删除成功');
+  } catch (error) {
+    sendSafeServerError(res, '删除公告失败', 'announcements.delete', error);
   }
 });
 

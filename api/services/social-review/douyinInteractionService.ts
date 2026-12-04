@@ -2,6 +2,7 @@ import type { Browser, BrowserContext } from 'playwright';
 import type { NormalizedVideoSnapshot, SocialAccount } from '@shared/types/social-review';
 import { decryptCredentialStorageState, getActiveCredentialByRef } from './credentials.js';
 import { triggerDouyinCreatorItemList } from './adapters/douyin-playwright-v3.js';
+import { readSocialReviewRuntimeConfig } from '../../config/social-review-runtime.js';
 
 const CONTENT_URL = 'https://creator.douyin.com/creator-micro/data-center/content';
 const LIST_PATH = '/web/api/creator/item/list';
@@ -22,7 +23,7 @@ export async function collectDouyinInteractionMetrics(account: SocialAccount, vi
   const output: DouyinInteractionSyncResult = { metricsByExternalVideoId: new Map(), interaction_sync_summary: { source: 'creator_item_list_metrics', requestMode: 'fields', received: 0, matched: 0, matchedItems: 0, unmatched: 0, likesUpdated: 0, commentsUpdated: 0, sharesUpdated: 0, collectsUpdated: 0, ignoredZero: 0, pageOpened: false, tabClicked: false, requestTriggered: false, receivedItems: 0 } };
   if (account.platform !== 'douyin' || !account.credential_ref || !targetIds.size) return output;
   const { chromium } = await import('playwright');
-  const browser = await chromium.launch({ headless: process.env.SOCIAL_COLLECT_HEADLESS !== 'false' });
+  const browser = await chromium.launch({ headless: readSocialReviewRuntimeConfig().collectHeadless });
   let context: BrowserContext | null = null;
   try {
     context = await browser.newContext({ storageState: state(await decryptCredentialStorageState(await getActiveCredentialByRef(account.credential_ref))) });

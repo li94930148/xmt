@@ -1,3 +1,4 @@
+import { BJT_SQLITE_OFFSET_MODIFIER } from '../../../shared/time/index.js';
 import type { DatabaseMigration } from './types';
 
 /** Tie an explicitly submitted creator suggestion to its topic for later outcome joins by topic_id. */
@@ -12,7 +13,7 @@ export const creatorTopicSuggestionTopicLinksMigration: DatabaseMigration = {
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       suggestion_id TEXT NOT NULL CHECK(length(suggestion_id) = 20),
       evidence_id TEXT NOT NULL CHECK(length(evidence_id) = 32),
-      created_at DATETIME NOT NULL DEFAULT (datetime('now', '+8 hours')),
+      created_at DATETIME NOT NULL DEFAULT (datetime('now', '${BJT_SQLITE_OFFSET_MODIFIER}')),
       FOREIGN KEY (creator_account_id, user_id, suggestion_id, evidence_id)
         REFERENCES creator_topic_suggestion_feedback(creator_account_id, user_id, suggestion_id, evidence_id)
         ON DELETE CASCADE

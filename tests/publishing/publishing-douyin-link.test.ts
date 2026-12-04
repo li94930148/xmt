@@ -4,7 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { dateKeyBjt } from '../../shared/time/index.js';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('publishing Douyin links enforce exact scope, source freshness, and atomic follow-up behavior', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-publishing-douyin-link-'));
 process.env.XMT_DB_PATH = path.join(directory, 'publishing-douyin.db');
 process.env.JWT_SECRET = 'publishing-douyin-link-test-secret';
@@ -87,6 +91,9 @@ try {
   const reconciliationResponse = await fetch(`${base}/publishing/douyin/reconcile`, { method: 'POST', headers });
   assert.equal(reconciliationResponse.status, 200);
   const reconciliationPayload = await reconciliationResponse.json();
+  assert.equal(reconciliationPayload.success, true);
+  assert.equal(reconciliationPayload.data.linked, 1);
+  assert.equal(reconciliationPayload.data.archiveSyncPending, 1);
   assert.equal(reconciliationPayload.linked, 1);
   assert.equal(reconciliationPayload.archiveSyncPending, 1, 'a failed follow-up archive is reported as partial completion');
   assert.deepEqual(
@@ -117,6 +124,8 @@ try {
   const listResponse = await fetch(`${base}/publishing`, { headers });
   assert.equal(listResponse.status, 200);
   const listPayload = await listResponse.json();
+  assert.equal(listPayload.success, true);
+  assert.deepEqual(listPayload.pagination, { page: 1, limit: 50, total: 1 });
   assert.equal(listPayload.total, 1, 'multiple analytics snapshots must not duplicate publishing rows');
   assert.deepEqual(listPayload.summary, { today: 0, pending: 0, published: 1, failed: 0 });
   const linked = listPayload.data[0];
@@ -135,22 +144,47 @@ try {
     method: 'PUT', headers, body: JSON.stringify({ platform: '被隐藏修改的平台' }),
   });
   assert.equal(protectedUpdateResponse.status, 409, 'linked Douyin fields must also be protected by the API');
+  const protectedUpdateBody = await protectedUpdateResponse.json();
+  assert.equal(protectedUpdateBody.success, false);
+  assert.equal(protectedUpdateBody.code, 'PUBLISHING_UPDATE_BASELINE_REQUIRED');
   assert.equal((await queryOne<{ platform: string }>('SELECT platform FROM publishing WHERE id=?', [publishingId]))?.platform, '其他平台');
 
+  const anonymousCandidatesResponse = await fetch(`${base}/publishing/${publishingId}/douyin-candidates`);
+  assert.equal(anonymousCandidatesResponse.status, 401);
+  assert.equal(anonymousCandidatesResponse.headers.get('cache-control'), 'no-store');
   const candidatesResponse = await fetch(`${base}/publishing/${publishingId}/douyin-candidates`, { headers });
   assert.equal(candidatesResponse.status, 200);
-  assert.equal((await candidatesResponse.json()).candidates[0].linked_publishing_id, publishingId);
+  assert.equal(candidatesResponse.headers.get('cache-control'), 'no-store');
+  const candidatesPayload = await candidatesResponse.json();
+  assert.equal(candidatesPayload.success, true);
+  assert.equal(candidatesPayload.data.candidates[0].linked_publishing_id, publishingId);
+  assert.equal(candidatesPayload.candidates[0].linked_publishing_id, publishingId, 'legacy candidates remain available');
   const linkedDetail = await (await fetch(`${base}/publishing/${publishingId}`, { headers })).json();
+  assert.equal(linkedDetail.success, true);
+  assert.equal(linkedDetail.data.douyin_work_id, workId);
   assert.equal(linkedDetail.douyin_work_id, workId, 'publishing detail exposes the authoritative current Douyin relation for read-only recovery');
   const oversizedQueryResponse = await fetch(`${base}/publishing/${publishingId}/douyin-candidates?query=${'a'.repeat(201)}`, { headers });
   assert.equal(oversizedQueryResponse.status, 400);
-  assert.equal((await fetch(`${base}/publishing/${publishingId}/douyin-candidates`, { headers: restrictedHeaders })).status, 403);
+  assert.equal(oversizedQueryResponse.headers.get('cache-control'), 'no-store');
+  const oversizedQueryPayload = await oversizedQueryResponse.json();
+  assert.equal(oversizedQueryPayload.success, false);
+  assert.equal(oversizedQueryPayload.code, 'VALIDATION_ERROR');
+  const restrictedCandidatesResponse = await fetch(`${base}/publishing/${publishingId}/douyin-candidates`, { headers: restrictedHeaders });
+  assert.equal(restrictedCandidatesResponse.status, 403);
+  assert.equal(restrictedCandidatesResponse.headers.get('cache-control'), 'no-store');
+  const restrictedCandidatesPayload = await restrictedCandidatesResponse.json();
+  assert.equal(restrictedCandidatesPayload.success, false);
+  assert.equal(restrictedCandidatesPayload.code, 'PERMISSION_DENIED');
   assert.equal((await fetch(`${base}/publishing/douyin/reconcile`, { method: 'POST', headers: restrictedHeaders })).status, 403);
 
   const unlinkResponse = await fetch(`${base}/publishing/${publishingId}/douyin-link`, {
     method: 'PUT', headers, body: JSON.stringify({ douyin_work_id: null }),
   });
   assert.equal(unlinkResponse.status, 200);
+  const unlinkPayload = await unlinkResponse.json();
+  assert.equal(unlinkPayload.success, true);
+  assert.equal(unlinkPayload.data.linked, false);
+  assert.equal(unlinkPayload.message, '已解除抖音作品关联');
   const unlinkHistory = await queryOne<{ action: string; comment: string; operator_id: number }>(
     `SELECT action,comment,operator_id FROM topic_history WHERE topic_id=? AND action='publishing_douyin_link_changed' ORDER BY id DESC LIMIT 1`,
     [topicId],
@@ -184,6 +218,9 @@ try {
     method: 'PUT', headers, body: JSON.stringify({ views: 7, expected_baseline: { views: null } }),
   });
   assert.equal(partialMetricResponse.status, 200);
+  const partialMetricBody = await partialMetricResponse.json();
+  assert.equal(partialMetricBody.success, true);
+  assert.equal(partialMetricBody.data.message, '发布记录更新成功');
   assert.deepEqual(
     await queryOne('SELECT views,likes,shares,comments FROM analytics WHERE topic_id=? AND data_date=? ORDER BY id DESC LIMIT 1', [topicId, '2026-01-01']),
     { views: 3, likes: 2, shares: 1, comments: 4 },
@@ -423,3 +460,6 @@ try {
   closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

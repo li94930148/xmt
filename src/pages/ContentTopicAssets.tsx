@@ -9,6 +9,7 @@ import { getPlatformLabel } from '@/platform/platform-labels';
 import { getResourceDetailPath } from '@/platform/resource-navigation';
 import { useAuthStore } from '@/store';
 import { getUserFacingErrorMessage } from '@/lib/userFacingError';
+import { formatBjtDisplay, parseStoredBjt } from '../../shared/time/index.js';
 import {
   clearPendingTopicDimensionMutation,
   loadPendingTopicDimensionMutations,
@@ -35,8 +36,8 @@ const emptyDimensionCoverage: ContentTopicDimensionCoverage = {
 
 function formatDate(value?: string | null) {
   if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' });
+  const date = parseStoredBjt(value);
+  return date ? formatBjtDisplay(date) : value;
 }
 
 function TopicAssetCard({ item, analyticsVisible, userId, pendingMutation, onPendingMutationChange, onDimensionsChanged, onActionNotice }: { item: ContentTopicAsset; analyticsVisible: boolean; userId?: number; pendingMutation: PendingTopicDimensionMutation | null; onPendingMutationChange: (userId: number | undefined, topicId: number, mutation: PendingTopicDimensionMutation | null) => void; onDimensionsChanged: () => void; onActionNotice: (notice: string | null) => void }) {

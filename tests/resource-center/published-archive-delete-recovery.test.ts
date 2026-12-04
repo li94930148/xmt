@@ -62,7 +62,7 @@ test('published archive delete recovery verifies persistence and creates a secur
   assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
 });
 
-test('archive API preserves delete/detail HTTP status and disables detail caching', async () => {
+test('archive API preserves status, disables caching, and accepts standard or legacy payloads', async () => {
   const originalFetch = globalThis.fetch;
   const calls: Array<{ url: string; init?: RequestInit }> = [];
   try {
@@ -87,6 +87,42 @@ test('archive API preserves delete/detail HTTP status and disables detail cachin
     });
     assert.equal(calls[1]?.init?.cache, 'no-store');
     assert.equal(calls.length, 2, 'the API helpers never retry writes or reads automatically');
+
+    const payloads: unknown[] = [
+      { success: true, data: ['内容归档'] },
+      { success: true, data: [], total: 0, page: 1, limit: 20, pagination: { total: 0, page: 1, limit: 20 } },
+      { success: true, data: { id: 701, archive: { topic: { id: 'topic-1' } } } },
+      { success: true, data: { message: '归档删除成功' }, message: '归档删除成功' },
+      ['传统分类'],
+      { data: [], total: 0, page: 1, limit: 20 },
+      { id: 701, archive: { topic: { id: 'topic-1' } } },
+      { message: '传统删除结果' },
+    ];
+    globalThis.fetch = async (input, init) => {
+      calls.push({ url: String(input), init });
+      return new Response(JSON.stringify(payloads.shift()), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    };
+    const {
+      deleteResource: deleteResourceForFormatCheck,
+      getArchiveDetail: getArchiveDetailForFormatCheck,
+      getArchives: getArchivesForFormatCheck,
+      getCategories: getCategoriesForFormatCheck,
+    } = await import('../../src/api/resources.js');
+    assert.deepEqual(await getCategoriesForFormatCheck(), ['内容归档']);
+    assert.deepEqual(await getArchivesForFormatCheck(), {
+      data: [], total: 0, page: 1, limit: 20, pagination: { total: 0, page: 1, limit: 20 },
+    });
+    assert.equal(calls.at(-1)?.init?.cache, 'no-store');
+    assert.deepEqual(await getArchiveDetailForFormatCheck(701), { id: 701, archive: { topic: { id: 'topic-1' } } });
+    assert.deepEqual(await deleteResourceForFormatCheck(701), { message: '归档删除成功' });
+    assert.deepEqual(await getCategoriesForFormatCheck(), ['传统分类']);
+    assert.deepEqual(await getArchivesForFormatCheck(), { data: [], total: 0, page: 1, limit: 20 });
+    assert.deepEqual(await getArchiveDetailForFormatCheck(701), { id: 701, archive: { topic: { id: 'topic-1' } } });
+    assert.deepEqual(await deleteResourceForFormatCheck(701), { message: '传统删除结果' });
+    assert.equal(payloads.length, 0, 'each API call consumes exactly one server response');
   } finally {
     globalThis.fetch = originalFetch;
   }

@@ -41,10 +41,16 @@ function downloadFile(content: string, filename: string, mimeType: string) {
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = filename;
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  URL.revokeObjectURL(url);
+  try {
+    document.body.appendChild(anchor);
+    anchor.click();
+  } finally {
+    try {
+      anchor.remove();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1_000);
+    }
+  }
 }
 
 export default function DataExport() {
@@ -107,10 +113,10 @@ export default function DataExport() {
 
       const csv = jsonToCsv(data);
       downloadFile(csv, `${filename}.csv`, 'text/csv;charset=utf-8');
-      const message = `已生成 ${data.length} 条记录，文件已开始下载。`;
+      const message = `已整理 ${data.length} 条记录，浏览器已收到 CSV 下载请求；实际保存情况由浏览器控制。`;
       setExportFeedback({ kind: 'success', message });
       addNotification({
-        title: '导出成功',
+        title: '下载请求已发起',
         message,
         type: 'success',
       });

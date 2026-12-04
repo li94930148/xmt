@@ -1,14 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { readDatabaseRuntimeConfig, resolveBackupLockPath } from '../config/database-runtime.js';
 
 export class BackupLockBusyError extends Error {
   constructor() { super('LOCK_BUSY'); }
 }
 
 function lockDirectory(lockPath: string) { return `${lockPath}.d`; }
-function defaultLockPath() {
-  return process.env.XMT_BACKUP_LOCK_PATH || path.join(path.dirname(process.env.XMT_DB_PATH || path.join(process.cwd(), 'data/xmt.db')), '.xmt-backup.lock');
-}
+function defaultLockPath() { return resolveBackupLockPath(readDatabaseRuntimeConfig()); }
 
 export function isBackupLockHeld(lockPath = defaultLockPath()): boolean {
   const directory = lockDirectory(lockPath);
@@ -40,7 +39,7 @@ function ownerIsStale(ownerText: string): boolean {
 
 // The directory is the shared protocol for Node, deploy, and systemd backup callers.
 // It is released in finally; Linux start-time metadata prevents PID reuse from keeping a stale lock alive.
-export async function withBackupLock<T>(operation: () => Promise<T>, lockPath = process.env.XMT_BACKUP_LOCK_PATH || path.join(path.dirname(process.env.XMT_DB_PATH || path.join(process.cwd(), 'data/xmt.db')), '.xmt-backup.lock')): Promise<T> {
+export async function withBackupLock<T>(operation: () => Promise<T>, lockPath = defaultLockPath()): Promise<T> {
   const directory = lockDirectory(lockPath);
   try {
     fs.mkdirSync(directory, { mode: 0o700 });

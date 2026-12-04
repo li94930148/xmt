@@ -2,14 +2,24 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('production collaboration HTTP contract', async () => {
+  await withSanitizedTestEnvironment(async () => {
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-production-collaboration-'));
+let server: Server | undefined;
+let closeDatabase: (() => void) | undefined;
+
+try {
 process.env.XMT_DB_PATH = path.join(tempDirectory, 'test.db');
 process.env.JWT_SECRET = 'production-collaboration-test-secret';
 
-const [{ default: app }, { initDatabase, closeDatabase }, database, { signToken }] = await Promise.all([
+const [{ default: app }, { initDatabase, closeDatabase: closeDatabaseConnection }, database, { signToken }] = await Promise.all([
   import('../../api/app.js'), import('../../api/database/db.js'), import('../../api/database/utils.js'), import('../../api/utils/jwt.js'),
 ]);
+closeDatabase = closeDatabaseConnection;
 await initDatabase();
 const userId = await database.executeInsert("INSERT INTO users(username,password,role,name,enabled) VALUES('collaboration_editor','unused','editor','编辑测试',1)");
 await database.execute("INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code='editor'", [userId]);
@@ -22,9 +32,13 @@ const productionId = await database.executeInsert("INSERT INTO production(topic_
 const token = signToken({ userId, username: 'collaboration_editor', role: 'editor' });
 const secondToken = signToken({ userId: secondUserId, username: 'collaboration_editor_two', role: 'editor' });
 const directorToken = signToken({ userId: directorId, username: 'collaboration_director', role: 'director' });
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('error', reject);
+  activeServer.once('listening', resolve);
+});
+const address = activeServer.address();
 assert(address && typeof address === 'object');
 const url = `http://127.0.0.1:${address.port}/api/workflow/production/${productionId}`;
 const save = (body: Record<string, unknown>, actorToken = token) => fetch(url, {
@@ -37,16 +51,21 @@ const current = () => database.queryOne<{ version: string; content: string }>('S
 const historyCount = async () => Number((await database.queryOne<{ total: number }>('SELECT COUNT(*) AS total FROM production_history WHERE production_id=?', [productionId]))?.total || 0);
 const exactHistory = async (version: string) => fetch(`${url}/history?version=${encodeURIComponent(version)}`, { headers: { Authorization: `Bearer ${token}` } });
 
-try {
   const editorDetail = await read(token);
   assert.equal(editorDetail.status, 200);
-  assert.equal((await editorDetail.json() as { can_edit: boolean }).can_edit, true, 'content editor scope is reflected in the detail capability');
+  assert.equal((await editorDetail.json() as { data: { can_edit: boolean } }).data.can_edit, true, 'content editor scope is reflected in the detail capability');
   const directorDetail = await read(directorToken);
   assert.equal(directorDetail.status, 200, 'director can view all content under the current access model');
-  assert.equal((await directorDetail.json() as { can_edit: boolean }).can_edit, false, 'view access and update permission do not override production ownership scope');
+  assert.equal((await directorDetail.json() as { data: { can_edit: boolean } }).data.can_edit, false, 'view access and update permission do not override production ownership scope');
   assert.equal((await save({ content: '越权编辑', expected_content: '原稿' }, directorToken)).status, 403, 'server still rejects an out-of-scope director write');
 
-  assert.equal((await save({ content: '普通粘贴后的正文', expected_content: '原稿' })).status, 200);
+  const firstSave = await save({ content: '普通粘贴后的正文', expected_content: '原稿' });
+  assert.equal(firstSave.status, 200);
+  const firstSaveBody = await firstSave.json() as { success?: boolean; data?: unknown; message?: string; version?: string };
+  assert.deepEqual(firstSaveBody.data, { message: '创作记录更新成功', version: 'v1.0' });
+  assert.equal(firstSaveBody.success, true);
+  assert.equal(firstSaveBody.message, '创作记录更新成功');
+  assert.equal(firstSaveBody.version, 'v1.0');
   assert.deepEqual(await current(), { version: 'v1.0', content: '普通粘贴后的正文' });
   assert.equal(await historyCount(), 0, 'ordinary update must not create a version');
 
@@ -57,7 +76,14 @@ try {
 
   assert.equal((await save({ content: '普通粘贴后的正文，包含两位同事的修改', expected_content: '原稿', version_action: 'none' })).status, 200, 'same merged content is idempotent');
 
-  assert.equal((await save({ content: '旧页面内容', expected_content: '原稿' })).status, 409);
+  const staleSave = await save({ content: '旧页面内容', expected_content: '原稿' });
+  assert.equal(staleSave.status, 409);
+  assert.deepEqual(await staleSave.json(), {
+    success: false,
+    error: '其他协作者已保存更新，你的内容尚未覆盖对方。请先复制当前编辑内容，再刷新页面核对。',
+    message: '其他协作者已保存更新，你的内容尚未覆盖对方。请先复制当前编辑内容，再刷新页面核对。',
+    code: 'PRODUCTION_CONTENT_CONFLICT',
+  });
   assert.deepEqual(await current(), { version: 'v1.0', content: '普通粘贴后的正文，包含两位同事的修改' });
 
   await database.execute(
@@ -190,7 +216,9 @@ try {
   await database.execute('DROP TRIGGER block_production_history_cleanup_test');
   console.log('production collaboration HTTP tests passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
+  if (server?.listening) await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  closeDatabase?.();
   fs.rmSync(tempDirectory, { recursive: true, force: true });
 }
+  });
+});

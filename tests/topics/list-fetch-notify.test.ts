@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createListFetchController, listErrorKey } from '../../src/utils/listFetchNotify.js';
+import { test } from 'vitest';
 
 function testControllerDedupsIdenticalErrors() {
   const controller = createListFetchController();
@@ -211,16 +212,14 @@ async function testTopicQuerySchemaAcceptsEmptyStrings() {
   assert.throws(() => topicQuerySchema.parse({ topic_filter: 'all' }));
 }
 
-testControllerDedupsIdenticalErrors();
-testControllerAllowsDistinctErrors();
-testControllerDropsStaleResponses();
-testControllerResetAllowsRetryToast();
-await testStoreDedupsConsecutiveIdenticalNotifications();
-await testGetTopicsUsesServerErrorMessage();
-await testGetTopicsOmitsEmptyFilters();
-await testGetTopicsReadsErrorField();
-await testGetTopicPreservesForbiddenStatusAndMessage();
-await testTopicMutationsPreserveServerErrors();
-await testTopicQuerySchemaAcceptsEmptyStrings();
-
-console.log('list-fetch-notify tests passed');
+test('deduplicates identical list errors until a successful fetch', testControllerDedupsIdenticalErrors);
+test('allows distinct errors to notify independently', testControllerAllowsDistinctErrors);
+test('drops stale list responses', testControllerDropsStaleResponses);
+test('allows a repeated toast after resetting the retry state', testControllerResetAllowsRetryToast);
+test('deduplicates consecutive identical notifications', testStoreDedupsConsecutiveIdenticalNotifications);
+test('preserves the server message when loading topics fails', testGetTopicsUsesServerErrorMessage);
+test('omits empty topic filters and keeps pagination values', testGetTopicsOmitsEmptyFilters);
+test('reads the API error field from failed topic requests', testGetTopicsReadsErrorField);
+test('preserves forbidden status and message for topic details', testGetTopicPreservesForbiddenStatusAndMessage);
+test('preserves actionable server errors for topic mutations', testTopicMutationsPreserveServerErrors);
+test('accepts empty topic query filters and the supported ownership filters', testTopicQuerySchemaAcceptsEmptyStrings);

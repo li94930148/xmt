@@ -57,29 +57,39 @@ try {
   const missingStatus = await fetch(`${base}/create-request/${requestId}`, { headers: headers(adminId) });
   assert.equal(missingStatus.status, 200);
   assert.equal(missingStatus.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await missingStatus.json(), { state: 'not_found' });
+  assert.deepEqual(await missingStatus.json(), { success: true, data: { state: 'not_found' } });
 
   const createdResponse = await post(requestId, payload);
   assert.equal(createdResponse.status, 201);
-  const created = await createdResponse.json() as { id: number; idempotent_replay?: boolean };
+  const createdEnvelope = await createdResponse.json() as { success: boolean; message: string; data: { id: number; idempotent_replay?: boolean } };
+  assert.equal(createdEnvelope.success, true);
+  assert.equal(createdEnvelope.message, '公告创建成功');
+  const created = createdEnvelope.data;
   assert.equal(created.idempotent_replay, false);
 
   const replayResponse = await post(requestId, payload);
   assert.equal(replayResponse.status, 200);
-  const replay = await replayResponse.json() as { id: number; idempotent_replay?: boolean };
+  const replayEnvelope = await replayResponse.json() as { success: boolean; data: { id: number; idempotent_replay?: boolean } };
+  assert.equal(replayEnvelope.success, true);
+  const replay = replayEnvelope.data;
   assert.equal(replay.id, created.id);
   assert.equal(replay.idempotent_replay, true);
   assert.equal(Number((await countByContent(payload.content))?.count), 1, 'same actor and payload never insert a second announcement');
 
   const committedStatus = await fetch(`${base}/create-request/${requestId}`, { headers: headers(adminId) });
-  assert.deepEqual(await committedStatus.json(), { state: 'committed', announcementId: created.id });
+  assert.deepEqual(await committedStatus.json(), { success: true, data: { state: 'committed', announcementId: created.id } });
 
   const changedPayload = await post(requestId, { ...payload, content: '不能覆盖原请求' });
   assert.equal(changedPayload.status, 409, 'a request ID cannot authorize changed content');
+  assert.deepEqual(await changedPayload.json(), {
+    success: false,
+    error: '公告请求编号已用于其他内容，请先核实原请求状态。',
+    code: 'ANNOUNCEMENT_CREATE_REQUEST_CONFLICT',
+  });
   const otherActorReplay = await post(requestId, payload, secondAdminId);
   assert.equal(otherActorReplay.status, 409, 'a request ID cannot be replayed by another actor');
   const otherActorStatus = await fetch(`${base}/create-request/${requestId}`, { headers: headers(secondAdminId) });
-  assert.deepEqual(await otherActorStatus.json(), { state: 'conflict' }, 'status does not reveal another actor result');
+  assert.deepEqual(await otherActorStatus.json(), { success: true, data: { state: 'conflict' } }, 'status does not reveal another actor result');
 
   const deniedCreate = await post('c0122334-4556-4788-899a-bbccddeeff00', { content: '无权限公告' }, readerId);
   assert.equal(deniedCreate.status, 403, 'create retains system:announcement permission');
@@ -102,6 +112,7 @@ try {
   `);
   const failedLedger = await post('e0122334-4556-4788-899a-bbccddeeff00', { content: '台账失败应整体回滚' });
   assert.equal(failedLedger.status, 500);
+  assert.deepEqual(await failedLedger.json(), { success: false, code: 'INTERNAL_ERROR', message: '创建公告失败' });
   assert.equal(Number((await countByContent('台账失败应整体回滚'))?.count), 0, 'ledger failure rolls back the announcement row');
   await database.execute('DROP TRIGGER reject_announcement_request_key');
 
@@ -112,9 +123,14 @@ try {
   const deleted = await fetch(`${base}/${created.id}`, { method: 'DELETE', headers: headers(adminId) });
   assert.equal(deleted.status, 200);
   const deletedStatus = await fetch(`${base}/create-request/${requestId}`, { headers: headers(adminId) });
-  assert.deepEqual(await deletedStatus.json(), { state: 'deleted' }, 'deleted announcements retain a request tombstone');
+  assert.deepEqual(await deletedStatus.json(), { success: true, data: { state: 'deleted' } }, 'deleted announcements retain a request tombstone');
   const deletedReplay = await post(requestId, payload);
   assert.equal(deletedReplay.status, 410, 'late replay cannot resurrect an intentionally deleted announcement');
+  assert.deepEqual(await deletedReplay.json(), {
+    success: false,
+    error: '该请求对应的公告已删除，不会因为重试而重新创建。',
+    code: 'ANNOUNCEMENT_CREATE_REQUEST_DELETED',
+  });
   assert.equal(Number((await countByContent(payload.content))?.count), 0);
 
   assert.equal((await database.queryOne<{ quick_check: string }>('PRAGMA quick_check'))?.quick_check, 'ok');

@@ -2,13 +2,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
 import { createAsyncRouter } from '../../api/middleware/async-router.js';
 import { requestErrorHandler } from '../../api/middleware/request-error-handler.js';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
-// 必须在导入 app 之前设置，与项目其他后端测试保持一致
-process.env.JWT_SECRET = 'error-response-http-contract-test-secret';
-const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-error-http-'));
-process.env.XMT_DB_PATH = path.join(tempDirectory, 'test.db');
+test('HTTP error responses redact internals and retain safe recovery messages', async () => withSanitizedTestEnvironment(async () => {
+  let tempDirectory = '';
+  let closeDatabase: (() => void | Promise<void>) | undefined;
+  let server: Server | undefined;
+  try {
+    // 必须在导入 app 之前设置，与项目其他后端测试保持一致
+    process.env.JWT_SECRET = 'error-response-http-contract-test-secret';
+    tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-error-http-'));
+    process.env.XMT_DB_PATH = path.join(tempDirectory, 'test.db');
+    process.env.DOUYIN_CLIENT_KEY = '';
+    process.env.DOUYIN_REDIRECT_URI = '';
 
 /**
  * HTTP 层契约测试。
@@ -21,9 +31,14 @@ process.env.XMT_DB_PATH = path.join(tempDirectory, 'test.db');
  * 无法发现"中间件被误删/路由挪出 /api 前缀"这类问题——那种情况下单测全绿而 SQL 已泄露。
  * 本测试直接打真实 HTTP 请求，守护的正是这层真正的防护。
  */
-const { default: app } = await import('../../api/app.js');
-const { queryOne } = await import('../../api/database/utils.js');
-const { closeDatabase } = await import('../../api/database/db.js');
+    const [{ default: app }, databaseUtils, databaseModule, permissions] = await Promise.all([
+      import('../../api/app.js'),
+      import('../../api/database/utils.js'),
+      import('../../api/database/db.js'),
+      import('../../api/middleware/permissions.js'),
+    ]);
+    const { queryOne, execute, executeInsert } = databaseUtils;
+    closeDatabase = databaseModule.closeDatabase;
 
 const PROBE_TABLE = 'no_such_table_for_http_contract';
 const PROBE_PARAM = 'super-secret-binding-value';
@@ -55,11 +70,183 @@ const errorHandlerIndex = stack.findIndex((layer) =>
 assert(errorHandlerIndex >= 0, '真实 app 应挂载统一请求错误中间件');
 stack.splice(errorHandlerIndex, 0, routerLayer);
 
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', () => resolve()));
-const port = (server.address() as { port: number }).port;
+    server = app.listen(0, '127.0.0.1');
+    const activeServer = server;
+    await new Promise<void>((resolve, reject) => {
+      activeServer.once('listening', resolve);
+      activeServer.once('error', reject);
+    });
+const port = (activeServer.address() as { port: number }).port;
 
-try {
+  const privateReadPaths = [
+    '/api/analytics/monthly',
+    '/api/announcements',
+    '/api/auth/me',
+    '/api/backup/list',
+    '/api/calendar',
+    '/api/permissions/my',
+    '/api/pomodoro/stats',
+    '/api/roles',
+    '/api/productions/1/material-draft',
+    '/api/resources',
+    '/api/resource-center/resources',
+    '/api/templates',
+    '/api/anonymous-feedback',
+    '/api/admin/anonymous-feedback',
+    '/api/topics',
+    '/api/douyin/accounts',
+    '/api/inspirations',
+    '/api/system-settings',
+    '/api/retrospectives/templates',
+    '/api/workflow-templates',
+    '/api/workflow/production',
+    '/api/v1/auth-rollout/status',
+  ];
+  for (const pathname of privateReadPaths) {
+    const privateReadResponse = await fetch(`http://127.0.0.1:${port}${pathname}`);
+    assert.equal(privateReadResponse.status, 401, `${pathname} must remain behind authentication`);
+    assert.equal(privateReadResponse.headers.get('cache-control'), 'no-store', `${pathname} auth failures must not be cached`);
+  }
+
+  const { signToken } = await import('../../api/utils/jwt.js');
+  const legacyAuthDatabaseFailure = await fetch(`http://127.0.0.1:${port}/api/auth/me`, {
+    headers: { authorization: `Bearer ${signToken({ userId: 991 })}` },
+  });
+  assert.equal(legacyAuthDatabaseFailure.status, 500, 'database failures during authentication remain server errors');
+  assert.equal(legacyAuthDatabaseFailure.headers.get('cache-control'), 'no-store');
+  const legacyAuthDatabaseFailureBody = await legacyAuthDatabaseFailure.json() as { code?: string; message?: string; error?: unknown };
+  assert.equal(legacyAuthDatabaseFailureBody.code, 'INTERNAL_ERROR');
+  assert.equal(legacyAuthDatabaseFailureBody.error, undefined, 'authentication database details are not returned');
+
+  const v1AuthDatabaseFailure = await fetch(`http://127.0.0.1:${port}/api/v1/auth-rollout/status`, {
+    headers: { authorization: `Bearer ${signToken({ userId: 991 })}` },
+  });
+  assert.equal(v1AuthDatabaseFailure.status, 500, 'v1 authentication database failures remain server errors');
+  assert.equal(v1AuthDatabaseFailure.headers.get('cache-control'), 'no-store');
+  const v1AuthDatabaseFailureBody = await v1AuthDatabaseFailure.json() as { success?: boolean; error?: { code?: string; message?: string } };
+  assert.equal(v1AuthDatabaseFailureBody.success, false);
+  assert.equal(v1AuthDatabaseFailureBody.error?.code, 'INTERNAL_ERROR', JSON.stringify(v1AuthDatabaseFailureBody));
+  assert.equal(v1AuthDatabaseFailureBody.error?.message, '暂时无法完成操作，请稍后重试。');
+
+  await databaseModule.initDatabase();
+  const adminId = await executeInsert(
+    'INSERT INTO users(username,password,role,name,enabled) VALUES(?,?,?,?,1)',
+    ['douyin-envelope-admin', 'unused', 'admin', '抖音接口信封管理员'],
+  );
+  await execute('INSERT OR IGNORE INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code=?', [adminId, 'admin']);
+  permissions.clearPermissionCache();
+  const adminToken = signToken({ userId: adminId, username: 'douyin-envelope-admin', role: 'admin' });
+  const accountList = await fetch(`http://127.0.0.1:${port}/api/douyin/accounts`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(accountList.status, 200);
+  assert.match(accountList.headers.get('cache-control') || '', /no-store/i);
+  const accountListPayload = await accountList.json() as { success?: boolean; data?: unknown };
+  assert.equal(accountListPayload.success, true);
+  assert.deepEqual(accountListPayload.data, []);
+
+  const resourceList = await fetch(`http://127.0.0.1:${port}/api/resource-center/resources?page=1&page_size=10`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(resourceList.status, 200);
+  assert.equal(resourceList.headers.get('cache-control'), 'no-store');
+  const resourceListPayload = await resourceList.json() as {
+    success?: boolean;
+    data?: unknown;
+    pagination?: { page?: number; limit?: number; total?: number; page_size?: number; total_pages?: number };
+  };
+  assert.equal(resourceListPayload.success, true);
+  assert.deepEqual(resourceListPayload.data, []);
+  assert.deepEqual(resourceListPayload.pagination, {
+    page: 1,
+    limit: 10,
+    total: 0,
+    page_size: 10,
+    total_pages: 0,
+  }, 'standard pagination and legacy client fields are available together');
+
+  const workflowList = await fetch(`http://127.0.0.1:${port}/api/workflow/production`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(workflowList.status, 200);
+  assert.equal(workflowList.headers.get('cache-control'), 'no-store');
+  const workflowListPayload = await workflowList.json() as { success?: boolean; data?: unknown; total?: number };
+  assert.equal(workflowListPayload.success, true);
+  assert.deepEqual(workflowListPayload.data, [], 'legacy array list is wrapped as data');
+
+  const workflowPaginatedList = await fetch(`http://127.0.0.1:${port}/api/workflow/production?page=1&limit=10`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(workflowPaginatedList.status, 200);
+  const workflowPaginatedPayload = await workflowPaginatedList.json() as {
+    success?: boolean;
+    data?: unknown;
+    pagination?: { total?: number; page?: number; limit?: number };
+  };
+  assert.equal(workflowPaginatedPayload.success, true);
+  assert.deepEqual(workflowPaginatedPayload.data, []);
+  assert.deepEqual(workflowPaginatedPayload.pagination, { total: 0, page: 1, limit: 10 });
+
+  const workflowInvalidSearch = await fetch(`http://127.0.0.1:${port}/api/workflow/production?search=a`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(workflowInvalidSearch.status, 400);
+  const workflowInvalidSearchPayload = await workflowInvalidSearch.json() as { success?: boolean; code?: string; message?: string; error?: string };
+  assert.equal(workflowInvalidSearchPayload.success, false);
+  assert.equal(workflowInvalidSearchPayload.code, 'VALIDATION_ERROR');
+  assert.equal(workflowInvalidSearchPayload.message, '搜索词至少需要 2 个字符');
+  assert.equal(workflowInvalidSearchPayload.error, '搜索词至少需要 2 个字符');
+
+  const missingWorkflowProduction = await fetch(`http://127.0.0.1:${port}/api/workflow/production/999999`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(missingWorkflowProduction.status, 404);
+  const missingWorkflowPayload = await missingWorkflowProduction.json() as { success?: boolean; code?: string; message?: string };
+  assert.equal(missingWorkflowPayload.success, false);
+  assert.equal(missingWorkflowPayload.code, 'RESOURCE_NOT_FOUND');
+  assert.equal(missingWorkflowPayload.message, '创作记录不存在');
+
+  const invalidResourceSearch = await fetch(`http://127.0.0.1:${port}/api/resource-center/search`, {
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(invalidResourceSearch.status, 400);
+  const invalidResourceSearchPayload = await invalidResourceSearch.json() as { success?: boolean; code?: string; message?: string; error?: string };
+  assert.equal(invalidResourceSearchPayload.success, false);
+  assert.equal(invalidResourceSearchPayload.code, 'VALIDATION_ERROR');
+  assert.equal(invalidResourceSearchPayload.message, 'keyword 不能为空');
+  assert.equal(invalidResourceSearchPayload.error, 'keyword 不能为空');
+
+  for (const [method, endpoint] of [['GET', '/api/douyin/oauth/url'], ['GET', '/api/douyin/auth/url'], ['POST', '/api/douyin/accounts/bind']] as const) {
+    const unavailable = await fetch(`http://127.0.0.1:${port}${endpoint}`, {
+      method,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(unavailable.status, 503, `${method} ${endpoint} remains retryable`);
+    const body = await unavailable.json() as { success?: boolean; code?: string; message?: string };
+    assert.equal(body.success, false);
+    assert.equal(body.code, 'DOUYIN_AUTH_UNAVAILABLE');
+    assert.equal(body.message, '抖音授权服务暂不可用');
+    assert(!JSON.stringify(body).includes('DOUYIN_REDIRECT_URI'));
+  }
+
+  const missingDouyinAccount = await fetch(`http://127.0.0.1:${port}/api/douyin/accounts/999999`, {
+    method: 'DELETE',
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(missingDouyinAccount.status, 404);
+  const missingDouyinAccountBody = await missingDouyinAccount.json() as { success?: boolean; code?: string };
+  assert.equal(missingDouyinAccountBody.success, false);
+  assert.equal(missingDouyinAccountBody.code, 'RESOURCE_NOT_FOUND');
+
+  const retiredDouyinSync = await fetch(`http://127.0.0.1:${port}/api/douyin/sync`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${adminToken}` },
+  });
+  assert.equal(retiredDouyinSync.status, 410);
+  const retiredDouyinSyncBody = await retiredDouyinSync.json() as { success?: boolean; code?: string };
+  assert.equal(retiredDouyinSyncBody.success, false);
+  assert.equal(retiredDouyinSyncBody.code, 'ENDPOINT_DEPRECATED');
+
   const response = await fetch(`http://127.0.0.1:${port}/api/__error_contract_probe`);
   const body = await response.text();
 
@@ -116,10 +303,9 @@ try {
     assert.equal(JSON.stringify(oversizedResponseBody).includes('请求体'), false, '提示中不应出现请求体术语');
   }
 
-  console.log('错误响应 HTTP 层契约通过：SQL/参数未外泄，404/413 提示使用用户可读中文');
-
-} finally {
-  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
-  await closeDatabase();
-  fs.rmSync(tempDirectory, { recursive: true, force: true });
+  } finally {
+    if (server?.listening) await new Promise<void>((resolve, reject) => server?.close(error => error ? reject(error) : resolve()));
+    await closeDatabase?.();
+    if (tempDirectory) fs.rmSync(tempDirectory, { recursive: true, force: true });
 }
+}));

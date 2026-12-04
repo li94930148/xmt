@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import bcrypt from "bcrypt";
+import { readSystemRuntimeConfig } from '../config/system-runtime.js';
 import {
   execute,
   executeInsert,
@@ -24,7 +25,7 @@ const bindRecoverySecretPattern = /^[A-Za-z0-9_-]{43}$/;
 const bindResultReceiptLifetimeMs = 24 * 60 * 60_000;
 const bindingRecoveryUnavailable = () => Object.assign(new Error('绑定码安全恢复暂不可用，请联系管理员完成服务配置'), { statusCode: 503 });
 const bindingRecoveryKey = () => {
-  const encoded = process.env.XMT_CREATOR_AGENT_BINDING_KEY_V1 || '';
+  const encoded = readSystemRuntimeConfig().creatorAgentBindingKeyV1;
   const decoded = Buffer.from(encoded, 'base64');
   if (decoded.byteLength !== 32 || decoded.toString('base64') !== encoded) throw bindingRecoveryUnavailable();
   return decoded;

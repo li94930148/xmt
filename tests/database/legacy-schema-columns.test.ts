@@ -79,6 +79,18 @@ describe('legacy database schema compatibility columns', () => {
 
     await expect(ensureLegacySchemaColumns(failingClient, 'resources')).rejects.toBe(expectedError);
   });
+
+  it('surfaces creator-agent compatibility ALTER failures instead of treating them as existing columns', async () => {
+    await client.execute('CREATE TABLE creator_agents (id INTEGER PRIMARY KEY, token_hash TEXT NOT NULL)');
+    const expectedError = new Error('simulated creator-agent schema ALTER failure');
+    const failingClient = clientWithExecuteFailure(
+      client,
+      (sql) => sql.startsWith('ALTER TABLE creator_agents ADD COLUMN'),
+      expectedError,
+    );
+
+    await expect(ensureLegacySchemaColumns(failingClient, 'creator_agents')).rejects.toBe(expectedError);
+  });
 });
 
 function clientWithExecuteFailure(

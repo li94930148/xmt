@@ -1,3 +1,4 @@
+import { BJT_SQLITE_OFFSET_MODIFIER } from '../../../shared/time/index.js';
 import type { DatabaseMigration } from './types';
 
 /** Keep explicit, account-scoped feedback about data-backed topic suggestions. */
@@ -18,8 +19,8 @@ export const creatorTopicSuggestionFeedbackMigration: DatabaseMigration = {
       median_plays REAL NOT NULL CHECK(median_plays >= 0),
       baseline_median_plays REAL NOT NULL CHECK(baseline_median_plays >= 0),
       play_ratio REAL NOT NULL CHECK(play_ratio >= 0),
-      created_at DATETIME NOT NULL DEFAULT (datetime('now', '+8 hours')),
-      updated_at DATETIME NOT NULL DEFAULT (datetime('now', '+8 hours')),
+      created_at DATETIME NOT NULL DEFAULT (datetime('now', '${BJT_SQLITE_OFFSET_MODIFIER}')),
+      updated_at DATETIME NOT NULL DEFAULT (datetime('now', '${BJT_SQLITE_OFFSET_MODIFIER}')),
       UNIQUE(creator_account_id, user_id, suggestion_id, evidence_id)
     )`);
     await executor.execute(`CREATE INDEX IF NOT EXISTS idx_creator_topic_suggestion_feedback_summary

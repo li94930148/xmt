@@ -4,6 +4,8 @@ import { createIngestionJob, getIngestionJob, getSocialAccount, runSocialCollect
 import { markCredentialExpired } from './credentials.js';
 import { refreshIngestionHealth } from './ingestionHealthService.js';
 import { detectServerLogin } from './serverBrowserService.js';
+import { readSocialReviewRuntimeConfig } from '../../config/social-review-runtime.js';
+import { addBjtCalendarDays, dateKeyBjt, formatBjtDatabase, parseStoredBjt } from '../../../shared/time/index.js';
 
 const MAX_SCHEDULE_ATTEMPTS = 3;
 let schedulerTimer: NodeJS.Timeout | null = null;
@@ -20,10 +22,14 @@ export type SocialScheduledJob = {
 };
 
 function nextDailyRunAt(now = new Date()) {
-  const [date] = now.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).split(' ');
-  const next = new Date(`${date}T03:00:00+08:00`);
-  if (next <= now) next.setUTCDate(next.getUTCDate() + 1);
-  return next.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  const today = dateKeyBjt(now);
+  const todayRun = parseStoredBjt(today + ' 03:00:00');
+  if (!todayRun) throw new Error('无法计算北京时间定时任务日期');
+  const nextRun = todayRun <= now
+    ? parseStoredBjt(addBjtCalendarDays(today, 1) + ' 03:00:00')
+    : todayRun;
+  if (!nextRun) throw new Error('无法计算下次北京时间定时任务日期');
+  return formatBjtDatabase(nextRun);
 }
 
 function scheduleDto(row: Record<string, unknown>): SocialScheduledJob {
@@ -135,7 +141,7 @@ export async function runDueScheduledJobs(options: { dryRun?: boolean } = {}) {
 }
 
 export function startSocialIngestionScheduler() {
-  if (process.env.SOCIAL_INGESTION_SCHEDULER_ENABLED !== 'true' || schedulerTimer) return false;
+  if (!readSocialReviewRuntimeConfig().ingestionSchedulerEnabled || schedulerTimer) return false;
   const executeDue = async () => {
     try {
       await runDueScheduledJobs();

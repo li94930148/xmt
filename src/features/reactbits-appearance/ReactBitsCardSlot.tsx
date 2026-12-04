@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react';
-import SpotlightCard from '@/components/reactbits/components/SpotlightCard/SpotlightCard';
-import GlassSurface from '@/components/reactbits/components/GlassSurface/GlassSurface';
+import { lazy, Suspense, type ReactNode } from 'react';
 import { useEffectiveReactBitsAppearanceConfig } from './ReactBitsAppearancePreviewContext';
+
+const SpotlightCard = lazy(() => import('@/components/reactbits/components/SpotlightCard/SpotlightCard'));
+const GlassSurface = lazy(() => import('@/components/reactbits/components/GlassSurface/GlassSurface'));
 
 export type CardSemantic = 'dashboard-metrics' | 'topic-card' | 'creator-profile' | 'content-highlight' | 'tool-panel' | 'ai-entry' | 'workflow-summary' | 'settings-panel' | 'report-card' | 'analytics-metric';
 const warned = new Set<string>();
@@ -16,6 +17,6 @@ export function ReactBitsCardSlot({ children, semantic, className = '' }: { chil
   // GlassSurface centers its immediate children. Report cards contain several
   // stacked panels, so give that surface one full-width flow wrapper instead
   // of letting the panels become flex-row siblings on wide screens.
-  if (supported === 'glass') return <GlassSurface className={className} width="100%" height="auto" borderRadius={16} backgroundOpacity={0.14}>{semantic === 'report-card' ? <div className={`w-full ${className}`}>{children}</div> : children}</GlassSurface>;
-  return <SpotlightCard className={className} spotlightColor="rgb(var(--xmt-cyan-rgb) / 0.18)">{children}</SpotlightCard>;
+  if (supported === 'glass') return <Suspense fallback={<div className={className}>{children}</div>}><GlassSurface className={className} width="100%" height="auto" borderRadius={16} backgroundOpacity={0.14}>{semantic === 'report-card' ? <div className={`w-full ${className}`}>{children}</div> : children}</GlassSurface></Suspense>;
+  return <Suspense fallback={<div className={className}>{children}</div>}><SpotlightCard className={className} spotlightColor="rgb(var(--xmt-cyan-rgb) / 0.18)">{children}</SpotlightCard></Suspense>;
 }

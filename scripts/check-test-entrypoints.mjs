@@ -1,16 +1,40 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { listSourceFiles, validateTestEntrypointClassification } from './test-entrypoint-classification.mjs';
 
-const root = new URL('../', import.meta.url);
-const { scripts } = JSON.parse(fs.readFileSync(new URL('package.json', root), 'utf8'));
-const missing = [];
-let checked = 0;
-for (const [name, command] of Object.entries(scripts)) {
-  if (!name.startsWith('test:')) continue;
-  for (const [file] of command.matchAll(/(?:tests|scripts)\/[\w./-]+\.(?:[cm]?[jt]s|tsx)\b/g)) {
-    checked++;
-    if (!fs.existsSync(new URL(file, root))) missing.push(`${name}: ${file}`);
-  }
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const { scripts } = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+const manifest = JSON.parse(fs.readFileSync(path.join(root, 'scripts/test-entrypoint-classification.json'), 'utf8'));
+const workflowText = fs.readFileSync(path.join(root, '.github/workflows/ci.yml'), 'utf8');
+const vitestConfigText = fs.readFileSync(path.join(root, 'vitest.config.ts'), 'utf8');
+
+const result = validateTestEntrypointClassification({
+  scripts,
+  manifest,
+  workflowText,
+  vitestConfigText,
+  fileExists: (file) => fs.existsSync(path.join(root, file)),
+});
+
+assert.deepEqual(result.errors, [], `测试入口分类门禁失败：\n${result.errors.join('\n')}`);
+
+const referencedFiles = new Set();
+for (const entry of result.entries) {
+  const command = scripts[entry.name];
+  for (const file of listSourceFiles(command)) referencedFiles.add(file);
 }
-assert.deepEqual(missing, [], `测试入口不存在：\n${missing.join('\n')}`);
-console.log(`测试入口检查通过：${checked} 个文件`);
+
+const categories = Object.entries(result.summary.categoryCounts)
+  .sort(([left], [right]) => left.localeCompare(right))
+  .map(([category, count]) => `${category}=${count}`)
+  .join(', ');
+const manualEntries = result.entries
+  .filter((entry) => entry.execution?.mode === 'manual')
+  .map((entry) => entry.name)
+  .sort();
+
+console.log(`测试入口分类通过：test ${result.summary.testScripts}，smoke ${result.summary.smokeScripts}；${categories}。`);
+console.log(`Vitest include ${result.summary.vitestIncludedFiles} 个文件；已核对 ${referencedFiles.size} 个唯一脚本引用路径；人工/独立环境保留 ${manualEntries.length} 项。`);
+console.log(`人工/独立环境类别：${[...new Set(result.entries.filter((entry) => entry.execution?.mode === 'manual').map((entry) => entry.category))].sort().join(', ')}。`);

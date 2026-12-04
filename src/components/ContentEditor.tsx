@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef } from 'react';
 import Editor, { type EditorCommandHandle } from './editor/Editor';
-import RichTextEditor from './RichTextEditor';
 import { useAuthStore } from '../store';
 import { useSocket } from '../hooks/useSocket';
 import { useCollaborativeDocument } from '../collaboration/yjs/useCollaborativeDocument';
@@ -18,6 +17,8 @@ import {
 } from '../editor/contracts/contentEditorAdapter';
 import { RuntimeHandleBridge } from '../editor/runtime/RuntimeHandleBridge';
 import { ReactBitsPageScene } from '../features/reactbits-appearance/slots/ReactBitsPageScene';
+
+const LegacyRichTextEditor = lazy(() => import('./RichTextEditor'));
 
 export type ContentEditorMode = 'rich' | 'legacy' | 'readonly';
 export type { EditorCommandHandle };
@@ -238,13 +239,15 @@ export default function ContentEditor({
     return (
       <ReactBitsPageScene page="editor" className="!isolate" fallbackClassName="bg-transparent">
       <div className={className} style={wrapperStyle}>
-        <RichTextEditor
-          value={value}
-          onChange={onChange}
-          readOnly={resolvedReadOnly}
-          placeholder={placeholder}
-          ariaLabel={resolvedAriaLabel}
-        />
+        <Suspense fallback={<div role="status" className="px-4 py-3 text-sm text-studio-text-secondary">正在加载编辑器…</div>}>
+          <LegacyRichTextEditor
+            value={value}
+            onChange={onChange}
+            readOnly={resolvedReadOnly}
+            placeholder={placeholder}
+            ariaLabel={resolvedAriaLabel}
+          />
+        </Suspense>
       </div>
       </ReactBitsPageScene>
     );

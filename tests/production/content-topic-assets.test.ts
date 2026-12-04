@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('topic content assets preserve scopes, permissions, and pagination', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-content-topic-assets-'));
 process.env.XMT_DB_PATH = path.join(directory, 'assets.db');
 process.env.JWT_SECRET = 'content-topic-assets-test-secret';
@@ -124,21 +128,32 @@ const outsiderHeaders = { Authorization: `Bearer ${signToken({ userId: outsiderI
 
 try {
   const topicResourceUrl = `http://127.0.0.1:${address.port}/api/topics/${topicId}/resources`;
+  const topicDimensionsUrl = `http://127.0.0.1:${address.port}/api/topics/${topicId}/asset-dimensions`;
   const assertNoStore = (response: Response) => assert.match(response.headers.get('cache-control') || '', /no-store/i);
   const unauthenticatedTopicResources = await fetch(topicResourceUrl);
   assert.equal(unauthenticatedTopicResources.status, 401);
   assertNoStore(unauthenticatedTopicResources);
+  assert.deepEqual(await unauthenticatedTopicResources.json(), {
+    success: false, error: '未登录', message: '未登录', code: 'AUTH_REQUIRED',
+  });
   const forbiddenTopicResources = await fetch(`http://127.0.0.1:${address.port}/api/topics/${hiddenTopicId}/resources`, { headers: ownerHeaders });
   assert.equal(forbiddenTopicResources.status, 403, 'topic visibility remains enforced for resource links');
   assertNoStore(forbiddenTopicResources);
+  assert.deepEqual(await forbiddenTopicResources.json(), {
+    success: false, error: '无权查看该选题', message: '无权查看该选题', code: 'PERMISSION_DENIED',
+  });
   const missingTopicResources = await fetch(`http://127.0.0.1:${address.port}/api/topics/999999/resources`, { headers: ownerHeaders });
   assert.equal(missingTopicResources.status, 404, 'missing topics remain hidden behind the existing response');
   assertNoStore(missingTopicResources);
+  assert.deepEqual(await missingTopicResources.json(), {
+    success: false, error: '选题不存在', message: '选题不存在', code: 'RESOURCE_NOT_FOUND',
+  });
   const initialTopicResources = await fetch(topicResourceUrl, { headers: ownerHeaders });
   assert.equal(initialTopicResources.status, 200);
   assertNoStore(initialTopicResources);
-  const initialTopicResourceIds = ((await initialTopicResources.json() as { data: Array<{ id: number }> }).data)
-    .map((resource) => resource.id);
+  const initialTopicResourcesPayload = await initialTopicResources.json() as { success: boolean; data: Array<{ id: number }> };
+  assert.equal(initialTopicResourcesPayload.success, true);
+  const initialTopicResourceIds = initialTopicResourcesPayload.data.map((resource) => resource.id);
   assert.deepEqual(initialTopicResourceIds, [directlyLinked], 'the cache contract keeps the existing visible resource scope');
   const topicMutationHeaders = { ...ownerHeaders, 'Content-Type': 'application/json' };
   await execute(`
@@ -154,6 +169,8 @@ try {
   assert.equal(failedTopicRelationAdd.status, 500, 'audit failure is not mislabeled as an existing relation');
   const failedAddPayload = await failedTopicRelationAdd.json() as { message?: string };
   assert.equal(String(failedAddPayload.message || '').includes('simulated topic relation audit failure'), false, 'database failure text is not exposed');
+  assert.equal((failedAddPayload as { success?: boolean }).success, false);
+  assert.equal((failedAddPayload as { code?: string }).code, 'INTERNAL_ERROR');
   assert.equal((await queryOne<{ count: number }>(`
     SELECT COUNT(*) AS count FROM resource_relations
     WHERE resource_id = ? AND target_type = 'topic' AND target_id = ? AND relation_type = 'reference'
@@ -165,11 +182,15 @@ try {
     body: JSON.stringify({ resource_id: topicMutationResource }),
   });
   assert.equal(topicRelationAdd.status, 201);
+  const topicRelationAddPayload = await topicRelationAdd.json() as { success: boolean; data: { message: string; id: number } };
+  assert.equal(topicRelationAddPayload.success, true);
+  assert.equal(topicRelationAddPayload.data.message, '资料关联成功');
   const duplicateTopicRelationAdd = await fetch(topicResourceUrl, {
     method: 'POST', headers: topicMutationHeaders,
     body: JSON.stringify({ resource_id: topicMutationResource }),
   });
   assert.equal(duplicateTopicRelationAdd.status, 409, 'a real unique relation conflict keeps the duplicate response');
+  assert.equal((await duplicateTopicRelationAdd.json() as { code: string }).code, 'CONFLICT');
   const topicRelationCount = await queryOne<{ count: number }>(`
     SELECT COUNT(*) AS count FROM resource_relations
     WHERE resource_id = ? AND target_type = 'topic' AND target_id = ? AND relation_type = 'reference'
@@ -189,6 +210,8 @@ try {
   assert.equal(failedTopicRelationRemove.status, 500, 'failed relation removal returns an internal error');
   const failedRemovePayload = await failedTopicRelationRemove.json() as { message?: string };
   assert.equal(String(failedRemovePayload.message || '').includes('simulated topic relation removal audit failure'), false, 'database failure text is not exposed');
+  assert.equal((failedRemovePayload as { success?: boolean }).success, false);
+  assert.equal((failedRemovePayload as { code?: string }).code, 'INTERNAL_ERROR');
   assert.equal((await queryOne<{ count: number }>(`
     SELECT COUNT(*) AS count FROM resource_relations
     WHERE resource_id = ? AND target_type = 'topic' AND target_id = ? AND relation_type = 'reference'
@@ -196,19 +219,26 @@ try {
   await execute('DROP TRIGGER reject_topic_relation_remove_audit');
   const topicRelationRemove = await fetch(topicResourceDeleteUrl, { method: 'DELETE', headers: ownerHeaders });
   assert.equal(topicRelationRemove.status, 200);
+  const topicRelationRemovePayload = await topicRelationRemove.json() as { success: boolean; data: { message: string } };
+  assert.equal(topicRelationRemovePayload.success, true);
+  assert.equal(topicRelationRemovePayload.data.message, '资料关联已解除');
   assert.equal((await queryOne<{ count: number }>(`
     SELECT COUNT(*) AS count FROM resource_audit_logs WHERE resource_id = ? AND action IN ('relation_add', 'relation_remove')
   `, [topicMutationResource]))?.count, 2, 'successful link and unlink each leave one matching audit entry');
 
   const ownerResponse = await fetch(endpoint, { headers: ownerHeaders });
   assert.equal(ownerResponse.status, 200);
+  assertNoStore(ownerResponse);
   const ownerPayload = await ownerResponse.json() as {
+    success: boolean;
     data: Array<Record<string, unknown>>;
-    pagination: { total: number };
+    pagination: { page: number; limit: number; page_size: number; total: number; total_pages: number };
     analytics_visible: boolean;
     available_dimensions: Array<{ dimension_type: string; value: string }>;
     dimension_coverage: { visible_topics_total: number; registered_topic_counts: Record<string, number> };
   };
+  assert.equal(ownerPayload.success, true);
+  assert.deepEqual(ownerPayload.pagination, { page: 1, limit: 20, page_size: 20, total: 3, total_pages: 1 });
   assert.equal(ownerPayload.pagination.total, 3, 'foreign topics are not included in the caller’s content asset index');
   assert.deepEqual(ownerPayload.dimension_coverage, {
     visible_topics_total: 3,
@@ -270,7 +300,9 @@ try {
     method: 'POST', headers: { ...ownerHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'city', value: '杭州' }),
   });
   assert.equal(addOlderCity.status, 201);
-  const cityPayload = await addCity.json() as { id: number };
+  const cityEnvelope = await addCity.json() as { success: boolean; data: { id: number; data: { id: number; type: string; value: string } } };
+  assert.equal(cityEnvelope.success, true);
+  const cityPayload = cityEnvelope.data;
   const addPerson = await fetch(`http://127.0.0.1:${address.port}/api/topics/${topicId}/asset-dimensions`, {
     method: 'POST', headers: { ...ownerHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'person', value: '李师傅' }),
   });
@@ -283,9 +315,11 @@ try {
     method: 'POST', headers: { ...ownerHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'city', value: '苏州' }),
   });
   assert.equal(addSecondCityToSameTopic.status, 201);
-  const readTopicDimensions = await fetch(`http://127.0.0.1:${address.port}/api/topics/${topicId}/asset-dimensions`, { headers: ownerHeaders });
-  const topicDimensionsPayload = await readTopicDimensions.json() as { data: Array<{ type: string; value: string; created_by: number }> };
+  const readTopicDimensions = await fetch(topicDimensionsUrl, { headers: ownerHeaders });
+  const topicDimensionsPayload = await readTopicDimensions.json() as { success: boolean; data: Array<{ type: string; value: string; created_by: number }> };
+  assert.equal(topicDimensionsPayload.success, true);
   assert.equal(readTopicDimensions.status, 200);
+  assertNoStore(readTopicDimensions);
   assert.deepEqual(topicDimensionsPayload.data.map(({ type, value }) => ({ type, value })), [
     { type: 'city', value: '杭州' },
     { type: 'city', value: '苏州' },
@@ -297,10 +331,12 @@ try {
     method: 'POST', headers: { ...ownerHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'city', value: ' 杭州 ' }),
   });
   assert.equal(duplicateCity.status, 409, 'normalization prevents duplicate whitespace variants');
+  assert.equal((await duplicateCity.json() as { code: string }).code, 'CONFLICT');
   const invalidDimension = await fetch(`http://127.0.0.1:${address.port}/api/topics/${topicId}/asset-dimensions`, {
     method: 'POST', headers: { ...ownerHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'city', value: 'x'.repeat(81) }),
   });
   assert.equal(invalidDimension.status, 400);
+  assert.equal((await invalidDimension.json() as { code: string }).code, 'VALIDATION_ERROR');
 
   const dimensionFiltered = await fetch(`${endpoint}?dimension_type=city&dimension_value=%E6%9D%AD%E5%B7%9E`, { headers: ownerHeaders });
   const dimensionPayload = await dimensionFiltered.json() as {
@@ -328,8 +364,21 @@ try {
     dimension_type: 'city', value: '杭州', topic_count: 2, production_count: 1, resource_count: 2, shooting_count: 1, publishing_count: 2,
   }, 'dimension summaries preserve the true per-publication count without joining or collapsing by platform');
 
-  const forbiddenDimensionView = await fetch(`http://127.0.0.1:${address.port}/api/topics/${topicId}/asset-dimensions`, { headers: outsiderHeaders });
+  const unauthenticatedDimensions = await fetch(topicDimensionsUrl);
+  assert.equal(unauthenticatedDimensions.status, 401, 'dimension reads remain authenticated');
+  assertNoStore(unauthenticatedDimensions);
+  const forbiddenDimensionView = await fetch(topicDimensionsUrl, { headers: outsiderHeaders });
   assert.equal(forbiddenDimensionView.status, 403, 'topic visibility is checked before returning dimension metadata');
+  assertNoStore(forbiddenDimensionView);
+  const permissionDeniedDimensions = await fetch(topicDimensionsUrl, { headers: resourceOnlyHeaders });
+  assert.equal(permissionDeniedDimensions.status, 403, 'topic:view remains required for dimension reads');
+  assertNoStore(permissionDeniedDimensions);
+  const invalidDimensionsId = await fetch('http://127.0.0.1:' + address.port + '/api/topics/not-an-id/asset-dimensions', { headers: ownerHeaders });
+  assert.equal(invalidDimensionsId.status, 400);
+  assertNoStore(invalidDimensionsId);
+  const missingDimensionsTopic = await fetch('http://127.0.0.1:' + address.port + '/api/topics/999999/asset-dimensions', { headers: ownerHeaders });
+  assert.equal(missingDimensionsTopic.status, 404);
+  assertNoStore(missingDimensionsTopic);
   const forbiddenDimensionEdit = await fetch(`http://127.0.0.1:${address.port}/api/topics/${hiddenTopicId}/asset-dimensions`, {
     method: 'POST', headers: { ...outsiderHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'city', value: '绍兴' }),
   });
@@ -347,17 +396,23 @@ try {
 
   const removeCity = await fetch(`http://127.0.0.1:${address.port}/api/topics/${topicId}/asset-dimensions/${cityPayload.id}`, { method: 'DELETE', headers: ownerHeaders });
   assert.equal(removeCity.status, 200);
+  const removeCityEnvelope = await removeCity.json() as { success: boolean; data: { message: string } };
+  assert.equal(removeCityEnvelope.success, true);
+  assert.equal(removeCityEnvelope.data.message, '维度已移除');
   const dimensionHistory = await queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM topic_history WHERE topic_id = ? AND action IN ('asset_dimension_added', 'asset_dimension_removed')`, [topicId]);
   assert.equal(Number(dimensionHistory?.count), 5, 'dimension changes are recorded in topic history');
 
   const searchResponse = await fetch(`${endpoint}?keyword=%E6%97%A7%E5%9F%8E&page=1&page_size=1`, { headers: ownerHeaders });
   const searchPayload = await searchResponse.json() as {
     data: Array<{ title: string }>;
-    pagination: { total: number; page_size: number };
+    success: boolean;
+    pagination: { limit: number; total: number; page_size: number };
     dimension_coverage: { visible_topics_total: number; registered_topic_counts: Record<string, number> };
   };
   assert.equal(searchResponse.status, 200);
+  assert.equal(searchPayload.success, true);
   assert.equal(searchPayload.pagination.total, 1);
+  assert.equal(searchPayload.pagination.limit, 1);
   assert.equal(searchPayload.pagination.page_size, 1);
   assert.equal(searchPayload.data[0]?.title, '旧城早餐主题');
   assert.deepEqual(searchPayload.dimension_coverage, {
@@ -366,8 +421,9 @@ try {
   }, 'keyword search does not narrow the account-wide dimension coverage counts');
 
   const secondPageResponse = await fetch(`${endpoint}?page=2&page_size=1`, { headers: ownerHeaders });
-  const secondPagePayload = await secondPageResponse.json() as { data: Array<{ id: number }>; pagination: { total_pages: number } };
+  const secondPagePayload = await secondPageResponse.json() as { data: Array<{ id: number }>; pagination: { limit: number; total_pages: number } };
   assert.equal(secondPageResponse.status, 200);
+  assert.equal(secondPagePayload.pagination.limit, 1);
   assert.equal(secondPagePayload.pagination.total_pages, 3);
   assert.equal(secondPagePayload.data[0]?.id, olderTopicId, 'pagination is stable and does not repeat the first topic');
 
@@ -389,3 +445,6 @@ try {
   await closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

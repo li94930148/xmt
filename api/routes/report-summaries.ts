@@ -1,17 +1,16 @@
-import express, { type Request, type Response } from 'express';
+import type { Request, Response } from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
 import { ReportSummaryUpdateBaseConflictError, ReportSummaryUpdateRequestConflictError, ReportSummaryUpdateTargetMissingError, createReportSummaryBaseFingerprint, getReportSummaryUpdateRequestStatus, updateReportSummaryWithRequest, type ReportSummaryTarget, type ReportSummaryWriteValues } from '../services/reportSummaryUpdate.js';
 import { authenticate } from '../middleware/auth.js';
+import { noStoreResponse } from '../middleware/no-store.js';
 import { beijingNow, execute, queryAll, queryOne } from '../database/utils.js';
-import { sendSafeServerError } from '../utils/response.js';
+import { sendCompatibleApiError, sendError, sendSafeServerError, sendSuccess } from '../utils/response.js';
+import { yearMonthBjt } from '../../shared/time/index.js';
 
 const router = createAsyncRouter();
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256_FINGERPRINT_PATTERN = /^[0-9a-f]{64}$/i;
-router.use(['/monthly/requests/:requestId', '/yearly/requests/:requestId'], (_req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store');
-  next();
-});
+router.use(noStoreResponse);
 router.use(authenticate);
 
 class InvalidSummaryQueryError extends Error {
@@ -33,7 +32,7 @@ function isAdmin(user: NonNullable<Request['user']>) {
 
 function handle(error: unknown, res: Response) {
   if (error instanceof InvalidSummaryQueryError) {
-    return res.status(400).json({ success: false, message: error.message });
+    return sendCompatibleApiError(res, error.message, 400, 'VALIDATION_ERROR');
   }
   return sendSafeServerError(res, '总结请求失败，请稍后重试。', 'report-summaries', error);
 }
@@ -104,15 +103,16 @@ function mappedSummaryWithBaseline(actorId: number, kind: SummaryKind, target: R
 
 async function getRecord(req: Request, res: Response, kind: 'monthly' | 'yearly') {
   try {
-    const year = numberQuery(req, 'year', new Date().getFullYear());
-    const month = kind === 'monthly' ? numberQuery(req, 'month', new Date().getMonth() + 1) : null;
+    const current = yearMonthBjt();
+    const year = numberQuery(req, 'year', current.year);
+    const month = kind === 'monthly' ? numberQuery(req, 'month', current.month) : null;
     if (month && month > 12) throw new InvalidSummaryQueryError('month 不合法');
     const table = kind === 'monthly' ? 'monthly_summaries' : 'yearly_summaries';
     const where = kind === 'monthly' ? 'user_id = ? AND year = ? AND month = ?' : 'user_id = ? AND year = ?';
     const args = kind === 'monthly' ? [req.user!.id, year, month] : [req.user!.id, year];
     const row = await queryOne<Record<string, unknown>>(`SELECT * FROM ${table} WHERE ${where}`, args);
     const data = mappedSummaryWithBaseline(Number(req.user!.id), kind, summaryTarget(kind, year, month), row);
-    return res.json({ success: true, data });
+    return sendSuccess(res, data);
   } catch (error) {
     return handle(error, res);
   }
@@ -120,8 +120,9 @@ async function getRecord(req: Request, res: Response, kind: 'monthly' | 'yearly'
 
 async function saveRecord(req: Request, res: Response, kind: 'monthly' | 'yearly') {
   try {
-    const year = numberQuery(req, 'year', new Date().getFullYear());
-    const month = kind === 'monthly' ? numberQuery(req, 'month', new Date().getMonth() + 1) : null;
+    const current = yearMonthBjt();
+    const year = numberQuery(req, 'year', current.year);
+    const month = kind === 'monthly' ? numberQuery(req, 'month', current.month) : null;
     if (month && month > 12) throw new InvalidSummaryQueryError('month 不合法');
     const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
       ? req.body as Record<string, unknown>
@@ -131,43 +132,42 @@ async function saveRecord(req: Request, res: Response, kind: 'monthly' | 'yearly
     const rawClientRequestId = body.client_request_id;
     const clientRequestId = typeof rawClientRequestId === 'string' ? rawClientRequestId.trim().toLowerCase() : '';
     if (hasClientRequestId && (typeof rawClientRequestId !== 'string' || !UUID_PATTERN.test(clientRequestId))) {
-      return res.status(400).json({ success: false, message: '总结更新请求编号无效' });
+      return sendCompatibleApiError(res, '总结更新请求编号无效', 400, 'VALIDATION_ERROR');
     }
     const values = summaryWriteValues(kind, body);
     if (hasClientRequestId) {
       const rawBaseFingerprint = body.base_fingerprint;
       if (typeof rawBaseFingerprint !== 'string' || !SHA256_FINGERPRINT_PATTERN.test(rawBaseFingerprint)) {
-        return res.status(400).json({ success: false, message: '总结原内容指纹无效' });
+        return sendCompatibleApiError(res, '总结原内容指纹无效', 400, 'VALIDATION_ERROR');
       }
       try {
         const updated = await updateReportSummaryWithRequest(
           Number(req.user!.id), target, values, clientRequestId, rawBaseFingerprint,
         );
-        return res.json({
-          success: true,
-          data: {
+        return sendSuccess(res, {
             ...mapSummaryRow(kind, updated.result.row),
             baseline_fingerprint: updated.result.baseline_fingerprint,
-          },
         });
       } catch (error) {
         if (error instanceof ReportSummaryUpdateBaseConflictError) {
-          return res.status(409).json({
-            success: false,
-            message: '总结内容已被其他操作更新，请重新加载后再提交。',
-            code: 'REPORT_SUMMARY_UPDATE_BASE_CONFLICT',
-            base_fingerprint: error.currentFingerprint,
-          });
+          return sendCompatibleApiError(
+            res,
+            '总结内容已被其他操作更新，请重新加载后再提交。',
+            409,
+            'REPORT_SUMMARY_UPDATE_BASE_CONFLICT',
+            { base_fingerprint: error.currentFingerprint },
+          );
         }
         if (error instanceof ReportSummaryUpdateRequestConflictError) {
-          return res.status(409).json({
-            success: false,
-            message: '总结更新请求编号已用于其他内容或周期，请核实原请求状态。',
-            code: 'REPORT_SUMMARY_UPDATE_REQUEST_CONFLICT',
-          });
+          return sendCompatibleApiError(
+            res,
+            '总结更新请求编号已用于其他内容或周期，请核实原请求状态。',
+            409,
+            'REPORT_SUMMARY_UPDATE_REQUEST_CONFLICT',
+          );
         }
         if (error instanceof ReportSummaryUpdateTargetMissingError) {
-          return res.status(404).json({ success: false, message: '总结记录不存在' });
+          return sendCompatibleApiError(res, '总结记录不存在', 404, 'REPORT_SUMMARY_UPDATE_TARGET_MISSING');
         }
         throw error;
       }
@@ -194,7 +194,7 @@ async function saveRecord(req: Request, res: Response, kind: 'monthly' | 'yearly
     const where = kind === 'monthly' ? 'user_id = ? AND year = ? AND month = ?' : 'user_id = ? AND year = ?';
     const args = kind === 'monthly' ? [req.user!.id, year, month] : [req.user!.id, year];
     const saved = await queryOne<SummaryRow>(`SELECT * FROM ${table} WHERE ${where}`, args);
-    return res.json({ success: true, data: saved ? mapSummaryRow(kind, saved) : null });
+    return sendSuccess(res, saved ? mapSummaryRow(kind, saved) : null);
   } catch (error) {
     return handle(error, res);
   }
@@ -202,21 +202,24 @@ async function saveRecord(req: Request, res: Response, kind: 'monthly' | 'yearly
 
 async function getUpdateRequestStatus(req: Request, res: Response, kind: SummaryKind) {
   try {
-    const year = numberQuery(req, 'year', new Date().getFullYear());
-    const month = kind === 'monthly' ? numberQuery(req, 'month', new Date().getMonth() + 1) : null;
+    const current = yearMonthBjt();
+    const year = numberQuery(req, 'year', current.year);
+    const month = kind === 'monthly' ? numberQuery(req, 'month', current.month) : null;
     if (month && month > 12) throw new InvalidSummaryQueryError('month 不合法');
     const clientRequestId = String(req.params.requestId || '').trim().toLowerCase();
-    if (!UUID_PATTERN.test(clientRequestId)) return res.status(400).json({ status: 'conflict', message: '总结更新请求编号无效' });
+    if (!UUID_PATTERN.test(clientRequestId)) {
+      return sendError(res, '总结更新请求编号无效', 400, 'VALIDATION_ERROR', { status: 'conflict' });
+    }
     const rawFingerprint = req.query.fingerprint;
     if (typeof rawFingerprint !== 'string' || !SHA256_FINGERPRINT_PATTERN.test(rawFingerprint)) {
-      return res.status(400).json({ status: 'conflict', message: '总结更新指纹无效' });
+      return sendError(res, '总结更新指纹无效', 400, 'VALIDATION_ERROR', { status: 'conflict' });
     }
     const target = summaryTarget(kind, year, month);
     const result = await getReportSummaryUpdateRequestStatus(
       Number(req.user!.id), target, clientRequestId, rawFingerprint,
     );
-    if (result.status === 'not_found') return res.json(result);
-    return res.json({
+    if (result.status === 'not_found') return sendSuccess(res, result);
+    return sendSuccess(res, {
       status: 'processed',
       data: {
         ...mapSummaryRow(kind, result.result.row),
@@ -224,13 +227,17 @@ async function getUpdateRequestStatus(req: Request, res: Response, kind: Summary
       },
     });
   } catch (error) {
-    if (error instanceof InvalidSummaryQueryError) return handle(error, res);
+    if (error instanceof InvalidSummaryQueryError) {
+      return sendError(res, error.message, 400, 'VALIDATION_ERROR', { status: 'conflict' });
+    }
     if (error instanceof ReportSummaryUpdateRequestConflictError) {
-      return res.status(409).json({
-        status: 'conflict',
-        code: 'REPORT_SUMMARY_UPDATE_REQUEST_CONFLICT',
-        message: '请求编号对应的总结内容与当前指纹不一致。',
-      });
+      return sendError(
+        res,
+        '请求编号对应的总结内容与当前指纹不一致。',
+        409,
+        'REPORT_SUMMARY_UPDATE_REQUEST_CONFLICT',
+        { status: 'conflict' },
+      );
     }
     return handle(error, res);
   }
@@ -244,9 +251,9 @@ router.get('/yearly', (req, res) => getRecord(req, res, 'yearly'));
 router.put('/yearly', (req, res) => saveRecord(req, res, 'yearly'));
 
 router.get('/archive', async (req, res) => {
-  if (!isAdmin(req.user!)) return res.status(403).json({ success: false, message: '仅管理员可查看全部总结归档' });
+  if (!isAdmin(req.user!)) return sendCompatibleApiError(res, '仅管理员可查看全部总结归档', 403, 'PERMISSION_DENIED');
   try {
-    const year = numberQuery(req, 'year', new Date().getFullYear());
+    const year = numberQuery(req, 'year', yearMonthBjt().year);
     const userId = typeof req.query.userId === 'string' && req.query.userId ? Number(req.query.userId) : null;
     const userFilter = userId ? ' AND s.user_id = ?' : '';
     const args = userId ? [year, userId] : [year];
@@ -254,24 +261,24 @@ router.get('/archive', async (req, res) => {
     const yearlyRows = await queryAll<SummaryRow>(`SELECT s.*, u.name AS user_name, u.username FROM yearly_summaries s LEFT JOIN users u ON u.id = s.user_id WHERE s.year = ?${userId ? ' AND s.user_id = ?' : ''} ORDER BY s.updated_at DESC`, args);
     const monthly = monthlyRows.map((row) => mapSummaryRow('monthly', row));
     const yearly = yearlyRows.map((row) => mapSummaryRow('yearly', row));
-    return res.json({ success: true, data: { year, monthly, yearly } });
+    return sendSuccess(res, { year, monthly, yearly });
   } catch (error) {
     return handle(error, res);
   }
 });
 
 router.get('/archive/:kind/:id', async (req, res) => {
-  if (!isAdmin(req.user!)) return res.status(403).json({ success: false, message: '仅管理员可查看总结详情' });
+  if (!isAdmin(req.user!)) return sendCompatibleApiError(res, '仅管理员可查看总结详情', 403, 'PERMISSION_DENIED');
   const kind = req.params.kind;
   const id = Number(req.params.id);
   if ((kind !== 'monthly' && kind !== 'yearly') || !Number.isInteger(id) || id <= 0) {
-    return res.status(400).json({ success: false, message: '总结详情参数不合法' });
+    return sendCompatibleApiError(res, '总结详情参数不合法', 400, 'VALIDATION_ERROR');
   }
   try {
     const table = kind === 'monthly' ? 'monthly_summaries' : 'yearly_summaries';
     const row = await queryOne<SummaryRow>(`SELECT s.*, u.name AS user_name, u.username FROM ${table} s LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ?`, [id]);
-    if (!row) return res.status(404).json({ success: false, message: '总结记录不存在' });
-    return res.json({ success: true, data: mapSummaryRow(kind, row) });
+    if (!row) return sendCompatibleApiError(res, '总结记录不存在', 404, 'RESOURCE_NOT_FOUND');
+    return sendSuccess(res, mapSummaryRow(kind, row));
   } catch (error) {
     return handle(error, res);
   }

@@ -7,7 +7,7 @@ import { isOfficialCalendarDate, officialCollectionTimeIsValid, officialDailyWin
 import { requireCreatorAgentV1 } from './creatorAgentProtocol.js';
 import { resolveCoverUrl } from '../utils/coverResolver.js';
 import { CREATOR_SYNC_MAX_PAYLOAD_BYTES, CREATOR_SYNC_MAX_PAYLOAD_MB } from '../utils/limits.js';
-import { formatBjtDatabase } from '../../shared/time/index.js';
+import { dateKeyBjt, formatBjtDatabase, isBjtDateKey, parseStoredBjt } from '../../shared/time/index.js';
 
 type JsonRecord = Record<string, unknown>;
 type AgentRow = { id: number; user_id: number; platform: string; account_id: string; token_hash: string };
@@ -70,7 +70,13 @@ const accountDailyMetricCodes = new Set(['posts','views','likes','comments','sha
 const requiredAccountDailyMetricCodes = ['posts','views','likes','comments','shares'] as const;
 const accountDailyPeriods = new Set(['yesterday','7d','30d']);
 const ratioMetricCodes = new Set(['completion_rate','five_second_completion_rate','cover_click_rate','two_second_bounce_rate']);
-const dateKey = (value: unknown) => { const textValue = text(value); const parsed = Date.parse(textValue); return /^\d{4}-\d{2}-\d{2}(?:T|\s|$)/.test(textValue) && Number.isFinite(parsed) ? new Date(parsed).toISOString().slice(0, 10) : null; };
+const dateKey = (value: unknown) => {
+  const textValue = text(value);
+  const match = textValue.match(/^(\d{4}-\d{2}-\d{2})(?:T|\s|$)/);
+  if (!match || !isBjtDateKey(match[1])) return null;
+  const parsed = parseStoredBjt(textValue);
+  return parsed ? dateKeyBjt(parsed) : null;
+};
 const fallbackKey = (value: unknown) => /^[a-f0-9]{64}$/i.test(text(value));
 const coverUrl = (item: JsonRecord) => resolveCoverUrl({ douyinCoverUrl: item.cover_url ?? item.cover, creatorRawJson: item.raw_json ?? item });
 const normalizedOfficialTitle = (value: unknown) => text(value).normalize('NFKC').toLocaleLowerCase('zh-CN').replace(/[^\p{Letter}\p{Number}]+/gu, '');

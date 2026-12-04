@@ -1,11 +1,13 @@
-import express from 'express';
 import { createAsyncRouter } from '../middleware/async-router';
 import { createHash } from 'node:crypto';
 import { beijingNow, queryOne, queryAll, execute, executeInsert, runInTransaction } from '../database/utils';
 import { authenticate } from '../middleware/auth';
+import { noStoreResponse } from '../middleware/no-store';
 import { canAccessTopic, canManageCalendarEvent, getTopicScopeById, isPrivilegedUser } from '../utils/access';
+import { sendError, sendSafeServerError, sendSuccess } from '../utils/response';
 
 const router = createAsyncRouter();
+router.use(noStoreResponse);
 type CalendarListItem = { event_date: string };
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -90,9 +92,9 @@ router.get('/', authenticate, async (req, res) => {
       return new Date(a.event_date).getTime() - new Date(b.event_date).getTime();
     });
 
-    res.json({ data: allEvents });
-  } catch {
-    res.status(500).json({ message: '获取日历事件失败' });
+    return sendSuccess(res, allEvents);
+  } catch (error) {
+    return sendSafeServerError(res, '获取日历事件失败', 'calendar.list', error);
   }
 });
 
@@ -102,19 +104,21 @@ router.get('/create-request/:requestId', (_req, res, next) => {
 }, authenticate, async (req, res) => {
   try {
     const requestId = String(req.params.requestId || '').trim().toLowerCase();
-    if (!UUID_PATTERN.test(requestId)) return res.status(400).json({ message: '日历事件请求编号无效' });
+    if (!UUID_PATTERN.test(requestId)) return sendError(res, '日历事件请求编号无效', 400, 'VALIDATION_ERROR');
     const request = await queryOne<{ event_id: number; creator_id: number }>(
       `SELECT event_id,creator_id FROM calendar_event_create_request_keys WHERE client_request_id=?`,
       [requestId],
     );
     if (!request || Number(request.creator_id) !== Number(req.user?.id)) {
-      return res.status(404).json({ message: '尚未找到对应日历事件' });
+      return sendError(res, '尚未找到对应日历事件', 404, 'RESOURCE_NOT_FOUND');
     }
     const event = await queryOne<{ id: number }>('SELECT id FROM calendar_events WHERE id=?', [request.event_id]);
-    if (!event) return res.status(410).json({ deleted: true, message: '对应日历事件已删除' });
-    return res.json({ eventId: Number(event.id) });
-  } catch {
-    return res.status(500).json({ message: '核实日历事件创建状态失败' });
+    if (!event) {
+      return sendError(res, '对应日历事件已删除', 410, 'CALENDAR_CREATE_REQUEST_DELETED', { deleted: true });
+    }
+    return sendSuccess(res, { eventId: Number(event.id) });
+  } catch (error) {
+    return sendSafeServerError(res, '核实日历事件创建状态失败', 'calendar.create-status', error);
   }
 });
 
@@ -126,11 +130,11 @@ router.post('/', authenticate, async (req, res) => {
     const clientRequestId = typeof rawClientRequestId === 'string' ? rawClientRequestId.trim().toLowerCase() : '';
 
     if (rawClientRequestId !== undefined && rawClientRequestId !== null && !UUID_PATTERN.test(clientRequestId)) {
-      return res.status(400).json({ message: '日历事件请求编号无效' });
+      return sendError(res, '日历事件请求编号无效', 400, 'VALIDATION_ERROR');
     }
 
     if (!title || !event_date) {
-      return res.status(400).json({ message: '标题和日期不能为空' });
+      return sendError(res, '标题和日期不能为空', 400, 'VALIDATION_ERROR');
     }
 
     const priorRequest = clientRequestId
@@ -142,10 +146,10 @@ router.post('/', authenticate, async (req, res) => {
     if (topic_id && !priorRequest) {
       const topic = await getTopicScopeById(topic_id);
       if (!topic) {
-        return res.status(404).json({ message: '关联选题不存在' });
+        return sendError(res, '关联选题不存在', 404, 'RESOURCE_NOT_FOUND');
       }
       if (!canAccessTopic(req.user, topic)) {
-        return res.status(403).json({ message: '无权限为该选题创建日历事件' });
+        return sendError(res, '无权限为该选题创建日历事件', 403, 'PERMISSION_DENIED');
       }
     }
 
@@ -190,18 +194,31 @@ router.post('/', authenticate, async (req, res) => {
         return { ok: true as const, id, replayed: false };
       });
       if ('conflict' in creation) {
-        return res.status(409).json({ message: '日历事件请求编号已用于其他内容，请先核实原请求状态。', code: 'CALENDAR_CREATE_REQUEST_CONFLICT' });
+        return sendError(
+          res,
+          '日历事件请求编号已用于其他内容，请先核实原请求状态。',
+          409,
+          'CALENDAR_CREATE_REQUEST_CONFLICT',
+        );
       }
       if ('deleted' in creation) {
-        return res.status(410).json({ message: '该请求对应的日历事件已删除，不会因为重试而重新创建。', deleted: true });
+        return sendError(
+          res,
+          '该请求对应的日历事件已删除，不会因为重试而重新创建。',
+          410,
+          'CALENDAR_CREATE_REQUEST_DELETED',
+          { deleted: true },
+        );
       }
       eventId = creation.id;
-      return res.json({ message: '日历事件创建成功', id: eventId, idempotent_replay: creation.replayed });
+      const message = '日历事件创建成功';
+      return sendSuccess(res, { message, id: eventId, idempotent_replay: creation.replayed }, message);
     }
 
-    res.json({ message: '日历事件创建成功', id: eventId });
-  } catch {
-    res.status(500).json({ message: '创建日历事件失败' });
+    const message = '日历事件创建成功';
+    return sendSuccess(res, { message, id: eventId }, message);
+  } catch (error) {
+    return sendSafeServerError(res, '创建日历事件失败', 'calendar.create', error);
   }
 });
 
@@ -212,10 +229,10 @@ router.put('/:id', authenticate, async (req, res) => {
 
     const event = await queryOne(`SELECT * FROM calendar_events WHERE id = ?`, [id]);
     if (!event) {
-      return res.status(404).json({ message: '日历事件不存在' });
+      return sendError(res, '日历事件不存在', 404, 'RESOURCE_NOT_FOUND');
     }
     if (!canManageCalendarEvent(req.user, event as Record<string, unknown>)) {
-      return res.status(403).json({ message: '无权限更新该日历事件' });
+      return sendError(res, '无权限更新该日历事件', 403, 'PERMISSION_DENIED');
     }
 
     const updates: string[] = [];
@@ -227,15 +244,16 @@ router.put('/:id', authenticate, async (req, res) => {
     if (event_type !== undefined) { updates.push('event_type = ?'); params.push(event_type); }
 
     if (updates.length === 0) {
-      return res.status(400).json({ message: '没有需要更新的字段' });
+      return sendError(res, '没有需要更新的字段', 400, 'VALIDATION_ERROR');
     }
 
     params.push(id);
     await execute(`UPDATE calendar_events SET ${updates.join(', ')} WHERE id = ?`, params);
 
-    res.json({ message: '日历事件更新成功' });
-  } catch {
-    res.status(500).json({ message: '更新日历事件失败' });
+    const message = '日历事件更新成功';
+    return sendSuccess(res, { message }, message);
+  } catch (error) {
+    return sendSafeServerError(res, '更新日历事件失败', 'calendar.update', error);
   }
 });
 
@@ -245,17 +263,18 @@ router.delete('/:id', authenticate, async (req, res) => {
 
     const event = await queryOne(`SELECT * FROM calendar_events WHERE id = ?`, [id]);
     if (!event) {
-      return res.status(404).json({ message: '日历事件不存在' });
+      return sendError(res, '日历事件不存在', 404, 'RESOURCE_NOT_FOUND');
     }
     if (!canManageCalendarEvent(req.user, event as Record<string, unknown>)) {
-      return res.status(403).json({ message: '无权限删除该日历事件' });
+      return sendError(res, '无权限删除该日历事件', 403, 'PERMISSION_DENIED');
     }
 
     await execute(`DELETE FROM calendar_events WHERE id = ?`, [id]);
 
-    res.json({ message: '日历事件删除成功' });
-  } catch {
-    res.status(500).json({ message: '删除日历事件失败' });
+    const message = '日历事件删除成功';
+    return sendSuccess(res, { message }, message);
+  } catch (error) {
+    return sendSafeServerError(res, '删除日历事件失败', 'calendar.delete', error);
   }
 });
 

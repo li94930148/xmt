@@ -2,12 +2,19 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { test } from 'vitest';
 import * as Y from 'yjs';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('collaboration document access policy contract', async () => {
+  await withSanitizedTestEnvironment(async () => {
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-collaboration-access-'));
-process.env.XMT_DB_PATH = path.join(tempDirectory, 'collaboration-access.test.db');
+let closeDatabase: (() => void) | undefined;
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+try {
+process.env.XMT_DB_PATH = path.join(tempDirectory, 'collaboration-access.test.db');
+const { initDatabase, closeDatabase: closeDatabaseConnection } = await import('../../api/database/db.js');
+closeDatabase = closeDatabaseConnection;
 const { executeInsert } = await import('../../api/database/utils.js');
 const { collaborationAccessPolicy, parseCollaborationRoom } = await import('../../api/collaboration/access/CollaborationAccessPolicy.js');
 const { joinRoom, handleDocumentUpdate, handleAwarenessUpdate, handleTyping } = await import('../../api/collaboration/core/roomManager.js');
@@ -117,4 +124,9 @@ await joinRoom(fakeIo, fakeSocket, { roomId: 'production:not-a-number', user: { 
 assert.equal((fakeSocket.data.collaborationRooms as Set<string>).has('production:not-a-number'), false);
 
 console.log('collaboration access policy tests passed');
-await closeDatabase();
+} finally {
+  closeDatabase?.();
+  fs.rmSync(tempDirectory, { recursive: true, force: true });
+}
+  });
+});

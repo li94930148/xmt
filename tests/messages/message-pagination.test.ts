@@ -2,13 +2,23 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('message pagination and clear recovery contract', async () => {
+  await withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-message-pagination-'));
+let server: Server | undefined;
+let closeDatabase: (() => void) | undefined;
+
+try {
 process.env.XMT_DB_PATH = path.join(directory, 'messages.db');
 process.env.JWT_SECRET = 'message-pagination-test-secret';
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+const { initDatabase, closeDatabase: closeDatabaseConnection } = await import('../../api/database/db.js');
+closeDatabase = closeDatabaseConnection;
 const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 const { default: messagesRoutes } = await import('../../api/routes/messages.js');
@@ -61,7 +71,7 @@ app.use('/api/messages', (req, res, next) => {
   next();
 });
 app.use('/api/messages', messagesRoutes);
-const server = app.listen(0, '127.0.0.1');
+server = app.listen(0, '127.0.0.1');
 await new Promise<void>((resolve) => server.once('listening', resolve));
 const address = server.address();
 assert(address && typeof address !== 'string');
@@ -86,16 +96,23 @@ for (const path of [
 async function getList(query: string) {
   const response = await fetch(`${base}${query ? `?${query}` : ''}`, { headers });
   assert.equal(response.status, 200);
-  return response.json() as Promise<{
+  assert.match(response.headers.get('cache-control') || '', /no-store/i, 'private message pages must not be cached');
+  const envelope = await response.json() as {
+    success: boolean;
     data: Array<{ id: number; user_id: number; link?: string | null; read: number | boolean }>;
-    total: number;
-    page: number;
-    limit: number;
+    pagination: { total: number; page: number; limit: number };
     summary: { total: number; unread: number; actionable: number };
-  }>;
+  };
+  assert.equal(envelope.success, true, 'message list uses the standardized success envelope');
+  return {
+    data: envelope.data,
+    total: envelope.pagination.total,
+    page: envelope.pagination.page,
+    limit: envelope.pagination.limit,
+    summary: envelope.summary,
+  };
 }
 
-try {
   const pageTwo = await getList('page=2&limit=20');
   assert.equal(pageTwo.total, 45);
   assert.equal(pageTwo.page, 2);
@@ -128,6 +145,9 @@ try {
   const cappedLimit = await getList('page=1&limit=1000');
   assert.equal(cappedLimit.limit, 100, 'requested page size is capped');
   assert.equal(cappedLimit.data.length, 45);
+  const unreadCount = await fetch(`${base}/unread`, { headers });
+  assert.equal(unreadCount.status, 200);
+  assert.match(unreadCount.headers.get('cache-control') || '', /no-store/i, 'private unread counts must not be cached');
 
   const ownerUnread = await queryOne<{ id: number }>(`SELECT id FROM messages WHERE user_id=? AND read=0 ORDER BY id LIMIT 1`, [ownerId]);
   const ownerRead = await queryOne<{ id: number }>(`SELECT id FROM messages WHERE user_id=? AND read=1 ORDER BY id LIMIT 1`, [ownerId]);
@@ -148,7 +168,9 @@ try {
     body: JSON.stringify({ ids: [ownerUnread.id, ownerUnread.id, ownerRead.id, otherMessage.id, 99999999] }),
   });
   assert.equal(selectedReadResponse.status, 200);
-  assert.deepEqual(await selectedReadResponse.json(), {
+  const selectedReadBody = await selectedReadResponse.json() as { success: boolean; data: unknown };
+  assert.equal(selectedReadBody.success, true);
+  assert.deepEqual(selectedReadBody.data, {
     message: '已确认 2 条消息为已读',
     requestedCount: 5,
     distinctCount: 4,
@@ -162,18 +184,18 @@ try {
   const unreadReadStatus = await fetch(`${base}/${secondOwnerUnread.id}/read-status`, { headers });
   assert.equal(unreadReadStatus.status, 200);
   assert.equal(unreadReadStatus.headers.get('cache-control'), 'no-store', 'single-message read status must never be cached');
-  assert.deepEqual(await unreadReadStatus.json(), { state: 'available', id: secondOwnerUnread.id, read: false });
+  assert.deepEqual((await unreadReadStatus.json() as { data: unknown }).data, { state: 'available', id: secondOwnerUnread.id, read: false });
   assert.equal(Number((await queryOne<{ read: number }>(`SELECT read FROM messages WHERE id=? AND user_id=?`, [secondOwnerUnread.id, ownerId]))?.read), 0, 'status lookup is read-only');
   const singleRead = await fetch(`${base}/${secondOwnerUnread.id}`, { method: 'PUT', headers });
   assert.equal(singleRead.status, 200, 'single-message read uses an account-scoped update');
-  assert.deepEqual(await singleRead.json(), { message: '消息已标记为已读' });
+  assert.deepEqual((await singleRead.json() as { data: unknown }).data, { message: '消息已标记为已读' });
   const confirmedReadStatus = await fetch(`${base}/${secondOwnerUnread.id}/read-status`, { headers });
   assert.equal(confirmedReadStatus.status, 200);
-  assert.deepEqual(await confirmedReadStatus.json(), { state: 'available', id: secondOwnerUnread.id, read: true });
+  assert.deepEqual((await confirmedReadStatus.json() as { data: unknown }).data, { state: 'available', id: secondOwnerUnread.id, read: true });
   const foreignReadStatus = await fetch(`${base}/${otherMessage.id}/read-status`, { headers });
   assert.equal(foreignReadStatus.status, 200);
   assert.equal(foreignReadStatus.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(await foreignReadStatus.json(), { state: 'missing' }, 'another account message is indistinguishable from a missing ID');
+  assert.deepEqual((await foreignReadStatus.json() as { data: unknown }).data, { state: 'missing' }, 'another account message is indistinguishable from a missing ID');
   const invalidReadStatus = await fetch(`${base}/not-an-id/read-status`, { headers });
   assert.equal(invalidReadStatus.status, 400);
   assert.equal(invalidReadStatus.headers.get('cache-control'), 'no-store', 'validation errors must also be non-cacheable');
@@ -186,7 +208,7 @@ try {
 
   const allRead = await fetch(`${base}/read-all`, { method: 'POST', headers, body: JSON.stringify({}) });
   assert.equal(allRead.status, 200);
-  assert.deepEqual(await allRead.json(), { message: '所有消息已标记为已读', updatedCount: 28 });
+  assert.deepEqual((await allRead.json() as { data: unknown }).data, { message: '所有消息已标记为已读', updatedCount: 28 });
   const afterRead = await getList('page=2&limit=20');
   assert.deepEqual(afterRead.summary, { total: 45, unread: 0, actionable: 0 }, 'bulk read updates the account-wide counters across all pages');
   const otherUnread = await queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM messages WHERE user_id=? AND read=0`, [otherUserId]);
@@ -209,7 +231,7 @@ try {
   const missingReadAllStatus = await fetch(`${base}/read-all-requests/${readAllRequestId}`, { headers });
   assert.equal(missingReadAllStatus.status, 200);
   assert.equal(missingReadAllStatus.headers.get('cache-control'), 'no-store', 'actor-scoped read-all outcomes must not be cached across shared sessions');
-  assert.deepEqual(await missingReadAllStatus.json(), { state: 'not_found' });
+  assert.deepEqual((await missingReadAllStatus.json() as { data: unknown }).data, { state: 'not_found' });
   assert.equal(Number((await queryOne<{ count: number }>(
     'SELECT COUNT(*) AS count FROM messages WHERE user_id=? AND read=0', [ownerId],
   ))?.count), 2, 'read-only recovery lookup does not mutate messages');
@@ -244,16 +266,16 @@ try {
   );
   const recoveredReadAllStatus = await fetch(`${base}/read-all-requests/${readAllRequestId}`, { headers });
   assert.equal(recoveredReadAllStatus.status, 200);
-  assert.deepEqual(await recoveredReadAllStatus.json(), { state: 'processed', updatedCount: 2 });
+  assert.deepEqual((await recoveredReadAllStatus.json() as { data: unknown }).data, { state: 'processed', updatedCount: 2 });
   const foreignReadAllStatus = await fetch(`${base}/read-all-requests/${readAllRequestId}`, { headers: otherHeaders });
   assert.equal(foreignReadAllStatus.status, 200);
-  assert.deepEqual(await foreignReadAllStatus.json(), { state: 'not_found' }, 'another actor cannot observe the stored outcome');
+  assert.deepEqual((await foreignReadAllStatus.json() as { data: unknown }).data, { state: 'not_found' }, 'another actor cannot observe the stored outcome');
 
   const replayedReadAll = await fetch(`${base}/read-all`, {
     method: 'POST', headers, body: JSON.stringify({ client_request_id: readAllRequestId.toUpperCase() }),
   });
   assert.equal(replayedReadAll.status, 200);
-  assert.deepEqual(await replayedReadAll.json(), {
+  assert.deepEqual((await replayedReadAll.json() as { data: unknown }).data, {
     message: '所有消息已标记为已读', updatedCount: 2, replayed: true,
   }, 'the same key returns its original result regardless of UUID casing');
   assert.equal(Number((await queryOne<{ count: number }>(
@@ -279,7 +301,7 @@ try {
 
   const legacyReadAll = await fetch(`${base}/read-all`, { method: 'POST', headers, body: JSON.stringify({}) });
   assert.equal(legacyReadAll.status, 200);
-  assert.deepEqual(await legacyReadAll.json(), { message: '所有消息已标记为已读', updatedCount: 1 }, 'legacy clients keep the unkeyed response contract');
+  assert.deepEqual((await legacyReadAll.json() as { data: unknown }).data, { message: '所有消息已标记为已读', updatedCount: 1 }, 'legacy clients keep the unkeyed request behavior');
   await execute('DELETE FROM messages WHERE id IN (?,?,?)', [firstReadAllMessageId, secondReadAllMessageId, postCommitMessageId]);
   await execute('DELETE FROM messages WHERE id=?', [foreignReadAllMessageId]);
 
@@ -287,7 +309,7 @@ try {
   const missingClearStatus = await fetch(`${base}/clear-requests/${clearRequestId}`, { headers });
   assert.equal(missingClearStatus.status, 200);
   assert.equal(missingClearStatus.headers.get('cache-control'), 'no-store', 'actor-scoped clear outcomes must not be cached across shared sessions');
-  assert.deepEqual(await missingClearStatus.json(), { state: 'not_found' }, 'clear recovery starts with a read-only not-found state');
+  assert.deepEqual((await missingClearStatus.json() as { data: unknown }).data, { state: 'not_found' }, 'clear recovery starts with a read-only not-found state');
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM messages WHERE user_id=?', [ownerId]))?.count), 45, 'read-only status lookup does not mutate messages');
   const unauthenticatedClearStatus = await fetch(`${base}/clear-requests/${clearRequestId}`);
   assert.equal(unauthenticatedClearStatus.status, 401, 'clear status is not publicly discoverable');
@@ -318,10 +340,10 @@ try {
   );
   const recoveredClearStatus = await fetch(`${base}/clear-requests/${clearRequestId}`, { headers });
   assert.equal(recoveredClearStatus.status, 200);
-  assert.deepEqual(await recoveredClearStatus.json(), { state: 'cleared', deletedCount: 45 }, 'status lookup confirms the committed clear without writing');
+  assert.deepEqual((await recoveredClearStatus.json() as { data: unknown }).data, { state: 'cleared', deletedCount: 45 }, 'status lookup confirms the committed clear without writing');
   const foreignClearStatus = await fetch(`${base}/clear-requests/${clearRequestId}`, { headers: otherHeaders });
   assert.equal(foreignClearStatus.status, 200);
-  assert.deepEqual(await foreignClearStatus.json(), { state: 'not_found' }, 'another account cannot observe the original actor clear record');
+  assert.deepEqual((await foreignClearStatus.json() as { data: unknown }).data, { state: 'not_found' }, 'another account cannot observe the original actor clear record');
 
   const replayedClear = await fetch(base, {
     method: 'DELETE',
@@ -329,7 +351,7 @@ try {
     body: JSON.stringify({ client_request_id: clearRequestId }),
   });
   assert.equal(replayedClear.status, 200);
-  assert.deepEqual(await replayedClear.json(), { message: '消息已清空', deletedCount: 45, replayed: true }, 'same-key retry returns the stored outcome');
+  assert.deepEqual((await replayedClear.json() as { data: unknown }).data, { message: '消息已清空', deletedCount: 45, replayed: true }, 'same-key retry returns the stored outcome');
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM messages WHERE user_id=?', [ownerId]))?.count), 1, 'same-key retry does not delete messages that arrived after the first commit');
 
   const keyCollision = await fetch(base, {
@@ -352,12 +374,16 @@ try {
 
   const legacyClear = await fetch(base, { method: 'DELETE', headers: { Authorization: headers.Authorization } });
   assert.equal(legacyClear.status, 200, 'older clients without a request key remain compatible');
-  assert.deepEqual(await legacyClear.json(), { message: '消息已清空' });
+  assert.deepEqual((await legacyClear.json() as { data: unknown }).data, { message: '消息已清空' });
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM messages WHERE user_id=?', [ownerId]))?.count), 0);
 
   console.log('message pagination, filtering, summary scope, bulk-read, and clear idempotency tests passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
+  if (server?.listening) {
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+  closeDatabase?.();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  });
+});

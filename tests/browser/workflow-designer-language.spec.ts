@@ -83,17 +83,19 @@ const withWorkflowTemplateBaseFingerprint = (value: WorkflowMutationFixtureTempl
 });
 
 async function dropRoleRecoveryStorageWrite(page: Page, key: string) {
-  await page.evaluate((markerKey) => {
+  await page.evaluate(`(() => {
+    const markerKey = ${JSON.stringify(key)};
     const storage = window.sessionStorage;
     const originalSetItem = Storage.prototype.setItem.bind(storage);
+    const guardedSetItem = function (candidateKey, value) {
+      if (candidateKey === markerKey) return;
+      originalSetItem(candidateKey, value);
+    };
     Object.defineProperty(storage, 'setItem', {
       configurable: true,
-      value: (candidateKey: string, value: string) => {
-        if (candidateKey === markerKey) return;
-        originalSetItem(candidateKey, value);
-      },
+      value: guardedSetItem,
     });
-  }, key);
+  })()`);
 }
 
 async function restoreRoleRecoveryStorage(page: Page) {
@@ -304,7 +306,7 @@ app.get('/api/roles', (_req, res) => {
     failNextRoleRead = false;
     return res.status(503).json({ message: '模拟角色列表读取失败' });
   }
-  return res.json(permissionRoles);
+  return res.json({ success: true, data: permissionRoles });
 });
 app.get('/api/roles/:id', (req, res) => {
   roleDetailReadRequests += 1;
@@ -318,7 +320,7 @@ app.get('/api/roles/:id', (req, res) => {
   }
   const role = permissionRoles.find((item) => item.id === Number(req.params.id));
   if (!role) return res.status(404).json({ message: '角色不存在' });
-  return res.json(role);
+  return res.json({ success: true, data: role });
 });
 app.post('/api/roles', async (req, res) => {
   roleCreateRequests += 1;
@@ -338,7 +340,7 @@ app.post('/api/roles', async (req, res) => {
     failNextRoleCreateVerificationRead = failRoleCreateVerificationReadAfterCreate;
     return res.status(503).json({ message: '模拟服务器已创建但响应丢失' });
   }
-  return res.json({ message: '角色创建成功', id });
+  return res.json({ success: true, data: { id }, message: '角色创建成功' });
 });
 app.put('/api/roles/:id', (req, res) => {
   roleUpdateRequests += 1;
@@ -354,7 +356,7 @@ app.put('/api/roles/:id', (req, res) => {
     return res.status(503).json({ message: '模拟服务器已提交但响应丢失' });
   }
   if (failRoleReadAfterUpdate) failNextRoleRead = true;
-  return res.json({ message: '角色更新成功' });
+  return res.json({ success: true, message: '角色更新成功' });
 });
 app.delete('/api/roles/:id', (_req, res) => {
   roleDeleteRequests += 1;
@@ -368,15 +370,15 @@ app.delete('/api/roles/:id', (_req, res) => {
     failNextRoleDeleteVerificationRead = failRoleDeleteVerificationReadAfterDelete;
     return res.status(503).json({ message: '模拟服务器已删除但响应丢失' });
   }
-  return res.json({ message: '角色删除成功' });
+  return res.json({ success: true, message: '角色删除成功' });
 });
 app.get('/api/permissions', (_req, res) => {
   permissionReadRequests += 1;
   if (failNextPermissionRead) {
     failNextPermissionRead = false;
-    return res.status(503).json({ message: '模拟权限清单读取失败' });
+    return res.status(503).json({ success: false, error: '模拟权限清单读取失败' });
   }
-  return res.json({ permissions: [rolePermission], grouped: { topic: [rolePermission] } });
+  return res.json({ success: true, data: { permissions: [rolePermission], grouped: { topic: [rolePermission] } } });
 });
 app.get('/api/workflow-templates', async (_req, res) => {
   if (workflowMutationFixtureEnabled) {
@@ -597,11 +599,11 @@ app.post('/api/templates', async (req, res) => {
   }
   return res.json({ message: '模板创建成功', id });
 });
-app.get('/api/workflow/shadow-logs', (_req, res) => res.json(workflowSuggestionFixtureEnabled ? [
+app.get('/api/workflow/shadow-logs', (_req, res) => res.json({ success: true, data: workflowSuggestionFixtureEnabled ? [
   { node_id: 964, from_state: 'pending', to_state: 'approved', action: 'approved', reason: 'shadow mode - no enforcement' },
   { node_id: 964, from_state: 'pending', to_state: 'shooting', action: 'approved', reason: 'shadow mode - no enforcement' },
   { node_id: 964, from_state: 'pending', to_state: 'shooting', action: 'approved', reason: 'shadow mode - no enforcement' },
-] : []));
+] : [] }));
 app.get('/api/users', (_req, res) => res.json({ data: [user], total: 1, page: 1, limit: 10 }));
 app.use('/api', (_req, res) => res.json({ success: true, data: [], total: 0, page: 1, limit: 20 }));
 
@@ -1004,9 +1006,16 @@ try {
     await assertMinimumHitTarget(roleDialog.getByRole('button', { name: '创建', exact: true }), `role dialog create action at ${width}px`);
     const topicPermissions = roleDialog.getByRole('button', { name: /选题管理/ });
     await assertMinimumHitTarget(topicPermissions, `permission module expander at ${width}px`);
+    const permissionCheckbox = roleDialog.getByLabel(/创建选题/);
+    if (await permissionCheckbox.isVisible()) {
+      await topicPermissions.click();
+      assert.equal(await topicPermissions.getAttribute('aria-expanded'), 'false', `permission module collapses at ${width}px`);
+      await permissionCheckbox.waitFor({ state: 'hidden' });
+    }
     await topicPermissions.click();
-    const permissionCheckbox = roleDialog.getByLabel('创建选题', { exact: true });
-    const permissionLabel = roleDialog.locator('label').filter({ has: permissionCheckbox });
+    assert.equal(await topicPermissions.getAttribute('aria-expanded'), 'true', `permission module expands at ${width}px`);
+    await permissionCheckbox.waitFor({ state: 'visible' });
+    const permissionLabel = permissionCheckbox.locator('xpath=..');
     await assertMinimumHitTarget(permissionLabel, `permission choice at ${width}px`);
     assert.deepEqual({ creates: roleCreateRequests, updates: roleUpdateRequests, deletes: roleDeleteRequests }, writesBeforeDialog,
       `opening and inspecting the role form at ${width}px does not issue business writes`);
@@ -1262,7 +1271,7 @@ try {
   await failedRoleUpdateResponse;
   await editRoleDialog.getByRole('alert').getByText('角色更新结果尚未确认。请只读核实服务器当前角色状态；核实完成前，所有角色写入均已暂停。', { exact: true }).waitFor();
   assert.deepEqual(await page.evaluate(() => JSON.parse(sessionStorage.getItem('xmt:role-update-pending:v1:user:96') || 'null')),
-    { roleId: 3, name: '编辑失败后重试角色', description: '', permissionIds: [11] },
+    { roleId: 3, name: '编辑失败后重试角色', description: '普通业务角色', permissionIds: [11] },
     'the unresolved update retains the exact actor-scoped request snapshot for refresh recovery');
   assert.equal(await page.getByRole('heading', { name: '编辑角色', exact: true }).count(), 1, 'a rejected update keeps its form open for retry');
   assert.equal(await roleNameInput.inputValue(), '编辑失败后重试角色', 'a rejected update retains the edited role name');
@@ -1311,7 +1320,7 @@ try {
   assert.equal(await roleNameInput.isDisabled(), true, 'the unconfirmed role form cannot be changed');
   assert.equal(await page.getByRole('button', { name: '保存', exact: true }).isDisabled(), true, 'the unconfirmed role form cannot be resubmitted');
   assert.equal(await page.getByRole('button', { name: '关闭角色编辑', exact: true }).isDisabled(), true, 'the pending role edit cannot be dismissed before readback');
-  assert.equal(await page.getByRole('button', { name: '新建角色', exact: true }).isDisabled(), true, 'other role writes stay paused while the update result is unknown');
+  assert.equal(await page.locator('button').filter({ hasText: '新建角色' }).first().isDisabled(), true, 'other role writes stay paused while the update result is unknown');
   assert.equal(roleUpdateRequests, 1, 'a committed-but-unconfirmed update has exactly one PUT');
 
   const failedRoleStatusRead = page.waitForResponse((response) => response.url().endsWith('/api/roles/3') && response.request().method() === 'GET' && response.status() === 503);

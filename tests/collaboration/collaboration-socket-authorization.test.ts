@@ -4,8 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { io as connect, type Socket } from 'socket.io-client';
 import * as Y from 'yjs';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('collaboration Socket.IO authorization rejects forged identity and unauthorized writes', async () =>
+  withSanitizedTestEnvironment(async () => {
 const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-collaboration-socket-'));
+let teardown = async () => { fs.rmSync(temporaryDirectory, { recursive: true, force: true }); };
+try {
 process.env.XMT_DB_PATH = path.join(temporaryDirectory, 'collaboration-socket.test.db');
 process.env.JWT_SECRET = 'collaboration-socket-test-secret';
 process.env.NODE_ENV = 'test';
@@ -15,6 +21,16 @@ const { execute, executeInsert } = await import('../../api/database/utils.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 const { getRuntimeDocumentState } = await import('../../api/collaboration/yjs/documentStore.js');
 const { io, server } = await import('../../api/app.js');
+const sockets: Socket[] = [];
+teardown = async () => {
+  try {
+    for (const socket of sockets) socket.disconnect();
+    await new Promise<void>((resolve) => io.close(() => resolve()));
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    try { await closeDatabase(); } finally { fs.rmSync(temporaryDirectory, { recursive: true, force: true }); }
+  }
+};
 
 await initDatabase();
 const ownerId = await executeInsert(`INSERT INTO users (username,password,email,role,name,enabled,force_change_password) VALUES (?,?,?,?,?,?,?)`, ['socket-owner', 'unused', 'socket-owner@example.invalid', 'member', 'Owner', 1, 0]);
@@ -57,8 +73,6 @@ async function join(socket: Socket, forgedUserId = ownerId, forgedRole = 'admin'
   return sync;
 }
 
-const sockets: Socket[] = [];
-try {
   // A + H: real authenticated owner joins and client-provided identity is ignored.
   const ownerA = await authenticatedSocket(ownerId); sockets.push(ownerA);
   const ownerB = await authenticatedSocket(ownerId); sockets.push(ownerB);
@@ -134,8 +148,8 @@ try {
 
   console.log('collaboration Socket.IO authorization black-box tests passed');
 } finally {
-  for (const socket of sockets) socket.disconnect();
-  await new Promise<void>((resolve) => io.close(() => resolve()));
-  if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
-  await closeDatabase();
+  await teardown();
 }
+  }),
+  60_000,
+);

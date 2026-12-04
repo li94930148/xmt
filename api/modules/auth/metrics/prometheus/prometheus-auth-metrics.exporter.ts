@@ -4,6 +4,7 @@ import {
   type AuthMetricsExporter,
   type AuthMetricsExporterStatus,
 } from '../auth-metrics.types.js';
+import { readSystemRuntimeConfig } from '../../../../config/system-runtime.js';
 
 type MetricSample = { value: number; labels: AuthMetricLabels };
 
@@ -26,7 +27,7 @@ export class PrometheusAuthMetricsExporter implements AuthMetricsExporter {
   private lastScrapeAt: string | null = null;
 
   constructor(
-    private readonly instance = process.env.XMT_INSTANCE_ID?.trim() || process.env.HOSTNAME?.trim() || 'unknown',
+    private readonly instance = readSystemRuntimeConfig().instanceId,
     private readonly endpointEnabled = true,
   ) {}
 

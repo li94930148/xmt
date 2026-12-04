@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { defaultReactBitsAppearanceConfig, parseReactBitsAppearanceConfig, REACT_BITS_APPEARANCE_KEY, type ReactBitsAppearanceConfig } from '@/features/reactbits-appearance/types';
 import { reactBitsPresets } from '@/features/reactbits-appearance/presets';
+import { emitClientLog, safeClientErrorClass } from '@/observability/client-logger';
 
 type Store = { config: ReactBitsAppearanceConfig; draftConfig: ReactBitsAppearanceConfig; setDraftField: (path: string, value: unknown) => void; applyPreset: (id: string) => void; save: () => void; reset: () => void; importConfig: (raw: string) => boolean; exportConfig: () => string; hydrate: () => void; applyReducedMotionFallback: (reduced: boolean) => void };
 const clone = (value: ReactBitsAppearanceConfig) => JSON.parse(JSON.stringify(value)) as ReactBitsAppearanceConfig;
@@ -18,6 +19,14 @@ export const useReactBitsAppearanceStore = create<Store>((set, get) => ({
   reset: () => set({ draftConfig: clone(defaultReactBitsAppearanceConfig) }),
   importConfig: (raw) => { try { const parsed = parseReactBitsAppearanceConfig(JSON.parse(raw)); if (!parsed) return false; set({ draftConfig: parsed }); return true; } catch { return false; } },
   exportConfig: () => JSON.stringify(get().draftConfig, null, 2),
-  hydrate: () => { try { const parsed = parseReactBitsAppearanceConfig(JSON.parse(localStorage.getItem(REACT_BITS_APPEARANCE_KEY) || 'null')); if (parsed) set({ config: parsed, draftConfig: clone(parsed) }); } catch {} },
+  hydrate: () => {
+    try {
+      const parsed = parseReactBitsAppearanceConfig(JSON.parse(localStorage.getItem(REACT_BITS_APPEARANCE_KEY) || 'null'));
+      if (parsed) set({ config: parsed, draftConfig: clone(parsed) });
+    } catch (error) {
+      // Keep the in-memory default so storage restrictions or malformed old data cannot block rendering.
+      emitClientLog({ event: 'appearance.config_hydration_failed', level: 'warn', fields: { errorClass: safeClientErrorClass(error) } });
+    }
+  },
   applyReducedMotionFallback: (reduced) => { if (reduced) set((state) => ({ config: { ...state.config, motionMode: state.config.motionMode === 'off' ? 'off' : 'reduced' } })); },
 }));

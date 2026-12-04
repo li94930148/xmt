@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { ArrowRight } from 'lucide-react';
-import MotionCard from './MotionCard';
+import XMTCard from '@/design-system/components/XMTCard';
 
 export default function TaskFlowCard({
   title,
@@ -20,7 +20,7 @@ export default function TaskFlowCard({
   children?: ReactNode;
 }) {
   return (
-    <MotionCard className="group flex min-w-0 flex-col gap-4 p-5">
+    <XMTCard className="group flex min-w-0 flex-col gap-4 p-5">
       <div className="flex min-w-0 items-start justify-between gap-4">
         <div className="min-w-0">
           {eyebrow ? <div className="mb-2 text-xs font-semibold text-studio-text-muted">{eyebrow}</div> : null}
@@ -40,6 +40,6 @@ export default function TaskFlowCard({
           </div>
         </div>
       ) : null}
-    </MotionCard>
+    </XMTCard>
   );
 }

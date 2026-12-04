@@ -2,15 +2,27 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('daily report audit atomicity contract', async () => {
+  await withSanitizedTestEnvironment(async () => {
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-daily-audit-atomic-'));
+let server: Server | undefined;
+let closeDatabase: (() => void) | undefined;
+let resetPermissionCache: (() => void) | undefined;
+
+try {
 process.env.XMT_DB_PATH = path.join(tempDirectory, 'daily-audit-atomic.db');
 process.env.JWT_SECRET = 'daily-report-audit-atomic-isolated-test-secret';
 
-const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
+const { initDatabase, closeDatabase: closeDatabaseConnection } = await import('../../api/database/db.js');
+closeDatabase = closeDatabaseConnection;
 const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
-const { clearPermissionCache } = await import('../../api/middleware/permissions.js');
+const { clearPermissionCache: clearPermissionCacheForTest } = await import('../../api/middleware/permissions.js');
+resetPermissionCache = clearPermissionCacheForTest;
 const { default: routes } = await import('../../api/routes/daily-reports.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 
@@ -24,14 +36,18 @@ const managerId = await executeInsert(
   ['daily-audit-director', 'unused', 'daily-audit-director@example.invalid', 'director', '隔离日报审核人'],
 );
 await execute('INSERT INTO user_roles (user_id,role_id) SELECT ?,id FROM roles WHERE code=?', [userId, 'admin']);
-clearPermissionCache();
+clearPermissionCacheForTest();
 
 const app = express();
 app.use(express.json());
 app.use('/api/daily-reports', routes);
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('error', reject);
+  activeServer.once('listening', resolve);
+});
+const address = activeServer.address();
 assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/daily-reports`;
 const headers = {
@@ -71,7 +87,6 @@ async function waitForReviewNotification(reportDate: string, expectedTitle: stri
   assert.fail(`expected one ${expectedTitle} notification for ${reportDate}`);
 }
 
-try {
   const draftResponse = await post('/draft', {
     reportDate: '2099-01-02',
     manualSummaryMd: '日报操作日志原子性隔离测试',
@@ -184,6 +199,7 @@ try {
   assert.equal(failedSubmit.status, 500, 'audit failure must fail the submit request');
   assert.deepEqual(await failedSubmit.json(), {
     success: false,
+    error: '日报服务异常',
     code: 'INTERNAL_ERROR',
     message: '日报服务异常',
   }, 'database trigger details are not exposed to the caller');
@@ -211,8 +227,9 @@ try {
   assert.equal(duplicateSubmit.status, 409, 'a repeated direct submit is rejected after the report has already been submitted');
   assert.deepEqual(await duplicateSubmit.json(), {
     success: false,
-    code: 'REPORT_LOCKED',
+    error: '只有草稿或驳回状态可以提交',
     message: '只有草稿或驳回状态可以提交',
+    code: 'CONFLICT',
   });
   assert.deepEqual(
     await queryOne<{ status: string; version: number; submitted_at: string }>(
@@ -318,6 +335,7 @@ try {
   assert.equal(failedReview.status, 500, 'audit failure must fail the review request');
   assert.deepEqual(await failedReview.json(), {
     success: false,
+    error: '日报服务异常',
     code: 'INTERNAL_ERROR',
     message: '日报服务异常',
   });
@@ -377,7 +395,10 @@ try {
   assert.equal((await queryOne<{ quick_check: string }>('PRAGMA quick_check'))?.quick_check, 'ok');
   console.log('daily report submit/review and audit transaction test passed');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
+  if (server?.listening) await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  resetPermissionCache?.();
+  closeDatabase?.();
   fs.rmSync(tempDirectory, { recursive: true, force: true });
 }
+  });
+});

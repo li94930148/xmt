@@ -2,6 +2,7 @@ import rateLimit, { ipKeyGenerator, type RateLimitRequestHandler } from 'express
 import type { NextFunction, Request, Response } from 'express';
 import type { Logger } from 'pino';
 import { apiLogger } from '../observability/logger.js';
+import { getRuntimeEnvironment } from '../config/runtime-environment.js';
 
 type RateLimitLogger = Pick<Logger, 'debug' | 'info' | 'warn'>;
 
@@ -35,7 +36,7 @@ function readBoolean(value: string | undefined, fallback: boolean) {
   return fallback;
 }
 
-export function getRateLimitConfig(env: NodeJS.ProcessEnv = process.env): RateLimitConfig {
+export function getRateLimitConfig(env: NodeJS.ProcessEnv = getRuntimeEnvironment()): RateLimitConfig {
   return {
     api: { enabled: readBoolean(env.API_RATE_LIMIT_ENABLED, true), windowMs: readPositiveInteger(env.API_RATE_LIMIT_WINDOW_MS, DEFAULT_CONFIG.api.windowMs), max: readPositiveInteger(env.API_RATE_LIMIT_MAX, DEFAULT_CONFIG.api.max) },
     loginIp: { enabled: readBoolean(env.LOGIN_IP_RATE_LIMIT_ENABLED, true), windowMs: readPositiveInteger(env.LOGIN_IP_RATE_LIMIT_WINDOW_MS, DEFAULT_CONFIG.loginIp.windowMs), max: readPositiveInteger(env.LOGIN_IP_RATE_LIMIT_MAX, DEFAULT_CONFIG.loginIp.max) },

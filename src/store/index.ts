@@ -123,15 +123,15 @@ export const useMessageStore = create<MessageState>((set) => ({
 
 interface AppState {
   sidebarCollapsed: boolean;
-  toggleSidebar: () => void;
+  toggleSidebar: () => boolean;
   notifications: { id: number; title: string; message: string; type: 'success' | 'error' | 'warning' | 'info' }[];
   addNotification: (notification: { title: string; message: string; type: 'success' | 'error' | 'warning' | 'info' }) => void;
   removeNotification: (id: number) => void;
   theme: 'light' | 'dark';
-  setTheme: (theme: 'light' | 'dark', savePreference?: boolean) => void;
-  toggleTheme: () => void;
+  setTheme: (theme: 'light' | 'dark', savePreference?: boolean) => boolean;
+  toggleTheme: () => boolean;
   fontSize: number;
-  setFontSize: (size: number) => void;
+  setFontSize: (size: number) => boolean;
   systemSettings: ManagedSystemSettings;
   setSystemSettings: (settings: ManagedSystemSettings) => void;
 }
@@ -169,19 +169,29 @@ const loadSidebarCollapsed = (): boolean => {
   }
 };
 
+function persistLocalPreference(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 let notificationSeq = 0;
 function nextNotificationId() {
   notificationSeq += 1;
   return notificationSeq;
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   sidebarCollapsed: loadSidebarCollapsed(),
-  toggleSidebar: () => set((state) => {
-    const sidebarCollapsed = !state.sidebarCollapsed;
-    localStorage.setItem('xmt_sidebar_collapsed', String(sidebarCollapsed));
-    return { sidebarCollapsed };
-  }),
+  toggleSidebar: () => {
+    const sidebarCollapsed = !get().sidebarCollapsed;
+    const persisted = persistLocalPreference('xmt_sidebar_collapsed', String(sidebarCollapsed));
+    set({ sidebarCollapsed });
+    return persisted;
+  },
   notifications: [],
   addNotification: (notification) => set((state) => {
     const last = state.notifications[state.notifications.length - 1];
@@ -202,20 +212,23 @@ export const useAppStore = create<AppState>((set) => ({
   })),
   theme: loadTheme(),
   setTheme: (theme, savePreference = true) => {
-    if (savePreference) localStorage.setItem('xmt_theme', theme);
+    const persisted = !savePreference || persistLocalPreference('xmt_theme', theme);
     applyTheme(theme);
     set({ theme });
+    return persisted;
   },
-  toggleTheme: () => set((state) => {
-    const newTheme = state.theme === 'dark' ? 'light' : 'dark';
-    localStorage.setItem('xmt_theme', newTheme);
+  toggleTheme: () => {
+    const newTheme = get().theme === 'dark' ? 'light' : 'dark';
+    const persisted = persistLocalPreference('xmt_theme', newTheme);
     applyTheme(newTheme);
-    return { theme: newTheme };
-  }),
+    set({ theme: newTheme });
+    return persisted;
+  },
   fontSize: loadFontSize(),
   setFontSize: (size) => {
-    localStorage.setItem('xmt_fontSize', size.toString());
+    const persisted = persistLocalPreference('xmt_fontSize', size.toString());
     set({ fontSize: size });
+    return persisted;
   },
   systemSettings: defaultSystemSettings,
   setSystemSettings: (systemSettings) => set({ systemSettings }),

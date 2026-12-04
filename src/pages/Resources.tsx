@@ -30,6 +30,7 @@ import { findUniqueArchiveScriptSourceSnapshot } from '../components/resource-ce
 import { useDebounce } from '../hooks/useDebounce';
 import { usePermission } from '../hooks/usePermission';
 import { formatBeijingDate, formatBeijingTime } from '../lib/utils';
+import { dateKeyBjt } from '../../shared/time/index.js';
 import { productionSourceSnapshotHref } from '../lib/productionSourceSnapshot';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
 import { useAppStore, useAuthStore } from '../store';
@@ -959,7 +960,7 @@ export default function Resources() {
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <MetricCard title="总归档" value={hasLoadedArchiveList ? total : '—'} icon={Archive} tone="primary" />
-        <MetricCard title="今日新增" value={hasLoadedArchiveList ? archives.filter((item) => item.created_at?.slice(0, 10) === new Date().toISOString().slice(0, 10)).length : '—'} icon={Calendar} tone="cyan" />
+        <MetricCard title="今日新增" value={hasLoadedArchiveList ? archives.filter((item) => item.created_at?.slice(0, 10) === dateKeyBjt()).length : '—'} icon={Calendar} tone="cyan" />
         <MetricCard title="待整理" value={hasLoadedArchiveList ? archives.filter((item) => !item.platform && !item.scriptVersion).length : '—'} icon={Package} tone="amber" />
         <MetricCard title="已关联内容" value={hasLoadedArchiveList ? linkedCount : '—'} icon={FileText} tone="success" />
       </div>

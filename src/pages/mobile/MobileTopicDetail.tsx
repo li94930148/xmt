@@ -88,6 +88,7 @@ export default function MobileTopicDetail() {
   const [submittingAudit, setSubmittingAudit] = useState(false);
   const [startingProduction, setStartingProduction] = useState(false);
   const [repairingStageRecord, setRepairingStageRecord] = useState(false);
+  const [repairVerificationPending, setRepairVerificationPending] = useState(false);
   const [uncertainStatusWrite, setUncertainStatusWrite] = useState<PendingStatusWrite | null>(null);
   const [verifyingStatusWrite, setVerifyingStatusWrite] = useState(false);
   const [uncertainEditWrite, setUncertainEditWrite] = useState<MobileTopicEditRecovery | null>(null);
@@ -105,6 +106,7 @@ export default function MobileTopicDetail() {
   const advanceInFlightRef = useRef(false);
   const auditSubmissionInFlightRef = useRef(false);
   const repairStageRecordInFlightRef = useRef(false);
+  const repairVerificationInFlightRef = useRef(false);
   const uncertainStatusWriteRef = useRef<PendingStatusWrite | null>(null);
   const statusVerificationInFlightRef = useRef(false);
   const uncertainEditWriteRef = useRef<MobileTopicEditRecovery | null>(null);
@@ -113,6 +115,16 @@ export default function MobileTopicDetail() {
   const networkState = useNetworkState();
   const appStore = useAppStore();
   const user = useAuthStore((state) => state.user);
+  const repairScopeRef = useRef('');
+  repairScopeRef.current = `${user?.id ?? ''}:${id ?? ''}`;
+  const handoffRouteRef = useRef({ id, revision: 0 });
+  if (handoffRouteRef.current.id !== id) handoffRouteRef.current = { id, revision: handoffRouteRef.current.revision + 1 };
+  const handoffPageMountedRef = useRef(true);
+  useEffect(() => {
+    handoffPageMountedRef.current = true;
+    return () => { handoffPageMountedRef.current = false; };
+  }, []);
+  useEffect(() => { setRepairVerificationPending(false); }, [id, user?.id]);
   const handoffTopicId = Number(id);
   const handoffRecoveryScope = `${Number(user?.id) || 0}:${handoffTopicId || 0}`;
   const [handoffRecoverySnapshot, setHandoffRecoverySnapshot] = useState<{
@@ -515,7 +527,15 @@ export default function MobileTopicDetail() {
     if (uncertainEditWriteRef.current) { setNotice('请先只读核实上一次选题内容保存结果；核实前不会开始创作。'); return; }
     if (uncertainStatusWriteRef.current) { setNotice('请先只读核实上一次审核或状态操作结果；核实前不会开始创作。'); return; }
     if (networkState !== 'online') { setNotice('目前离线，尚未创建创作草稿。'); return; }
-    if (!handoffRecoveryLoaded || (action === 'start' && handoffRecovery)) return;
+    if (!handoffRecoveryLoaded || (action === 'start' && handoffRecovery) || !user?.id) return;
+    const actorId = user.id;
+    const requestedTopicId = topic.id;
+    const routeRevision = handoffRouteRef.current.revision;
+    let accountChanged = false;
+    const unsubscribe = useAuthStore.subscribe((state) => { if (state.user?.id !== actorId) accountChanged = true; });
+    const isCurrentScope = () => !accountChanged && handoffPageMountedRef.current
+      && useAuthStore.getState().user?.id === actorId && repairScopeRef.current === `${actorId}:${requestedTopicId}`
+      && handoffRouteRef.current.revision === routeRevision;
     startProductionInFlight.current = true;
     setStartingProduction(true);
     setNotice('');
@@ -528,7 +548,9 @@ export default function MobileTopicDetail() {
         getCreateStatus: getProductionCreateStatus,
         getProductionById,
         userId: user?.id,
+        isCurrentScope,
       }, action);
+      if (!isCurrentScope()) return;
       if (result.advanced) setTopic((currentTopic) => currentTopic ? { ...currentTopic, status: 'production' } : currentTopic);
       if (result.kind === 'opened') {
         setHandoffRecoverySnapshot({ scope: handoffRecoveryScope, recovery: null });
@@ -553,18 +575,47 @@ export default function MobileTopicDetail() {
         setNotice('');
       }
     } catch (error) {
+      if (!isCurrentScope()) return;
       setHandoffRecoverySnapshot({
         scope: handoffRecoveryScope,
         recovery: readTopicProductionCreateRecovery(user?.id, topic.id),
       });
       setNotice(getUserFacingErrorMessage(error, '开始创作失败，请检查连接后重试。'));
     } finally {
+      unsubscribe();
       startProductionInFlight.current = false;
-      setStartingProduction(false);
+      if (handoffPageMountedRef.current) {
+        if (!isCurrentScope() && useAuthStore.getState().user?.id === actorId
+          && repairScopeRef.current === `${actorId}:${requestedTopicId}` && handoffRouteRef.current.revision === routeRevision) {
+          setHandoffRecoverySnapshot({ scope: handoffRecoveryScope, recovery: readTopicProductionCreateRecovery(actorId, requestedTopicId) });
+        }
+        setStartingProduction(false);
+      }
+    }
+  };
+  const verifyStageRecordRepair = async (topicId: number, actorId: number) => {
+    if (repairVerificationInFlightRef.current) return;
+    repairVerificationInFlightRef.current = true;
+    setRepairingStageRecord(true);
+    const scope = `${actorId}:${topicId}`;
+    try {
+      const refreshed = await getTopic(topicId, { cache: 'no-store' });
+      if (repairScopeRef.current !== scope || useAuthStore.getState().user?.id !== actorId) return;
+      if (!refreshed.stage_record_presence || !['production', 'shooting', 'publishing'].every((stage) => typeof refreshed.stage_record_presence?.[stage as TopicStageRecord] === 'boolean')) throw new Error('阶段记录状态不可用');
+      setTopic(refreshed);
+      setRepairVerificationPending(false);
+      setNotice('已重新读取当前阶段与记录状态，请根据页面提示决定下一步。');
+    } catch {
+      if (repairScopeRef.current !== scope || useAuthStore.getState().user?.id !== actorId) return;
+      setRepairVerificationPending(true);
+      setNotice('阶段记录结果暂时无法确认；请先只读核实，避免重复操作。');
+    } finally {
+      repairVerificationInFlightRef.current = false;
+      if (repairScopeRef.current === scope && useAuthStore.getState().user?.id === actorId) setRepairingStageRecord(false);
     }
   };
   const repairStageRecord = async () => {
-    if (!topic || !canEditTopic || repairStageRecordInFlightRef.current) return;
+    if (!topic || !user?.id || !canEditTopic || repairStageRecordInFlightRef.current || repairVerificationPending) return;
     if (editConflict) { setNotice('请先处理选题内容并发变化，再补齐阶段记录。'); return; }
     if (uncertainEditWriteRef.current) { setNotice('请先只读核实上一次选题内容保存结果；核实前不会补齐阶段记录。'); return; }
     if (networkState !== 'online') { setNotice('目前离线，尚未补建阶段记录。'); return; }
@@ -574,17 +625,31 @@ export default function MobileTopicDetail() {
     try {
       let result: Awaited<ReturnType<typeof repairCurrentTopicStageRecord>>;
       try {
-        result = await repairCurrentTopicStageRecord(topic.id);
+        result = await repairCurrentTopicStageRecord(topic.id, topic.status);
       } catch (error) {
-        setNotice(getUserFacingErrorMessage(error, '补齐阶段记录失败，请检查连接后重试。'));
+        if (repairScopeRef.current !== `${user.id}:${topic.id}` || useAuthStore.getState().user?.id !== user.id) return;
+        const status = error instanceof TopicApiError ? error.status : 0;
+        if (status === 409) {
+          setRepairVerificationPending(true);
+          await verifyStageRecordRepair(topic.id, user.id);
+        } else if (status >= 400 && status < 500 && ![408, 425, 429].includes(status)) {
+          setNotice(getUserFacingErrorMessage(error, '补齐阶段记录失败，请刷新后重试。'));
+        } else {
+          setRepairVerificationPending(true);
+          await verifyStageRecordRepair(topic.id, user.id);
+        }
         return;
       }
 
       try {
-        const refreshed = await getTopic(topic.id);
+        const refreshed = await getTopic(topic.id, { cache: 'no-store' });
+        if (repairScopeRef.current !== `${user.id}:${topic.id}` || useAuthStore.getState().user?.id !== user.id) return;
+        if (!refreshed.stage_record_presence || !['production', 'shooting', 'publishing'].every((stage) => typeof refreshed.stage_record_presence?.[stage as TopicStageRecord] === 'boolean')) throw new Error('阶段记录状态不可用');
         setTopic(refreshed);
         setNotice(result.created ? '阶段记录已补齐；选题阶段未变更，操作已记入历史。' : '阶段记录已存在，未重复创建。');
       } catch {
+        if (repairScopeRef.current !== `${user.id}:${topic.id}` || useAuthStore.getState().user?.id !== user.id) return;
+        setRepairVerificationPending(true);
         setNotice(result.created
           ? '服务端已确认阶段记录补齐；页面刷新失败，请重新加载确认当前状态，不要重复操作。'
           : '服务端已确认阶段记录存在；页面刷新失败，请重新加载确认当前状态。');
@@ -678,7 +743,7 @@ export default function MobileTopicDetail() {
           {verifyingStatusWrite ? '正在只读核实…' : '只读核实'}
         </ActionButton>
       </div> : null}
-      {missingCurrentStageRecord && requiredStageRecord ? <section role="alert" className="space-y-3 rounded-2xl border border-studio-border-soft bg-studio-amber-soft p-4"><div><h2 className="text-sm font-semibold text-studio-amber-contrast">当前阶段缺少{requiredStageRecordLabel}记录</h2><p className="mt-1 text-sm leading-6 text-studio-text-secondary">{topic.status === 'completed' ? '选题已完成，请先核对发布历史；系统不会自动补建历史发布数据。' : '请先补齐当前阶段记录，再推进到下一阶段。补齐不会改变选题状态，操作会记入历史。'}</p></div>{topic.status !== 'completed' && canEditTopic ? <ActionButton type="button" variant="primary" disabled={repairingStageRecord || networkState !== 'online' || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => void repairStageRecord()} className="min-h-11 w-full justify-center">{repairingStageRecord ? '正在补齐…' : `补齐${requiredStageRecordLabel}记录`}</ActionButton> : null}</section> : null}
+      {missingCurrentStageRecord && requiredStageRecord ? <section role="alert" className="space-y-3 rounded-2xl border border-studio-border-soft bg-studio-amber-soft p-4"><div><h2 className="text-sm font-semibold text-studio-amber-contrast">当前阶段缺少{requiredStageRecordLabel}记录</h2><p className="mt-1 text-sm leading-6 text-studio-text-secondary">{topic.status === 'completed' ? '选题已完成，请先核对发布历史；系统不会自动补建历史发布数据。' : '请先补齐当前阶段记录，再推进到下一阶段。补齐不会改变选题状态，操作会记入历史。'}</p></div>{topic.status !== 'completed' && canEditTopic ? repairVerificationPending ? <ActionButton type="button" variant="secondary" disabled={repairingStageRecord || networkState !== 'online'} onClick={() => { if (user?.id) void verifyStageRecordRepair(topic.id, user.id); }} className="min-h-11 w-full justify-center">只读核实阶段记录</ActionButton> : <ActionButton type="button" variant="primary" disabled={repairingStageRecord || networkState !== 'online' || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => void repairStageRecord()} className="min-h-11 w-full justify-center">{repairingStageRecord ? '正在补齐…' : `补齐${requiredStageRecordLabel}记录`}</ActionButton> : null}</section> : null}
       <div className="grid grid-cols-2 gap-3 text-sm"><div className="rounded-xl border border-studio-border-soft p-3"><p className="text-xs text-studio-text-secondary">创建人</p><p className="mt-1 truncate">{topic.creator_name ?? '—'}</p></div><div className="rounded-xl border border-studio-border-soft p-3"><p className="text-xs text-studio-text-secondary">更新时间</p><p className="mt-1 truncate">{topic.updated_at ? formatBeijingDate(topic.updated_at) : '—'}</p></div></div>
       <label className="block rounded-2xl border border-studio-border-soft bg-studio-surface p-4"><span className="mb-2 block text-sm font-semibold">选题标题</span><input id="mobile-topic-title" name="topicTitle" value={title} disabled={!canEditTopic || permissionsLoading || saving || Boolean(uncertainEditWrite) || Boolean(editConflict)} onChange={(event) => { setEdited(true); setTitle(event.target.value); }} className="min-h-11 w-full rounded-xl border border-studio-border-soft bg-studio-bg px-3 text-sm outline-none focus:border-studio-cyan disabled:opacity-60" /></label>
       <label className="block rounded-2xl border border-studio-border-soft bg-studio-surface p-4"><span className="mb-2 block text-sm font-semibold">选题说明</span><textarea id="mobile-topic-description" name="topicDescription" value={description} disabled={!canEditTopic || permissionsLoading || saving || Boolean(uncertainEditWrite) || Boolean(editConflict)} onChange={(event) => { setEdited(true); setDescription(event.target.value); }} className="min-h-40 w-full resize-y rounded-xl border border-studio-border-soft bg-studio-bg p-3 text-sm leading-6 outline-none focus:border-studio-cyan disabled:opacity-60" placeholder="补充选题背景、目标受众和创作思路" /></label>

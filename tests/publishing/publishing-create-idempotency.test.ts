@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('publishing creation retries preserve request idempotency and recovery', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-publishing-create-idempotency-'));
 process.env.XMT_DB_PATH = path.join(directory, 'publishing-create.db');
 process.env.JWT_SECRET = 'publishing-create-idempotency-test-secret';
@@ -67,7 +71,9 @@ try {
 
   const created = await postCreate(payload);
   assert.equal(created.status, 200);
-  const createdBody = await created.json() as { publishingId: number; idempotent_replay: boolean };
+  const createdBody = await created.json() as { success?: boolean; data?: { publishingId: number; idempotent_replay: boolean }; publishingId: number; idempotent_replay: boolean };
+  assert.equal(createdBody.success, true);
+  assert.deepEqual(createdBody.data, { message: '发布记录添加成功', publishingId: createdBody.publishingId, idempotent_replay: false });
   assert.ok(Number.isInteger(createdBody.publishingId) && createdBody.publishingId > 0);
   assert.equal(createdBody.idempotent_replay, false);
   assert.equal(Number((await queryOne<{ total: number }>('SELECT COUNT(*) AS total FROM publishing WHERE topic_id=?', [topicId]))?.total), 1);
@@ -80,7 +86,10 @@ try {
   ]);
   for (const response of [replay, replayAgain, replayConcurrentA, replayConcurrentB]) {
     assert.equal(response.status, 200, 'same-key concurrent retries return the original successful result');
-    const body = await response.json() as { publishingId: number; idempotent_replay: boolean };
+    const body = await response.json() as { success?: boolean; data?: { publishingId: number; idempotent_replay: boolean }; publishingId: number; idempotent_replay: boolean };
+    assert.equal(body.success, true);
+    assert.equal(body.data?.publishingId, createdBody.publishingId);
+    assert.equal(body.data?.idempotent_replay, true);
     assert.equal(body.publishingId, createdBody.publishingId);
     assert.equal(body.idempotent_replay, true);
   }
@@ -89,21 +98,37 @@ try {
 
   const changedPayload = await postCreate({ ...payload, platform: '其他平台' });
   assert.equal(changedPayload.status, 409, 'a request id cannot be reused with a different payload');
+  const changedPayloadBody = await changedPayload.json() as { success?: boolean; code?: string };
+  assert.equal(changedPayloadBody.success, false);
+  assert.equal(changedPayloadBody.code, 'PUBLISHING_CREATE_REQUEST_CONFLICT');
   const invalidStatus = await fetch(`${base}/publishing/create-request/not-a-uuid`, { headers });
   assert.equal(invalidStatus.status, 400);
   assert.equal(invalidStatus.headers.get('Cache-Control'), 'no-store');
+  const invalidStatusBody = await invalidStatus.json() as { success?: boolean; code?: string };
+  assert.equal(invalidStatusBody.success, false);
+  assert.equal(invalidStatusBody.code, 'VALIDATION_ERROR');
 
   const verified = await fetch(`${base}/publishing/create-request/${requestId}`, { headers });
   assert.equal(verified.status, 200);
   assert.equal(verified.headers.get('Cache-Control'), 'no-store');
-  assert.deepEqual(await verified.json(), { publishingId: createdBody.publishingId });
+  const verifiedBody = await verified.json() as { success?: boolean; data?: unknown; publishingId?: number };
+  assert.equal(verifiedBody.success, true);
+  assert.deepEqual(verifiedBody.data, { publishingId: createdBody.publishingId });
+  assert.equal(verifiedBody.publishingId, createdBody.publishingId);
   const hiddenStatus = await fetch(`${base}/publishing/create-request/${requestId}`, { headers: otherHeaders });
   assert.equal(hiddenStatus.status, 404,
     'another user cannot read the request key or learn the publication id');
   assert.equal(hiddenStatus.headers.get('Cache-Control'), 'no-store');
+  const hiddenStatusBody = await hiddenStatus.json() as { success?: boolean; code?: string; publishingId?: number };
+  assert.equal(hiddenStatusBody.success, false);
+  assert.equal(hiddenStatusBody.code, 'RESOURCE_NOT_FOUND');
+  assert.equal(hiddenStatusBody.publishingId, undefined, 'the error never reveals another creator request id');
   const missingStatus = await fetch(`${base}/publishing/create-request/11111111-1111-4111-8111-111111111111`, { headers });
   assert.equal(missingStatus.status, 404);
   assert.equal(missingStatus.headers.get('Cache-Control'), 'no-store');
+  const missingStatusBody = await missingStatus.json() as { success?: boolean; code?: string };
+  assert.equal(missingStatusBody.success, false);
+  assert.equal(missingStatusBody.code, 'RESOURCE_NOT_FOUND');
   const unauthenticatedStatus = await fetch(`${base}/publishing/create-request/${requestId}`);
   assert.equal(unauthenticatedStatus.status, 401);
   assert.equal(unauthenticatedStatus.headers.get('Cache-Control'), 'no-store');
@@ -112,22 +137,39 @@ try {
   const publishingDetail = await fetch(`${base}/publishing/${createdBody.publishingId}`, { headers });
   assert.equal(publishingDetail.status, 200);
   assert.equal(publishingDetail.headers.get('cache-control'), 'no-store', 'publishing update and delete recovery must read current detail');
+  const publishingDetailBody = await publishingDetail.json() as { success?: boolean; data?: { id?: number }; id?: number };
+  assert.equal(publishingDetailBody.success, true);
+  assert.equal(publishingDetailBody.data?.id, createdBody.publishingId);
+  assert.equal(publishingDetailBody.id, createdBody.publishingId, 'legacy detail fields remain available');
   const missingPublishingDetail = await fetch(`${base}/publishing/999999`, { headers });
   assert.equal(missingPublishingDetail.status, 404);
   assert.equal(missingPublishingDetail.headers.get('cache-control'), 'no-store');
+  const missingPublishingDetailBody = await missingPublishingDetail.json() as { success?: boolean; code?: string };
+  assert.equal(missingPublishingDetailBody.success, false);
+  assert.equal(missingPublishingDetailBody.code, 'RESOURCE_NOT_FOUND');
   const unauthenticatedPublishingDetail = await fetch(`${base}/publishing/${createdBody.publishingId}`);
   assert.equal(unauthenticatedPublishingDetail.status, 401);
   assert.equal(unauthenticatedPublishingDetail.headers.get('cache-control'), 'no-store');
 
   const deleted = await fetch(`${base}/publishing/${createdBody.publishingId}`, { method: 'DELETE', headers });
   assert.equal(deleted.status, 200);
+  const deletedBody = await deleted.json() as { success?: boolean; data?: { message?: string }; message?: string };
+  assert.equal(deletedBody.success, true);
+  assert.deepEqual(deletedBody.data, { message: '发布记录删除成功' });
   const deletedPublishingDetail = await fetch(`${base}/publishing/${createdBody.publishingId}`, { headers });
   assert.equal(deletedPublishingDetail.status, 404);
   assert.equal(deletedPublishingDetail.headers.get('cache-control'), 'no-store');
+  const deletedPublishingDetailBody = await deletedPublishingDetail.json() as { success?: boolean; code?: string };
+  assert.equal(deletedPublishingDetailBody.success, false);
+  assert.equal(deletedPublishingDetailBody.code, 'RESOURCE_NOT_FOUND');
   const deletedStatus = await fetch(`${base}/publishing/create-request/${requestId}`, { headers });
   assert.equal(deletedStatus.status, 410,
     'the create request ledger records a tombstone after the publication is deleted');
   assert.equal(deletedStatus.headers.get('Cache-Control'), 'no-store');
+  const deletedStatusBody = await deletedStatus.json() as { success?: boolean; code?: string; deleted?: boolean };
+  assert.equal(deletedStatusBody.success, false);
+  assert.equal(deletedStatusBody.code, 'RESOURCE_NOT_FOUND');
+  assert.equal(deletedStatusBody.deleted, true);
   assert.equal((await postCreate(payload)).status, 410, 'a delayed retry cannot resurrect a deleted publication');
   assert.equal(Number((await queryOne<{ total: number }>('SELECT COUNT(*) AS total FROM publishing WHERE topic_id=?', [topicId]))?.total), 0);
   assert.equal(Number((await queryOne<{ total: number }>('SELECT COUNT(*) AS total FROM publishing_create_request_keys WHERE client_request_id=?', [requestId]))?.total), 1,
@@ -142,3 +184,6 @@ try {
   await closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

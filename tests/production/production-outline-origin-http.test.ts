@@ -2,17 +2,27 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { Server } from 'node:http';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('production outline origin HTTP contract', async () => {
+  await withSanitizedTestEnvironment(async () => {
 const tempDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-production-outline-origin-http-'));
+let server: Server | undefined;
+let closeDatabase: (() => void) | undefined;
+
+try {
 process.env.XMT_DB_PATH = path.join(tempDirectory, 'test.db');
 process.env.JWT_SECRET = 'production-outline-origin-test-secret';
 
-const [{ default: app }, { initDatabase, closeDatabase }, database, { signToken }] = await Promise.all([
+const [{ default: app }, { initDatabase, closeDatabase: closeDatabaseConnection }, database, { signToken }] = await Promise.all([
   import('../../api/app.js'),
   import('../../api/database/db.js'),
   import('../../api/database/utils.js'),
   import('../../api/utils/jwt.js'),
 ]);
+closeDatabase = closeDatabaseConnection;
 
 await initDatabase();
 const userId = await database.executeInsert(
@@ -20,9 +30,13 @@ const userId = await database.executeInsert(
 );
 await database.execute("INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code='editor'", [userId]);
 const token = signToken({ userId, username: 'outline_origin_editor', role: 'editor' });
-const server = app.listen(0, '127.0.0.1');
-await new Promise<void>((resolve) => server.once('listening', resolve));
-const address = server.address();
+const activeServer = app.listen(0, '127.0.0.1');
+server = activeServer;
+await new Promise<void>((resolve, reject) => {
+  activeServer.once('error', reject);
+  activeServer.once('listening', resolve);
+});
+const address = activeServer.address();
 assert(address && typeof address === 'object');
 const base = `http://127.0.0.1:${address.port}/api/workflow/production`;
 const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
@@ -48,7 +62,6 @@ async function createProduction(topicId: number, content: string, originType?: s
   });
 }
 
-try {
   const originalOutline = '<p>创建时的大纲快照</p>';
   const topicId = await createTopic('有来源的大纲选题', originalOutline);
   await database.execute(`INSERT INTO workflow_document_versions
@@ -77,7 +90,9 @@ try {
 
   const detail = await fetch(`${base}/${createdPayload.productionId}`, { headers });
   assert.equal(detail.status, 200);
-  const detailPayload = await detail.json() as Record<string, unknown>;
+  const detailResponse = await detail.json() as { data?: Record<string, unknown> };
+  const detailPayload = detailResponse.data;
+  assert(detailPayload, 'production detail uses the standard success response envelope');
   assert.equal(detailPayload.origin_source_type, 'topic_outline');
   assert.equal(detailPayload.origin_source_content_snapshot, originalOutline);
   assert.equal(detailPayload.origin_source_outline_version, 'v1.2');
@@ -102,7 +117,9 @@ try {
   assert.equal(reassigned.status, 200, 'production may keep its existing topic-reassignment contract');
   const reassignedDetail = await fetch(`${base}/${createdPayload.productionId}`, { headers });
   assert.equal(reassignedDetail.status, 200);
-  const reassignedPayload = await reassignedDetail.json() as Record<string, unknown>;
+  const reassignedResponse = await reassignedDetail.json() as { data?: Record<string, unknown> };
+  const reassignedPayload = reassignedResponse.data;
+  assert(reassignedPayload, 'reassigned production detail uses the standard success response envelope');
   assert.equal(reassignedPayload.topic_id, reassignedTopicId, 'the current production relation reflects the reassignment');
   assert.equal(reassignedPayload.origin_source_topic_id, topicId, 'the historical origin still points to the creation-time topic');
   assert.equal(reassignedPayload.origin_source_outline_version, 'v1.2', 'same version labels on another topic do not change the source identity');
@@ -161,7 +178,9 @@ try {
   assert.equal(invalidOrigin.status, 400, 'unknown provenance kinds fail closed');
   console.log('Production outline origin HTTP tests passed.');
 } finally {
-  await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  await closeDatabase();
+  if (server?.listening) await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  closeDatabase?.();
   fs.rmSync(tempDirectory, { recursive: true, force: true });
 }
+  });
+});

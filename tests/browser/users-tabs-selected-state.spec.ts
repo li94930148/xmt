@@ -24,18 +24,18 @@ app.get('/__qa', (_req, res) => res.type('html').send(
   `<script>localStorage.setItem('xmt_user',${JSON.stringify(JSON.stringify(user))});localStorage.setItem('xmt_token','users-tabs-selected-state-fixture');localStorage.setItem('xmt_theme','light');localStorage.setItem('xmt_last_version_seen',${JSON.stringify(version)});location.replace('/users');</script>`,
 ));
 app.get('/api/auth/me', (_req, res) => res.json(user));
-app.get('/api/permissions/my', (_req, res) => res.json(['user:view', 'user:logs', 'user:create', 'user:update']));
+app.get('/api/permissions/my', (_req, res) => res.json({ success: true, data: ['user:view', 'user:logs', 'user:create', 'user:update'] }));
 app.get('/api/messages/unread', (_req, res) => res.json({ unreadCount: 0 }));
 app.get(['/api/system-settings', '/api/system-settings/public'], (_req, res) => res.json({}));
 app.get('/api/users', (_req, res) => {
   usersListReads += 1;
-  return res.json({ data: [listedUser], total: 1, page: 1, limit: 50 });
+  return res.json({ success: true, data: [listedUser], pagination: { total: 1, page: 1, limit: 50 } });
 });
 app.get('/api/users/logs', (_req, res) => {
   userLogsReads += 1;
-  return res.json({ data: [], total: 0, page: 1, limit: 20 });
+  return res.json({ success: true, data: [], pagination: { total: 0, page: 1, limit: 20 } });
 });
-app.get('/api/users/assignable-roles', (_req, res) => res.json([{ id: 9, code: 'member', name: '普通成员' }]));
+app.get('/api/users/assignable-roles', (_req, res) => res.json({ success: true, data: [{ id: 9, code: 'member', name: '普通成员' }] }));
 app.use('/api', (req, res) => {
   if (req.method !== 'GET') businessWrites += 1;
   return res.json({ data: [], total: 0, page: 1, limit: 20 });

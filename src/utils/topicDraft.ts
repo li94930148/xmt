@@ -1,3 +1,5 @@
+import { formatBjtDisplay } from '../../shared/time/index.js';
+
 import { clearSafeDraft, readSafeDraftValue, userSafeDraftKey, writeSafeDraft } from '@/platform/safe-draft';
 
 export type TopicDraft = {
@@ -71,13 +73,7 @@ export function topicDraftTitle(draft: TopicDraft) {
 }
 
 export function formatTopicDraftUpdatedAt(timestamp: number) {
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    timeZone: 'Asia/Shanghai',
-  }).format(new Date(timestamp));
+  return formatBjtDisplay(timestamp, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
 }
 
 function sortDrafts(entries: TopicDraftEntry[]) {

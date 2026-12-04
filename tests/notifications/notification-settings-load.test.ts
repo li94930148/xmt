@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  getNotificationPreferences,
   getNotificationSettings,
   notificationPreferencesMatch,
   saveNotificationPreferences,
@@ -17,20 +18,33 @@ describe('notification settings load and save recovery', () => {
     const data = await getNotificationSettings('test-token', async (input, init) => {
       calls.push(String(input));
       assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer test-token');
-      if (String(input).endsWith('/preferences')) return response([{ channel: 'email', event_type: 'review', enabled: true }]);
-      if (String(input).endsWith('/channels')) return response([{ id: 'email', name: '邮件', description: '' }]);
-      return response([{ id: 'review', name: '审核', description: '' }]);
-  });
-  assert.equal(calls.length, 3);
-  assert.equal(data.preferences[0].enabled, true);
-  assert.equal(data.channels[0].id, 'email');
-  assert.equal(data.events[0].id, 'review');
+      assert.equal(init?.cache, 'no-store', 'all private notification setting reads bypass browser caches');
+      if (String(input).endsWith('/preferences')) return response({ success: true, data: [{ channel: 'email', event_type: 'review', enabled: true }] });
+      if (String(input).endsWith('/channels')) return response({ success: true, data: [{ id: 'email', name: '邮件', description: '' }] });
+      return response({ success: true, data: [{ id: 'review', name: '审核', description: '' }] });
+    });
+    assert.equal(calls.length, 3);
+    assert.equal(data.preferences[0].enabled, true);
+    assert.equal(data.channels[0].id, 'email');
+    assert.equal(data.events[0].id, 'review');
+
+    const legacyPreferences = await getNotificationPreferences('test-token', async () => response([
+      { channel: 'web', event_type: 'review', enabled: true },
+    ]));
+    assert.equal(legacyPreferences[0]?.channel, 'web', 'legacy array responses remain readable during rollout');
 
   await assert.rejects(
     getNotificationSettings('test-token', async (input) => String(input).endsWith('/events')
       ? response({ message: '事件服务暂不可用' }, 503)
       : response([])),
     /事件服务暂不可用/,
+  );
+  await assert.rejects(
+    getNotificationSettings('test-token', async (input) => String(input).endsWith('/events')
+      ? response({ success: false, error: '事件目录正在维护' }, 503)
+      : response([])),
+    /事件目录正在维护/,
+    'standard error envelopes remain user-readable',
   );
   await assert.rejects(
     getNotificationSettings('test-token', async (input) => String(input).endsWith('/events')

@@ -15,6 +15,13 @@ const { signToken } = await import('../../api/utils/jwt.js');
 const { clearPermissionCache } = await import('../../api/middleware/permissions.js');
 const { default: workflowRouter } = await import('../../api/routes/workflow.js');
 
+async function readShootingDetail(response: Response) {
+  const payload = await response.json() as { success?: unknown; data?: unknown } | Record<string, unknown>;
+  return payload && typeof payload === 'object' && 'success' in payload && payload.success === true && 'data' in payload
+    ? payload.data
+    : payload;
+}
+
 await initDatabase();
 
 async function createRole(code: string, permission: string | null) {
@@ -131,9 +138,9 @@ try {
   const originalReaderHistory = await fetch(`${base}/production/${productionId}/history?version=v1.0`, { headers: headersFor(sourceUserId) });
   assert.equal(originalReaderHistory.status, 403, 'the existing history endpoint is not broadened to topic A');
 
-  const shootingDetail = await fetch(`${base}/shooting/${shootingId}`, { headers: headersFor(sourceTopicOwnerId) }).then((response) => response.json());
+  const shootingDetail = await fetch(`${base}/shooting/${shootingId}`, { headers: headersFor(sourceTopicOwnerId) }).then(readShootingDetail);
   assert.equal(shootingDetail.script_source_production.content, '<p>来源选题 A 的精确历史稿</p>', 'the source topic owner can see the precise referenced history on the stage detail');
-  const reassignedTopicShooting = await fetch(`${base}/shooting/${reassignedTopicShootingId}`, { headers: headersFor(currentUserId) }).then((response) => response.json());
+  const reassignedTopicShooting = await fetch(`${base}/shooting/${reassignedTopicShootingId}`, { headers: headersFor(currentUserId) }).then(readShootingDetail);
   assert.equal(reassignedTopicShooting.topic_id, currentTopicId, 'the stage record belongs to reassigned topic B');
   assert.equal(reassignedTopicShooting.script_source_production_id, productionId);
   assert.equal(reassignedTopicShooting.script_source_version, 'v1.0');
@@ -143,7 +150,17 @@ try {
 
   const sourceSnapshotResponse = await fetch(sourceUrl(productionId, 'v1.0'), { headers: headersFor(sourceTopicOwnerId) });
   assert.equal(sourceSnapshotResponse.status, 200, 'the original source topic owner can open the read-only source snapshot');
-  const sourceSnapshot = await sourceSnapshotResponse.json();
+  const sourceSnapshot = await sourceSnapshotResponse.json() as {
+    success?: boolean;
+    data?: { source_topic_id: number; version: string; content: string };
+    source_topic_id: number;
+    version: string;
+    content: string;
+  };
+  assert.equal(sourceSnapshot.success, true);
+  assert.equal(sourceSnapshot.data?.source_topic_id, sourceTopicId);
+  assert.equal(sourceSnapshot.data?.version, 'v1.0');
+  assert.equal(sourceSnapshot.data?.content, '<p>来源选题 A 的精确历史稿</p>');
   assert.equal(sourceSnapshot.source_topic_id, sourceTopicId);
   assert.equal(sourceSnapshot.version, 'v1.0');
   assert.equal(sourceSnapshot.content, '<p>来源选题 A 的精确历史稿</p>');
@@ -163,8 +180,9 @@ try {
   assert.equal(staleTopicConstraint.status, 404, 'a client topic id that disagrees with the stored A source is rejected');
   const currentTopicCanStillReadCurrentProduction = await fetch(`${base}/production/${productionId}`, { headers: headersFor(currentUserId) });
   assert.equal(currentTopicCanStillReadCurrentProduction.status, 200);
-  const currentProductionPayload = await currentTopicCanStillReadCurrentProduction.json();
-  assert.match(currentProductionPayload.content, /当前稿只属于 B/);
+  const currentProductionPayload = await currentTopicCanStillReadCurrentProduction.json() as { success?: boolean; data?: { content?: string }; content?: string };
+  const currentProductionData = currentProductionPayload.success === true ? currentProductionPayload.data : currentProductionPayload;
+  assert.match(String(currentProductionData?.content || ''), /当前稿只属于 B/);
   const currentUserSourceBody = await currentTopicOnly.json();
   assert.equal(JSON.stringify(currentUserSourceBody).includes('当前稿只属于 B'), false);
   const currentTopicSnapshot = await fetch(sourceUrl(productionId, 'v2.0'), { headers: headersFor(currentUserId) });

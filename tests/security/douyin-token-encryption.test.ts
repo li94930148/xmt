@@ -6,11 +6,15 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@libsql/client';
-import { assertProductionTokenEncryptionKeyConfigured, assertTokenEncryptionKeyConfigured, parseTokenEncryptionKey } from '../../api/config/token-encryption.js';
-import { migrateDouyinAccountTokens } from '../../api/services/douyin/token-migration.js';
-import { decryptTokenWithKey } from '../../api/services/douyin/token-crypto.js';
-import { decryptToken, encryptToken } from '../../api/services/douyin/token.service.js';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('Douyin token encryption validates keys, migrates safely, and supports rollback', async () =>
+  withSanitizedTestEnvironment(async () => {
+const { assertProductionTokenEncryptionKeyConfigured, assertTokenEncryptionKeyConfigured, parseTokenEncryptionKey } = await import('../../api/config/token-encryption.js');
+const { migrateDouyinAccountTokens } = await import('../../api/services/douyin/token-migration.js');
+const { decryptTokenWithKey } = await import('../../api/services/douyin/token-crypto.js');
+const { decryptToken, encryptToken } = await import('../../api/services/douyin/token.service.js');
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const migrationScript = path.join(projectRoot, 'scripts/migrate-douyin-token-encryption.ts');
 const tsxCli = path.join(projectRoot, 'node_modules/tsx/dist/cli.mjs');
@@ -244,3 +248,6 @@ try {
 } finally {
   fs.rmSync(workspace, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

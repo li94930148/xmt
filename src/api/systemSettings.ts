@@ -5,6 +5,7 @@ import {
 } from '@/lib/systemSettings';
 import { useAuthStore } from '@/store';
 import { getUserFacingErrorMessage } from '@/lib/userFacingError';
+import { unwrapApiResponse } from './response';
 
 export type SystemSettingsSaveResult =
   | { kind: 'saved'; settings: ManagedSystemSettings; recovered: boolean }
@@ -54,7 +55,7 @@ async function parseSettingsResponse(response: Response) {
     throw new Error(message);
   }
 
-  return normalizeSystemSettings(payload ?? defaultSystemSettings);
+  return normalizeSystemSettings(unwrapApiResponse<unknown>(payload, '系统设置暂时无法加载，请重试') ?? defaultSystemSettings);
 }
 
 export async function getPublicSystemSettings(): Promise<ManagedSystemSettings> {
@@ -81,7 +82,8 @@ async function getSystemSettingsForVerification(): Promise<ManagedSystemSettings
     const message = getUserFacingErrorMessage(payload, '系统设置暂时无法核实，请稍后重试');
     throw new Error(message);
   }
-  const payload = await response.json().catch(() => null) as unknown;
+  const envelope = await response.json().catch(() => null) as unknown;
+  const payload = unwrapApiResponse<unknown>(envelope, '系统设置核实响应格式异常');
   if (!isManagedSystemSettingsPayload(payload)) {
     throw new Error('系统设置核实响应格式异常');
   }
@@ -124,7 +126,13 @@ export async function updateSystemSettings(
   }
 
   if (response.ok) {
-    const payload = await response.json().catch(() => null) as unknown;
+    const envelope = await response.json().catch(() => null) as unknown;
+    let payload: unknown;
+    try {
+      payload = unwrapApiResponse<unknown>(envelope, '系统设置响应格式异常');
+    } catch {
+      return verifySystemSettingsUpdate(patch);
+    }
     if (!isManagedSystemSettingsPayload(payload)) return verifySystemSettingsUpdate(patch);
     return { kind: 'saved', settings: normalizeSystemSettings(payload), recovered: false };
   }

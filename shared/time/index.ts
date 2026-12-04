@@ -7,6 +7,7 @@
  * as the machine's local timezone.
  */
 export const BJT_TIME_ZONE = 'Asia/Shanghai';
+export const BJT_SQLITE_OFFSET_MODIFIER = '+8 hours';
 
 export type BjtRange = {
   /** Inclusive database boundary. */
@@ -78,20 +79,64 @@ export function dateKeyBjt(value: Date | number | string = nowBjt()): string {
   return formatBjtDatabase(value).slice(0, 10);
 }
 
+/** Returns the Gregorian year and month containing a value in Beijing time. */
+export function yearMonthBjt(value: Date | number | string = nowBjt()): { year: number; month: number } {
+  const dateKey = dateKeyBjt(value);
+  return { year: Number(dateKey.slice(0, 4)), month: Number(dateKey.slice(5, 7)) };
+}
+
+/** Returns whether a value is a real Gregorian YYYY-MM-DD date key. */
+export function isBjtDateKey(value: unknown): value is string {
+  if (typeof value !== 'string' || !DATE_KEY_PATTERN.test(value)) return false;
+  const parsed = new Date(value + 'T00:00:00.000Z');
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+/** Returns Sunday=0 through Saturday=6 for a validated date key. */
+export function weekdayBjt(dateKey: string): number {
+  if (!isBjtDateKey(dateKey)) throw new Error('weekdayBjt expects a valid YYYY-MM-DD date key');
+  return new Date(dateKey + 'T00:00:00.000Z').getUTCDay();
+}
+
+/** Returns a Gregorian month length using UTC date arithmetic, independent of the host timezone. */
+export function daysInBjtMonth(year: number, month: number): number {
+  if (!Number.isSafeInteger(year) || year < 1 || year > 9999 || !Number.isSafeInteger(month) || month < 1 || month > 12) {
+    throw new Error('daysInBjtMonth expects a year from 1 to 9999 and a month from 1 to 12');
+  }
+
+  const lastDay = new Date(0);
+  lastDay.setUTCHours(0, 0, 0, 0);
+  lastDay.setUTCFullYear(year, month, 0);
+  return lastDay.getUTCDate();
+}
+
+/** Adds whole calendar days without using the host timezone. */
+export function addBjtCalendarDays(dateKey: string, offset: number): string {
+  if (!isBjtDateKey(dateKey) || !Number.isSafeInteger(offset)) {
+    throw new Error('addBjtCalendarDays expects a valid YYYY-MM-DD date key and a safe integer offset');
+  }
+
+  const date = new Date(dateKey + 'T00:00:00.000Z');
+  date.setUTCDate(date.getUTCDate() + offset);
+  const result = date.toISOString().slice(0, 10);
+  if (!isBjtDateKey(result)) throw new Error('Date key is outside the supported YYYY-MM-DD range');
+  return result;
+}
+
+
 /**
  * Builds a half-open Beijing calendar range for SQL (`column >= ? AND column < ?`).
  * `endDateKey` is inclusive when supplied.
  */
 export function rangeBjt(startDateKey: string, endDateKey = startDateKey): BjtRange {
-  if (!DATE_KEY_PATTERN.test(startDateKey) || !DATE_KEY_PATTERN.test(endDateKey)) {
+  if (!isBjtDateKey(startDateKey) || !isBjtDateKey(endDateKey)) {
     throw new Error('rangeBjt expects YYYY-MM-DD date keys');
   }
 
-  const end = new Date(`${endDateKey}T00:00:00+08:00`);
-  end.setUTCDate(end.getUTCDate() + 1);
+  const endExclusiveDateKey = addBjtCalendarDays(endDateKey, 1);
   return {
     start: `${startDateKey} 00:00:00`,
-    endExclusive: formatBjtDatabase(end),
+    endExclusive: endExclusiveDateKey + ' 00:00:00',
   };
 }
 

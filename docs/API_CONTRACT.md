@@ -223,6 +223,7 @@ v1 错误响应统一为：
 
 - `GET /api/resource-center/content-topics` 在主题汇总中返回 `linked_resources` 和 `referenced_resources`，字段均为资料 `id`、显示标题、`library_type` 与 `updated_at`。前者由正式资料关联关系去重；后者仅从当前最新正式稿件解析编辑器标准 `/asset-center/resources/{id}` 且链接文字以“来源：”开头的显式引用，并从中去除已经列入 `linked_resources` 的资料。两者都应用现有资料可见范围；无权访问或已删除的资料不返回。不会解析资料草稿、任意链接或历史稿件来猜测当前选题归属，也不创建资源关系。
 - 同一接口的 `dimension_coverage` 按当前账号可见范围返回 `visible_topics_total` 与城市/人物/项目各自的 `registered_topic_counts`。统计以 `COUNT(DISTINCT topic_id)` 计数，不随关键词或维度筛选缩小范围；同一主题同类可有多个值，但在类型登记数中只计一个主题。该数据只描述明确登记现状，不代表每个主题都必须登记，也不作为完整率或质量评分。
+- 分页使用统一 `pagination.page`、`pagination.limit`、`pagination.total`；为兼容旧客户端继续保留 `page_size` 和 `total_pages`。`success: true` 与原有 `data`、分析权限标记及维度汇总字段同时返回。
 
 ### 资料编辑结果恢复（Legacy）
 

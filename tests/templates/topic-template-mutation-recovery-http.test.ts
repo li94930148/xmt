@@ -66,7 +66,9 @@ type TemplateRow = {
 async function list(userId = adminId): Promise<TemplateRow[]> {
   const response = await fetch(baseUrl, { headers: headers(userId) });
   assert.equal(response.status, 200);
-  return (await response.json() as { data: TemplateRow[] }).data;
+  const payload = await response.json() as { success: boolean; data: TemplateRow[] };
+  assert.equal(payload.success, true, 'template reads use the standard success envelope');
+  return payload.data;
 }
 
 function createFingerprint(payload: { name: string; platform: string; description: string; template_data: string | null; is_default: boolean }) {
@@ -103,7 +105,7 @@ async function createLegacy(name: string) {
     body: JSON.stringify({ name, platform: '', description: '', template_data: '原始结构' }),
   });
   assert.equal(response.status, 200);
-  return (await response.json() as { id: number }).id;
+  return (await response.json() as { data: { id: number } }).data.id;
 }
 
 try {
@@ -136,7 +138,7 @@ try {
 
   const createReplay = await fetch(baseUrl, { method: 'POST', headers: headers(adminId), body: JSON.stringify(createBody) });
   assert.equal(createReplay.status, 200);
-  assert.deepEqual(await createReplay.json(), { message: '模板创建成功', id: createdId, idempotent_replay: true });
+  assert.deepEqual(await createReplay.json(), { success: true, data: { id: createdId, idempotent_replay: true }, message: '模板创建成功' });
   assert.equal((await list()).filter((template) => template.id === createdId).length, 1, 'same-key create replay is idempotent');
   const createMismatchBody = { ...createBody, description: '改过的载荷' };
   createMismatchBody.request_fingerprint = createFingerprint({ ...createPayload, description: '改过的载荷' });
@@ -145,7 +147,7 @@ try {
   assert.equal((await createConflict.json() as { code: string }).code, 'TOPIC_TEMPLATE_MUTATION_REQUEST_CONFLICT');
 
   const otherActorStatus = await requestStatus(createId, 'create', createBody.request_fingerprint, undefined, secondAdminId);
-  assert.deepEqual(await otherActorStatus.json(), { data: { state: 'not_found' } }, 'other actors cannot inspect a receipt');
+  assert.deepEqual(await otherActorStatus.json(), { success: true, data: { state: 'not_found' } }, 'other actors cannot inspect a receipt');
   const memberStatus = await requestStatus(createId, 'create', createBody.request_fingerprint, undefined, memberId);
   assert.equal(memberStatus.status, 403);
   assert.equal(memberStatus.headers.get('cache-control'), 'no-store');
@@ -153,7 +155,7 @@ try {
   assert.equal(unauthenticatedStatus.status, 401);
   assert.equal(unauthenticatedStatus.headers.get('cache-control'), 'no-store');
   const wrongOperation = await requestStatus(createId, 'update', createBody.request_fingerprint, createdId);
-  assert.deepEqual(await wrongOperation.json(), { data: { state: 'conflict' } });
+  assert.deepEqual(await wrongOperation.json(), { success: true, data: { state: 'conflict' } });
 
   const updateRow = (await list()).find((template) => template.id === createdId);
   assert(updateRow);
@@ -169,9 +171,9 @@ try {
     method: 'PUT', headers: { ...headers(adminId), [dropResponseHeader]: '1' }, body: JSON.stringify(updateBody),
   }), /fetch failed|terminated|socket|network/i);
   const updateStatus = await requestStatus(updateId, 'update', updateBody.request_fingerprint, createdId);
-  assert.deepEqual(await updateStatus.json(), { data: { state: 'processed' } });
+  assert.deepEqual(await updateStatus.json(), { success: true, data: { state: 'processed' } });
   const updateReplay = await fetch(`${baseUrl}/${createdId}`, { method: 'PUT', headers: headers(adminId), body: JSON.stringify(updateBody) });
-  assert.deepEqual(await updateReplay.json(), { message: '模板更新成功', idempotent_replay: true });
+  assert.deepEqual(await updateReplay.json(), { success: true, data: { idempotent_replay: true }, message: '模板更新成功' });
   assert.equal((await list()).find((template) => template.id === createdId)?.name, '响应丢失更新模板');
 
   const staleRow = (await list()).find((template) => template.id === createdId);
@@ -210,6 +212,8 @@ try {
     BEGIN SELECT RAISE(ABORT, 'injected topic template receipt failure'); END`);
   const rolledBack = await fetch(`${baseUrl}/${createdId}`, { method: 'PUT', headers: headers(adminId), body: JSON.stringify(rollbackBody) });
   assert.equal(rolledBack.status, 500);
+  const safeError = await rolledBack.json() as Record<string, unknown>;
+  assert.deepEqual(safeError, { success: false, code: 'INTERNAL_ERROR', message: '更新模板失败' });
   await database.execute('DROP TRIGGER topic_template_receipt_failure');
   assert.equal((await list()).find((template) => template.id === createdId)?.name, 'legacy concurrent update', 'receipt failure rolls back the template update');
   assert.equal(Number(await database.queryOne<{ count: number }>(
@@ -247,18 +251,18 @@ try {
   }), /fetch failed|terminated|socket|network/i);
   assert.equal((await database.queryOne('SELECT id FROM topic_templates WHERE id=?', [deleteTemplateId])), null);
   const deleteStatus = await requestStatus(deleteId, 'delete', deleteBody.request_fingerprint, deleteTemplateId);
-  assert.deepEqual(await deleteStatus.json(), { data: { state: 'processed' } }, 'delete tombstone confirms the committed delete');
+  assert.deepEqual(await deleteStatus.json(), { success: true, data: { state: 'processed' } }, 'delete tombstone confirms the committed delete');
   const deleteReplay = await fetch(`${baseUrl}/${deleteTemplateId}`, { method: 'DELETE', headers: headers(adminId), body: JSON.stringify(deleteBody) });
-  assert.deepEqual(await deleteReplay.json(), { message: '模板删除成功', idempotent_replay: true });
+  assert.deepEqual(await deleteReplay.json(), { success: true, data: { idempotent_replay: true }, message: '模板删除成功' });
   assert.equal(Number(await database.queryOne<{ count: number }>(
     'SELECT COUNT(*) AS count FROM topic_template_mutation_request_keys WHERE client_request_id=?', [deleteId],
   ).then((row) => row?.count)), 1, 'the deletion tombstone survives target removal');
 
   const absentId = 'b01a2c3d-4e5f-4678-8a9b-0c1d2e3f4a74';
   const notFound = await requestStatus(absentId, 'create', 'f'.repeat(64));
-  assert.deepEqual(await notFound.json(), { data: { state: 'not_found' } });
+  assert.deepEqual(await notFound.json(), { success: true, data: { state: 'not_found' } });
   const missingTarget = await requestStatus(absentId, 'delete', 'f'.repeat(64), 999999);
-  assert.deepEqual(await missingTarget.json(), { data: { state: 'target_missing' } });
+  assert.deepEqual(await missingTarget.json(), { success: true, data: { state: 'target_missing' } });
 
   console.log('Topic-template mutation recovery HTTP test passed.');
 } finally {

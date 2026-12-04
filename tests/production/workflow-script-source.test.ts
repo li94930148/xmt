@@ -4,7 +4,18 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { workflowScriptSourceTimestamp } from '../../src/utils/workflow-script-source';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+async function readShootingDetail(response: Response) {
+  const payload = await response.json() as { success?: unknown; data?: unknown } | Record<string, unknown>;
+  return payload && typeof payload === 'object' && 'success' in payload && payload.success === true && 'data' in payload
+    ? payload.data
+    : payload;
+}
+
+test('workflow script history preserves its explicit source provenance', async () =>
+  withSanitizedTestEnvironment(async () => {
 const historyTimestamp = workflowScriptSourceTimestamp({
   version_timestamp: '2026-10-01 12:00:00',
   created_at: '2026-09-01 08:00:00',
@@ -106,7 +117,7 @@ try {
     script_source_production_id: sourceProductionId,
     script_source_version: 'v1.0',
   };
-  const fallbackDetail = await fetch(`${base}/shooting/${shootingId}`, { headers }).then((response) => response.json());
+  const fallbackDetail = await fetch(`${base}/shooting/${shootingId}`, { headers }).then(readShootingDetail);
   assert.equal(fallbackDetail.production.version_timestamp, fallbackDetail.production.updated_at, 'the current approved manuscript exposes its latest confirmed update time');
   const shootingWrite = await fetch(`${base}/shooting/${shootingId}`, {
     method: 'PUT', headers, body: JSON.stringify(sourcePayload),
@@ -148,13 +159,13 @@ try {
     ) VALUES ('shooting_script',?,'v2.0','<p>旧来源分支的成片历史</p>','major',0,?,?,?,?)`,
     [String(shootingId), director.id, sourceProductionId, 'v1.1', historicalVersionTimestamp],
   );
-  const shootingDetail = await fetch(`${base}/shooting/${shootingId}`, { headers }).then((response) => response.json());
+  const shootingDetail = await fetch(`${base}/shooting/${shootingId}`, { headers }).then(readShootingDetail);
   assert.equal(shootingDetail.script_source_production.version, 'v1.0');
   assert.equal(shootingDetail.script_source_production.content, historicalSourceContent, 'the linked historical snapshot, including its resource source URL, remains addressable after the current version advances');
   assert.equal(shootingDetail.script_source_production.version_timestamp, historicalVersionTimestamp, 'the linked history uses the exact snapshot timestamp');
   const laterShootingTimestamp = '2026-10-10 09:00:00';
   await execute('UPDATE shooting SET updated_at=? WHERE id=?', [laterShootingTimestamp, shootingId]);
-  const shootingAfterEdit = await fetch(`${base}/shooting/${shootingId}`, { headers }).then((response) => response.json());
+  const shootingAfterEdit = await fetch(`${base}/shooting/${shootingId}`, { headers }).then(readShootingDetail);
   assert.equal(shootingAfterEdit.updated_at, laterShootingTimestamp);
   assert.equal(shootingAfterEdit.script_source_production.version_timestamp, historicalVersionTimestamp, 'editing the derived shooting record cannot move the linked source version timestamp');
   const exactHistory = await fetch(`${base}/production/${sourceProductionId}/history?version=v1.0`, { headers }).then((response) => response.json());
@@ -188,6 +199,12 @@ try {
   assert.equal(retainedHistoricalSource.data[0]?.version, 'v1.1', 'the history-only source remains available to the exact-version deep link');
   const deleteReferencedProduction = await fetch(`${base}/production/${sourceProductionId}`, { method: 'DELETE', headers });
   assert.equal(deleteReferencedProduction.status, 409, 'a production record referenced by stage scripts cannot be deleted');
+  assert.deepEqual(await deleteReferencedProduction.json(), {
+    success: false,
+    error: '该创作记录仍被成片或发布剧本引用，暂不能删除；请先处理这些来源关联。',
+    message: '该创作记录仍被成片或发布剧本引用，暂不能删除；请先处理这些来源关联。',
+    code: 'PRODUCTION_SCRIPT_SOURCE_IN_USE',
+  });
   const historyOnlyTopicId = await createTopic('仅历史剧本版本引用的创作稿隔离选题');
   const historyOnlyProductionId = await executeInsert(
     `INSERT INTO production(topic_id,version,content,status,operator_id) VALUES(?,'v1.0','<p>仅历史引用</p>','approved',?)`,
@@ -227,6 +244,11 @@ try {
   );
   const failedDeleteAudit = await fetch(`${base}/production/${deletionProductionId}`, { method: 'DELETE', headers });
   assert.equal(failedDeleteAudit.status, 500, 'a failed deletion audit is returned as a failed delete');
+  assert.deepEqual(await failedDeleteAudit.json(), {
+    success: false,
+    code: 'INTERNAL_ERROR',
+    message: '删除创作记录失败',
+  });
   assert.ok(await queryOne('SELECT id FROM production WHERE id=?', [deletionProductionId]), 'a failed audit rolls the production deletion back');
   assert.equal(Number((await queryOne<{ count: number }>(
     'SELECT COUNT(*) AS count FROM production_history WHERE production_id=?', [deletionProductionId],
@@ -237,6 +259,11 @@ try {
   await execute('DROP TRIGGER fail_production_delete_audit');
   const auditedDelete = await fetch(`${base}/production/${deletionProductionId}`, { method: 'DELETE', headers });
   assert.equal(auditedDelete.status, 200, 'an unreferenced production can be deleted after the audit sink recovers');
+  assert.deepEqual(await auditedDelete.json(), {
+    message: '创作记录删除成功',
+    success: true,
+    data: { message: '创作记录删除成功' },
+  });
   assert.equal(await queryOne('SELECT id FROM production WHERE id=?', [deletionProductionId]), null);
   assert.equal(Number((await queryOne<{ count: number }>(
     'SELECT COUNT(*) AS count FROM production_history WHERE production_id=?', [deletionProductionId],
@@ -324,7 +351,7 @@ try {
     "SELECT operator_id FROM topic_history WHERE topic_id=? AND action='production_deleted'", [inScopeTopicId],
   );
   assert.equal(scopedDeleteAudit?.operator_id, scopedMemberId, 'the in-scope delete retains its member actor in the topic audit');
-  const sourceAfterCleanup = await fetch(`${base}/shooting/${shootingId}`, { headers }).then((response) => response.json());
+  const sourceAfterCleanup = await fetch(`${base}/shooting/${shootingId}`, { headers }).then(readShootingDetail);
   assert.equal(sourceAfterCleanup.script_source_production.version, 'v1.0');
   assert.equal(sourceAfterCleanup.script_source_production.content, historicalSourceContent, 'the stage source still resolves the same resource-bearing version after cleanup');
 
@@ -334,6 +361,9 @@ try {
     body: JSON.stringify({ ...sourcePayload, script_content: '' }),
   });
   assert.equal(publishingWrite.status, 200);
+  const publishingWriteBody = await publishingWrite.json();
+  assert.equal(publishingWriteBody.success, true);
+  assert.equal(publishingWriteBody.data.message, '发布记录更新成功');
   assert.equal(Number((await queryOne<{ total: number }>(
     `SELECT COUNT(*) AS total FROM workflow_document_versions WHERE document_type='publishing_script' AND document_id=?`, [String(publishingId)],
   ))?.total), 0, 'ordinary publishing saves do not create versions');
@@ -342,7 +372,13 @@ try {
     body: JSON.stringify({ ...sourcePayload, script_content: '', expected_content: '', version_action: 'minor' }),
   });
   assert.equal(publishingVersion.status, 200, 'explicit publishing version actions create a saved version');
-  const publishingVersions = await fetch(`${base}/publishing/${publishingId}/versions`, { headers }).then((response) => response.json());
+  const publishingVersionBody = await publishingVersion.json();
+  assert.equal(publishingVersionBody.success, true);
+  assert.equal(publishingVersionBody.data.archiveSync, 'synced');
+  const publishingVersionsResponse = await fetch(`${base}/publishing/${publishingId}/versions`, { headers });
+  assert.equal(publishingVersionsResponse.headers.get('cache-control'), 'no-store');
+  const publishingVersions = await publishingVersionsResponse.json();
+  assert.equal(publishingVersions.success, true);
   assert.deepEqual(publishingVersions.data.map((entry: { version: string }) => entry.version), ['baseline', 'v1.0']);
   assert.equal(publishingVersions.data[1].source_production_id, sourceProductionId);
   assert.equal(publishingVersions.data[1].source_production_version, 'v1.0', 'publishing history returns its exact source link');
@@ -366,7 +402,7 @@ try {
     'UPDATE shooting SET script_content=?,script_source_production_id=?,script_source_version=? WHERE id=?',
     ['<p>隔离的异常旧数据</p>', otherProductionId, 'v1.0', invalidSourceShootingId],
   );
-  const invalidStoredSource = await fetch(`${base}/shooting/${invalidSourceShootingId}`, { headers }).then((response) => response.json());
+  const invalidStoredSource = await fetch(`${base}/shooting/${invalidSourceShootingId}`, { headers }).then(readShootingDetail);
   assert.equal(invalidStoredSource.script_source_production, null, 'detail reads fail closed when stored lineage points to another topic');
 
   const legacyWrite = await fetch(`${base}/shooting/${legacyShootingId}`, {
@@ -416,12 +452,15 @@ try {
     '<p>归档暂未同步的成片修订</p>',
     'the primary shooting script remains saved when archive refresh fails',
   );
-  const shootingWithStaleArchive = await fetch(`${base}/shooting/${shootingId}`, { headers }).then((response) => response.json());
+  const shootingWithStaleArchive = await fetch(`${base}/shooting/${shootingId}`, { headers }).then(readShootingDetail);
   assert.equal(shootingWithStaleArchive.published_archive_script_sync_pending, true, 'a later page load detects persisted script drift against the archive');
   assert.equal(shootingWithStaleArchive.can_sync_published_archive, true, 'the retry action is only advertised to users in the existing editable workflow scope');
   const failedShootingRetry = await fetch(`${base}/shooting/${shootingId}/archive-sync`, { method: 'POST', headers });
   assert.equal(failedShootingRetry.status, 503, 'archive retry keeps a visible failure result when its write still fails');
-  assert.equal((await failedShootingRetry.json()).archiveSync, 'pending');
+  const failedShootingRetryBody = await failedShootingRetry.json() as { success?: boolean; code?: string; archiveSync?: string };
+  assert.equal(failedShootingRetryBody.success, false);
+  assert.equal(failedShootingRetryBody.code, 'ARCHIVE_SYNC_FAILED');
+  assert.equal(failedShootingRetryBody.archiveSync, 'pending');
   await execute('DROP TRIGGER fail_shooting_archive_refresh');
   const shootingRetry = await fetch(`${base}/shooting/${shootingId}/archive-sync`, { method: 'POST', headers });
   assert.equal(shootingRetry.status, 200, 'archive retry can recover without resubmitting the primary script write');
@@ -431,7 +470,7 @@ try {
   assert.equal(JSON.parse(shootingArchiveAfterRetry.content).shooting.script_content, '<p>归档暂未同步的成片修订</p>');
   assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM shooting WHERE topic_id=?', [topicId]))?.count), 1, 'archive retry does not create another shooting record');
   assert.equal(
-    (await fetch(`${base}/shooting/${shootingId}`, { headers }).then((response) => response.json())).published_archive_script_sync_pending,
+    (await fetch(`${base}/shooting/${shootingId}`, { headers }).then(readShootingDetail)).published_archive_script_sync_pending,
     false,
     'the stale indicator clears after a confirmed retry',
   );
@@ -462,7 +501,10 @@ try {
     body: JSON.stringify({ ...sourcePayload, script_content: '<p>归档暂未同步的发布修订</p>' }),
   });
   assert.equal(failedPublishingArchiveEdit.status, 200, 'a secondary archive failure does not misreport the confirmed publishing write');
-  assert.equal((await failedPublishingArchiveEdit.json()).archiveSync, 'pending');
+  const failedPublishingArchiveEditBody = await failedPublishingArchiveEdit.json();
+  assert.equal(failedPublishingArchiveEditBody.success, true);
+  assert.equal(failedPublishingArchiveEditBody.data.archiveSync, 'pending');
+  assert.equal(failedPublishingArchiveEditBody.archiveSync, 'pending');
   assert.equal(
     (await queryOne<{ script_content: string }>('SELECT script_content FROM publishing WHERE id=?', [publishingId]))?.script_content,
     '<p>归档暂未同步的发布修订</p>',
@@ -473,10 +515,17 @@ try {
   assert.equal(publishingWithStaleArchive.can_sync_published_archive, true, 'publishing archive retry follows the existing publishing permission scope');
   const failedPublishingRetry = await fetch(`${base}/publishing/${publishingId}/archive-sync`, { method: 'POST', headers });
   assert.equal(failedPublishingRetry.status, 503, 'publishing archive retry exposes a recoverable failure');
+  const failedPublishingRetryBody = await failedPublishingRetry.json();
+  assert.equal(failedPublishingRetryBody.success, false);
+  assert.equal(failedPublishingRetryBody.code, 'ARCHIVE_SYNC_FAILED');
+  assert.equal(failedPublishingRetryBody.archiveSync, 'pending');
   await execute('DROP TRIGGER fail_publishing_archive_refresh');
   const publishingRetry = await fetch(`${base}/publishing/${publishingId}/archive-sync`, { method: 'POST', headers });
   assert.equal(publishingRetry.status, 200, 'publishing archive retry succeeds independently of the primary update');
-  assert.equal((await publishingRetry.json()).archiveSync, 'synced');
+  const publishingRetryBody = await publishingRetry.json();
+  assert.equal(publishingRetryBody.success, true);
+  assert.equal(publishingRetryBody.data.archiveSync, 'synced');
+  assert.equal(publishingRetryBody.archiveSync, 'synced');
   const publishingArchiveAfterRetry = await queryOne<{ content: string }>('SELECT content FROM resources WHERE file_path=?', [archivePath]);
   assert(publishingArchiveAfterRetry);
   assert.equal(JSON.parse(publishingArchiveAfterRetry.content).publishing.script_content, '<p>归档暂未同步的发布修订</p>');
@@ -734,7 +783,7 @@ try {
     [reassignedProductionId, 'v1.0'],
   ))?.source_topic_id, originalProductionTopicId, 'the superseded source version records the topic that owned it before reassignment');
 
-  const originalTopicShooting = await fetch(`${base}/shooting/${originalTopicShootingId}`, { headers }).then((response) => response.json());
+  const originalTopicShooting = await fetch(`${base}/shooting/${originalTopicShootingId}`, { headers }).then(readShootingDetail);
   const originalTopicPublishing = await fetch(`${base}/publishing/${originalTopicPublishingId}`, { headers }).then((response) => response.json());
   assert.equal(originalTopicShooting.script_source_production.version, 'v1.0');
   assert.equal(originalTopicShooting.script_source_production.content, '<p>仍属于原选题的 v1.0 正文</p>', 'the original topic can still read its explicitly attributed historical version');
@@ -817,3 +866,6 @@ try {
   await closeDatabase();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+  }),
+  120_000,
+);

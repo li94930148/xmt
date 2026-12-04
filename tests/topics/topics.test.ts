@@ -418,9 +418,10 @@ async function apiTests() {
     headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ status }),
   });
-  const repair = (id: number, route = '/api/topics', authorization = headers.authorization) => fetch(`http://127.0.0.1:${address.port}${route}/${id}/repair-stage-record`, {
+  const repair = (id: number, route = '/api/topics', authorization = headers.authorization, expectedStatus?: string) => fetch(`http://127.0.0.1:${address.port}${route}/${id}/repair-stage-record`, {
     method: 'POST',
     headers: { authorization: authorization || '', 'content-type': 'application/json' },
+    ...(expectedStatus === undefined ? {} : { body: JSON.stringify({ expected_status: expectedStatus }) }),
   });
   const createMissingStageTopic = (title: string, status: string) => executeInsert(
     `INSERT INTO topics (title, description, platform, creator_id, assignee_id, status, outline)
@@ -573,6 +574,17 @@ async function apiTests() {
     const afterRepairResponse = await fetch(`http://127.0.0.1:${address.port}/api/topics/${productionRepairTopicId}`, { headers });
     const afterRepair = await afterRepairResponse.json() as { data: { stage_record_presence: Record<string, boolean> } };
     assert.equal(afterRepair.data.stage_record_presence.production, true);
+
+    for (const route of ['/api/topics', '/api/v1/topics']) {
+      const staleTopicId = await createMissingStageTopic(`补建阶段冲突 ${route}`, 'shooting');
+      const staleRepair = await repair(staleTopicId, route, headers.authorization, 'production');
+      assert.equal(staleRepair.status, 409, 'a stale displayed stage must not repair the new stage');
+      assert.equal(Number((await queryOne<{ total: number }>('SELECT COUNT(*) AS total FROM shooting WHERE topic_id = ?', [staleTopicId]))?.total), 0);
+      assert.equal(Number((await queryOne<{ total: number }>("SELECT COUNT(*) AS total FROM topic_history WHERE topic_id = ? AND action = 'stage_record_repaired'", [staleTopicId]))?.total), 0);
+      assert.equal((await repair(staleTopicId, route, headers.authorization, 'shooting')).status, 200);
+      assert.equal((await repair(staleTopicId, route, headers.authorization, 'shooting')).status, 200, 'retry for the same stage stays idempotent');
+      assert.equal(Number((await queryOne<{ total: number }>('SELECT COUNT(*) AS total FROM shooting WHERE topic_id = ?', [staleTopicId]))?.total), 1);
+    }
 
     const missingProductionSourceId = await createMissingStageTopic('缺少创作稿禁止推进', 'production');
     const blockedProductionAdvance = await transition(missingProductionSourceId, 'shooting');

@@ -92,10 +92,12 @@ export default function Toolbar({
   onFormatPainterModeChange,
 }: ToolbarProps) {
   const isDark = useAppStore((s) => s.theme) === 'dark';
+  const addNotification = useAppStore((s) => s.addNotification);
   const [showHeadingDropdown, setShowHeadingDropdown] = useState(false);
   const [showHighlightPicker, setShowHighlightPicker] = useState(false);
   const [showTextColorPicker, setShowTextColorPicker] = useState(false);
   const [showFileMenu, setShowFileMenu] = useState(false);
+  const [exportingFile, setExportingFile] = useState<'markdown' | 'html' | 'json' | null>(null);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [dropdownLayouts, setDropdownLayouts] = useState<Record<ToolbarDropdownKey, ToolbarDropdownLayout>>({
     heading: DEFAULT_DROPDOWN_LAYOUT,
@@ -119,6 +121,12 @@ export default function Toolbar({
   const singleClickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const suppressDoubleClickRef = useRef(false);
   const applyingFormatRef = useRef(false);
+  const exportInFlightRef = useRef(false);
+  const exportGuardTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (exportGuardTimerRef.current !== null) window.clearTimeout(exportGuardTimerRef.current);
+  }, []);
 
   const setPainterMode = useCallback((mode: FormatPainterMode) => {
     formatPainterModeRef.current = mode;
@@ -374,34 +382,76 @@ export default function Toolbar({
   };
 
   // 导出功能
-  const exportMarkdown = () => {
-    const html = editor.getHTML();
-    const md = htmlToMarkdown(html);
-    downloadFile(md, 'document.md', 'text/markdown');
-    setShowFileMenu(false);
-  };
-
-  const exportHTML = () => {
-    const html = editor.getHTML();
-    downloadFile(html, 'document.html', 'text/html');
-    setShowFileMenu(false);
-  };
-
-  const exportJSON = () => {
-    const json = JSON.stringify(editor.getJSON(), null, 2);
-    downloadFile(json, 'document.json', 'application/json');
-    setShowFileMenu(false);
-  };
-
   const downloadFile = (content: string, filename: string, mimeType: string) => {
     const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    const anchor = document.createElement('a');
+    const releaseUrl = () => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // 尽力释放临时下载地址；不覆盖已经发出的下载结果。
+      }
+    };
+
+    try {
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.hidden = true;
+      document.body.append(anchor);
+      anchor.click();
+    } catch (error) {
+      releaseUrl();
+      throw error;
+    } finally {
+      anchor.remove();
+    }
+
+    try {
+      window.setTimeout(releaseUrl, 1000);
+    } catch {
+      releaseUrl();
+    }
   };
+
+  const exportDocument = (format: 'markdown' | 'html' | 'json') => {
+    if (!editor || exportInFlightRef.current) return;
+    exportInFlightRef.current = true;
+    setExportingFile(format);
+    exportGuardTimerRef.current = window.setTimeout(() => {
+      exportInFlightRef.current = false;
+      exportGuardTimerRef.current = null;
+      setExportingFile(null);
+    }, 500);
+
+    const filenames = { markdown: 'document.md', html: 'document.html', json: 'document.json' };
+    try {
+      const filename = filenames[format];
+      const content = format === 'markdown'
+        ? htmlToMarkdown(editor.getHTML())
+        : format === 'html'
+          ? editor.getHTML()
+          : JSON.stringify(editor.getJSON(), null, 2);
+      const mimeType = format === 'markdown' ? 'text/markdown' : format === 'html' ? 'text/html' : 'application/json';
+      downloadFile(content, filename, mimeType);
+      addNotification({
+        title: '已请求下载',
+        message: `${filename} 已生成，并已请求浏览器下载；请在浏览器下载列表确认保存结果。`,
+        type: 'success',
+      });
+      setShowFileMenu(false);
+    } catch {
+      addNotification({
+        title: '导出失败',
+        message: '无法生成文件或请求浏览器下载。请检查浏览器下载设置后重试。',
+        type: 'error',
+      });
+    }
+  };
+
+  const exportMarkdown = () => exportDocument('markdown');
+  const exportHTML = () => exportDocument('html');
+  const exportJSON = () => exportDocument('json');
 
   const handlePrint = () => {
     if (!editor) return;
@@ -876,13 +926,13 @@ export default function Toolbar({
         </button>
         {showFileMenu && (
           <div className={`${dropdownClass} w-40`} style={dropdownPositionStyle('file')}>
-            <button onClick={exportMarkdown} className={`flex items-center gap-2 w-full px-3 py-2 text-sm transition-colors ${isDark ? 'text-studio-text-secondary hover:bg-studio-surface-soft' : 'text-studio-text-muted hover:bg-studio-surface-soft'}`}>
+            <button type="button" onClick={exportMarkdown} disabled={exportingFile !== null} aria-busy={exportingFile === 'markdown'} className={`flex items-center gap-2 w-full px-3 py-2 text-sm transition-colors disabled:cursor-wait disabled:opacity-60 ${isDark ? 'text-studio-text-secondary hover:bg-studio-surface-soft' : 'text-studio-text-muted hover:bg-studio-surface-soft'}`}>
               <FileText className="w-4 h-4" /> 导出 Markdown
             </button>
-            <button onClick={exportHTML} className={`flex items-center gap-2 w-full px-3 py-2 text-sm transition-colors ${isDark ? 'text-studio-text-secondary hover:bg-studio-surface-soft' : 'text-studio-text-muted hover:bg-studio-surface-soft'}`}>
+            <button type="button" onClick={exportHTML} disabled={exportingFile !== null} aria-busy={exportingFile === 'html'} className={`flex items-center gap-2 w-full px-3 py-2 text-sm transition-colors disabled:cursor-wait disabled:opacity-60 ${isDark ? 'text-studio-text-secondary hover:bg-studio-surface-soft' : 'text-studio-text-muted hover:bg-studio-surface-soft'}`}>
               <FileCode className="w-4 h-4" /> 导出 HTML
             </button>
-            <button onClick={exportJSON} className={`flex items-center gap-2 w-full px-3 py-2 text-sm transition-colors ${isDark ? 'text-studio-text-secondary hover:bg-studio-surface-soft' : 'text-studio-text-muted hover:bg-studio-surface-soft'}`}>
+            <button type="button" onClick={exportJSON} disabled={exportingFile !== null} aria-busy={exportingFile === 'json'} className={`flex items-center gap-2 w-full px-3 py-2 text-sm transition-colors disabled:cursor-wait disabled:opacity-60 ${isDark ? 'text-studio-text-secondary hover:bg-studio-surface-soft' : 'text-studio-text-muted hover:bg-studio-surface-soft'}`}>
               <FileJson className="w-4 h-4" /> 导出 JSON
             </button>
           </div>

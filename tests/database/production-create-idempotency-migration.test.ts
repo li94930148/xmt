@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createClient } from '@libsql/client';
 import { productionCreateIdempotencyMigration } from '../../api/database/migrations/037_production_create_idempotency.js';
+import { test } from 'vitest';
 
+test('retains production-create request tombstones after delete and rejects payload conflicts', async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-production-create-migration-'));
 const client = createClient({ url: `file:${path.join(directory, 'legacy.db')}` });
 
@@ -33,8 +35,8 @@ try {
     [requestId],
   )).rows[0], { production_id: 1, creator_id: 7, request_fingerprint: 'same-payload' },
   'replay tombstones survive record deletion and prevent an accidental replacement create');
-  console.log('Production create idempotency migration test passed.');
 } finally {
   client.close();
   fs.rmSync(directory, { recursive: true, force: true });
 }
+});

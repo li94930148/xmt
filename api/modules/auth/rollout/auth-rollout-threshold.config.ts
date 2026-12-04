@@ -1,3 +1,5 @@
+import { getRuntimeEnvironment } from '../../../config/runtime-environment.js';
+
 export type AuthRolloutThresholdConfig = {
   windowMinutes: number;
   refreshFailureRate: number;
@@ -12,7 +14,7 @@ function numberInRange(value: string | undefined, fallback: number, min: number,
 }
 
 export function readAuthRolloutThresholdConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = getRuntimeEnvironment(),
 ): AuthRolloutThresholdConfig {
   return {
     windowMinutes: numberInRange(env.XMT_AUTH_ROLLOUT_THRESHOLD_WINDOW_MINUTES, 60, 1, 10_080),

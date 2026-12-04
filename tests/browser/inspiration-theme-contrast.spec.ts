@@ -112,7 +112,20 @@ function getInspirationDetailButton(card: Locator, title: string) {
 
 async function closeNotifications(page: Page) {
   const closeNotification = page.getByRole('button', { name: '关闭通知', exact: true });
-  while (await closeNotification.count() > 0) await closeNotification.first().click();
+  while (await closeNotification.count() > 0) {
+    const button = closeNotification.first();
+    const bounds = await button.boundingBox();
+    const cardBounds = await button.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " studio-sheen ")][1]').boundingBox();
+    const viewport = page.viewportSize();
+    assert.ok(bounds && cardBounds && viewport, 'notification close control and its card have visible bounds');
+    assert.ok(bounds.width >= 40 && bounds.height >= 40, `notification close control meets the 40×40px target: ${JSON.stringify(bounds)}`);
+    assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= viewport.width && bounds.y + bounds.height <= viewport.height,
+      `notification close control stays inside the viewport: ${JSON.stringify({ bounds, viewport })}`);
+    assert.ok(bounds.x >= cardBounds.x && bounds.x + bounds.width <= cardBounds.x + cardBounds.width
+      && bounds.y >= cardBounds.y && bounds.y + bounds.height <= cardBounds.y + cardBounds.height,
+    `notification close control is not clipped by its card: ${JSON.stringify({ bounds, cardBounds })}`);
+    await button.click();
+  }
 }
 
 async function assertTailwindAlphaUtilities(page: Page, theme: string) {
@@ -240,13 +253,19 @@ async function run() {
   app.get('/api/permissions/my', (_request, response) => response.json(['inspiration:promote', 'inspiration:delete']));
   app.get('/api/messages/unread', (_request, response) => response.json({ unreadCount: 0 }));
   app.get(['/api/system-settings', '/api/system-settings/public'], (_request, response) => response.json({}));
-  app.get('/api/inspirations', (_request, response) => {
+  app.get('/api/inspirations', (request, response) => {
     inspirationListReadRequests += 1;
     if (failNextInspirationListRead) {
       failNextInspirationListRead = false;
       return response.status(503).json({ message: 'Internal Server Error' });
     }
-    return response.json({ data: inspirations, total: inspirations.length });
+    const category = typeof request.query.category === 'string' ? request.query.category : '';
+    const search = typeof request.query.search === 'string' ? request.query.search.trim().toLocaleLowerCase() : '';
+    const filteredInspirations = inspirations.filter((item) => (
+      (!category || item.category === category)
+      && (!search || `${item.title} ${item.description}`.toLocaleLowerCase().includes(search))
+    ));
+    return response.json({ data: filteredInspirations, total: filteredInspirations.length });
   });
   app.get('/api/inspirations/create-request/:requestId', (request, response) => {
     if (failNextCreateStateRead) {
@@ -317,6 +336,10 @@ async function run() {
     delayNextPromotion = request.body.delayNextPromotion === true;
     failNextComment = request.body.failNextComment === true;
     delayNextComment = request.body.delayNextComment === true;
+    if (Number.isFinite(request.body.linkInspirationId)) {
+      const target = inspirations.find((item) => item.id === request.body.linkInspirationId);
+      if (target) target.topic_id = 990;
+    }
     if (request.body.seedPromotionRecoveryInspiration === true && !inspirations.some((item) => item.id === 905)) {
       inspirations = [...inspirations, { ...inspiration, id: 905, title: '转选题刷新恢复：仍需核实', votes: 0, comment_count: 0, voted: false }];
     }
@@ -931,6 +954,9 @@ async function run() {
 
           const createdCard = getInspirationCard(page, title);
           await closeNotifications(page);
+          await page.evaluate(async () => {
+            await fetch('/__qa/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ linkInspirationId: 902 }) });
+          });
           const createdDetailButton = getInspirationDetailButton(createdCard, title);
           await createdDetailButton.focus();
           await page.keyboard.press('Enter');
@@ -956,6 +982,37 @@ async function run() {
           assert.equal(commentWriteRequests, 0, 'a failed recovery-marker write prevents the comment POST');
           assert.equal(await page.evaluate(() => sessionStorage.getItem('xmt:inspiration-comment-pending:v1:1:902')), null,
             'a failed recovery-marker write leaves no misleading durable marker');
+          assert.equal(await page.getByRole('alert').getByText('评论尚未发送。浏览器没有保存恢复信息；草稿只保留在当前页面。离开前请复制，或恢复浏览器存储后重试。', { exact: true }).count(), 1,
+            'an unsent comment with no recovery marker receives an inline warning');
+          const beforeUnloadResult = await page.evaluate(() => {
+            const event = new Event('beforeunload', { cancelable: true });
+            window.dispatchEvent(event);
+            return { prevented: event.defaultPrevented, returnValue: (event as BeforeUnloadEvent).returnValue };
+          });
+          assert.equal(beforeUnloadResult.prevented, true, 'an unsent comment draft blocks browser refresh or close');
+          await page.getByRole('button', { name: '查看关联选题', exact: true }).click();
+          const routeLeaveDialog = page.getByRole('dialog', { name: '评论草稿尚未发送', exact: true });
+          await routeLeaveDialog.waitFor();
+          assert.equal(new URL(page.url()).pathname, '/inspirations', 'route navigation stays blocked while the comment draft is unresolved');
+          await routeLeaveDialog.getByRole('button', { name: '继续编辑', exact: true }).click();
+          await routeLeaveDialog.waitFor({ state: 'detached' });
+          assert.equal(await commentBox.inputValue(), commentText, 'canceling a route leave keeps the local-only comment');
+          await page.getByRole('button', { name: '关闭灵感详情', exact: true }).click();
+          const closeLeaveDialog = page.getByRole('dialog', { name: '评论草稿尚未发送', exact: true });
+          await closeLeaveDialog.waitFor();
+          await closeLeaveDialog.getByRole('button', { name: '继续编辑', exact: true }).click();
+          await closeLeaveDialog.waitFor({ state: 'detached' });
+          assert.equal(await commentBox.inputValue(), commentText, 'canceling detail close keeps the local-only comment');
+          await page.getByRole('button', { name: '关闭灵感详情', exact: true }).click();
+          const discardLeaveDialog = page.getByRole('dialog', { name: '评论草稿尚未发送', exact: true });
+          await discardLeaveDialog.waitFor();
+          await discardLeaveDialog.getByRole('button', { name: '放弃草稿并关闭', exact: true }).click();
+          await discardLeaveDialog.waitFor({ state: 'detached' });
+          await createdDetailButton.click();
+          await page.getByText('讨论区', { exact: true }).waitFor();
+          const reopenedCommentBox = page.getByPlaceholder('写下你的想法，补充角度、风险点、延展方向...');
+          assert.equal(await reopenedCommentBox.inputValue(), '', 'explicitly discarding the local-only draft clears it before closing');
+          await reopenedCommentBox.fill(commentText);
           await closeNotifications(page);
 
           await page.evaluate(async () => {
@@ -1109,9 +1166,16 @@ async function run() {
           assert.deepEqual(topicVersionRequestPaths, [], 'mobile topic detail loads outline history only when a source version is requested');
 
           await page.goto(`${base}/inspirations`);
-          await page.evaluate(async () => {
-            await fetch('/__qa/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seedPromotionRecoveryInspiration: true }) });
+          const seededPromotionRecovery = await page.evaluate(async () => {
+            const control = await fetch('/__qa/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ seedPromotionRecoveryInspiration: true }) });
+            const list = await fetch('/api/inspirations');
+            const result = await list.json() as { data?: Array<{ id: number; title: string }> };
+            return { controlStatus: control.status, listStatus: list.status, rows: result.data || [] };
           });
+          assert.equal(seededPromotionRecovery.controlStatus, 200, 'the isolated recovery fixture accepts the seed request');
+          assert.equal(seededPromotionRecovery.listStatus, 200, 'the isolated recovery fixture list remains readable after seeding');
+          assert.ok(seededPromotionRecovery.rows.some((row) => row.id === 905 && row.title === '转选题刷新恢复：仍需核实'),
+            `the isolated recovery fixture exposes its seeded topic before reload: ${JSON.stringify(seededPromotionRecovery.rows)}`);
           await page.reload();
           await getInspirationCard(page, '转选题刷新恢复：仍需核实').waitFor();
           await page.evaluate(async () => {
@@ -1199,7 +1263,7 @@ async function run() {
     assert.deepEqual(errors, [], `unexpected browser errors: ${errors.slice(0, 5).join(' | ')}`);
     assert.equal(expectedHttpNotFoundResponses.length, 2, `the only 404s are read-only checks confirming deleted inspiration state: ${JSON.stringify(expectedHttpNotFoundResponses)}`);
     assert.equal(consoleNotFoundMessages.length, expectedHttpNotFoundResponses.length, 'each expected deleted-record 404 has one browser console message');
-    assert.equal(expectedHttpErrors.length, 17, 'the isolated fixtures return seventeen intentional 503 responses, including promotion refresh recovery write and read failures');
+    assert.equal(expectedHttpErrors.length, 18, 'the isolated fixtures return eighteen intentional 503 responses, including filtered-list recovery and promotion refresh recovery write and read failures');
     assert.equal(voteWriteRequests, 5, 'vote tests cover failure/retry, in-flight deduplication, committed-but-unconfirmed state recovery, and a deliberate final toggle');
     assert.equal(createWriteRequests, 2, 'the isolated create tests cover a normal create and one committed-but-unconfirmed create without retrying its POST');
     assert.equal(createPersistedRows, 2, 'create retries/read-back do not create extra inspiration rows');
@@ -1208,6 +1272,127 @@ async function run() {
     assert.equal(deleteWriteRequests, 5, 'deletion tests cover failed retry, lost response read-back, and explicit recovery without duplicate writes');
     assert.equal(promoteWriteRequests, 3, 'promotion tests cover a definite failure, same-page recovery, and refresh recovery without duplicate writes');
     assert.equal(apiWriteRequests, 0, 'other browser acceptance flows do not send business writes');
+    const raceContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const racePage = await raceContext.newPage();
+    let releaseStatus: (() => void) | undefined;
+    let signalStatusStarted: (() => void) | undefined;
+    const statusGate = new Promise<void>((resolve) => { releaseStatus = resolve; });
+    const statusStarted = new Promise<void>((resolve) => { signalStatusStarted = resolve; });
+    const readCategories: string[] = [];
+    const raceIdea = { ...inspiration, id: 99001, title: '分页竞态验收灵感', voted: false };
+    try {
+      await racePage.route('**/api/inspirations?*', async (route) => {
+        const category = new URL(route.request().url()).searchParams.get('category') || '';
+        readCategories.push(category);
+        await route.fulfill({ json: {
+          success: true,
+          data: category ? [] : [raceIdea],
+          pagination: { page: 1, limit: 20, total: category ? 0 : 1 },
+        } });
+      });
+      await racePage.route('**/api/inspirations/99001/vote', async (route) => {
+        await route.fulfill({ status: 503, json: { message: '模拟响应丢失' } });
+      });
+      await racePage.route('**/api/inspirations/vote-requests/*', async (route) => {
+        signalStatusStarted?.();
+        await statusGate;
+        await route.fulfill({ status: 410, json: { message: '对应灵感已删除', deleted: true } });
+      });
+      await racePage.goto(`${base}/__qa?theme=light`);
+      await racePage.getByRole('button', { name: '点赞灵感：分页竞态验收灵感' }).click();
+      await statusStarted;
+      await racePage.getByLabel('按分类筛选灵感').selectOption('科普');
+      await racePage.getByRole('heading', { name: '还没有灵感' }).waitFor();
+      const refreshed = racePage.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === '/api/inspirations' && url.searchParams.get('category') === '科普';
+      });
+      releaseStatus?.();
+      await refreshed;
+      assert.deepEqual(readCategories, ['', '科普', '科普'], 'a late mutation refresh uses the current filter');
+      assert.equal(await racePage.getByLabel('按分类筛选灵感').inputValue(), '科普');
+      assert.equal(await racePage.getByRole('heading', { name: '分页竞态验收灵感' }).count(), 0);
+    } finally {
+      releaseStatus?.();
+      await raceContext.close();
+    }
+    const accountContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const accountPage = await accountContext.newPage();
+    let releaseCreate: (() => void) | undefined;
+    let signalCreateStarted: (() => void) | undefined;
+    const createGate = new Promise<void>((resolve) => { releaseCreate = resolve; });
+    const createStarted = new Promise<void>((resolve) => { signalCreateStarted = resolve; });
+    let foreignStatusReads = 0;
+    try {
+      await accountPage.route('**/api/inspirations', async (route) => {
+        if (route.request().method() !== 'POST') return route.continue();
+        signalCreateStarted?.();
+        await createGate;
+        await route.fulfill({ status: 503, json: { message: '模拟响应丢失' } });
+      });
+      accountPage.on('request', (request) => {
+        if (request.url().includes('/api/inspirations/create-request/')) foreignStatusReads += 1;
+      });
+      await accountPage.goto(`${base}/__qa?theme=light`);
+      await accountPage.getByRole('button', { name: '提交灵感', exact: true }).click();
+      await accountPage.getByRole('dialog').getByLabel('标题 *').fill('账号 A 待核实灵感');
+      await accountPage.getByRole('dialog').getByRole('button', { name: '提交', exact: true }).click();
+      await createStarted;
+      await accountPage.evaluate(async () => {
+        const storePath = '/src/store/index.ts';
+        const { useAuthStore } = await import(/* @vite-ignore */ storePath);
+        useAuthStore.getState().login({ id: 2, username: 'qa-b', name: '账号 B', role: 'admin', enabled: true, force_change_password: false }, 'fixture-b', { persist: 'memory' });
+      });
+      await accountPage.getByRole('button', { name: '提交灵感', exact: true }).click();
+      await accountPage.getByRole('dialog').getByLabel('标题 *').fill('账号 B 草稿');
+      const oldResponse = accountPage.waitForResponse((response) => response.url().endsWith('/api/inspirations')
+        && response.request().method() === 'POST' && response.status() === 503);
+      releaseCreate?.();
+      await oldResponse;
+      await accountPage.waitForTimeout(200);
+      assert.equal(foreignStatusReads, 0, 'an old create failure cannot start a read under the new account');
+      assert.equal(await accountPage.getByRole('dialog').getByLabel('标题 *').inputValue(), '账号 B 草稿');
+      assert.equal(await accountPage.evaluate(() => sessionStorage.getItem('xmt:inspiration-create-pending:v1:1') !== null), true);
+    } finally {
+      releaseCreate?.();
+      await accountContext.close();
+    }
+    const promotionContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const promotionPage = await promotionContext.newPage();
+    let releaseSimilarity: (() => void) | undefined;
+    let signalSimilarityStarted: (() => void) | undefined;
+    const similarityGate = new Promise<void>((resolve) => { releaseSimilarity = resolve; });
+    const similarityStarted = new Promise<void>((resolve) => { signalSimilarityStarted = resolve; });
+    let crossAccountPromotions = 0;
+    try {
+      await promotionPage.route('**/api/inspirations?*', async (route) => {
+        await route.fulfill({ json: { success: true, data: [{ ...inspiration, voted: false }], pagination: { page: 1, limit: 20, total: 1 } } });
+      });
+      await promotionPage.route('**/api/topics?*', async (route) => {
+        signalSimilarityStarted?.();
+        await similarityGate;
+        await route.fulfill({ json: { data: [], pagination: { page: 1, limit: 20, total: 0 } } });
+      });
+      promotionPage.on('request', (request) => {
+        if (request.method() === 'POST' && request.url().endsWith('/api/inspirations/901/promote')) crossAccountPromotions += 1;
+      });
+      await promotionPage.goto(`${base}/__qa?theme=light`);
+      await promotionPage.getByRole('button', { name: '转为选题', exact: true }).click();
+      await similarityStarted;
+      await promotionPage.evaluate(async () => {
+        const storePath = '/src/store/index.ts';
+        const { useAuthStore } = await import(/* @vite-ignore */ storePath);
+        useAuthStore.getState().login({ id: 2, username: 'qa-b', name: '账号 B', role: 'admin', enabled: true, force_change_password: false }, 'fixture-b', { persist: 'memory' });
+      });
+      await promotionPage.getByRole('heading', { name: '灵感池' }).waitFor();
+      releaseSimilarity?.();
+      await promotionPage.waitForTimeout(300);
+      assert.equal(crossAccountPromotions, 0, 'an old similarity check cannot submit a promotion under a new account');
+      assert.equal(new URL(promotionPage.url()).pathname, '/inspirations');
+    } finally {
+      releaseSimilarity?.();
+      await promotionContext.close();
+    }
     console.log('灵感新评论提示亮暗主题对比、320/390/1440px可见性与横向溢出回归通过');
   } finally {
     await browser?.close();

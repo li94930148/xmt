@@ -1,12 +1,14 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { BrowserContext, Page } from 'playwright';
+import { readSocialReviewRuntimeConfig } from '../../config/social-review-runtime.js';
 
 const contexts = new Map<number, BrowserContext>();
 const remoteSessions = new Map<string, { accountId: number; ownerUserId: number; page: Page; updatedAt: number }>();
-const profileRoot = process.env.SOCIAL_REVIEW_BROWSER_ROOT || '/data/social-review/browser';
+const browserConfig = readSocialReviewRuntimeConfig();
+const profileRoot = browserConfig.browserProfileRoot;
 const creatorUrl = 'https://creator.douyin.com/creator-micro/home';
-const chromeExecutable = process.env.CHROME_EXECUTABLE_PATH || '/usr/bin/google-chrome';
+const chromeExecutable = browserConfig.chromeExecutablePath;
 const safeKeys = new Set(['Enter', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Backspace']);
 
 export type ServerLoginStatus = 'logged_in' | 'need_login' | 'manual_verify_required' | 'expired';

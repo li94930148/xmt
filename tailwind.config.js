@@ -5,6 +5,11 @@ const studioColor = (token, baseAlpha = '1') => `rgb(var(--xmt-${token}-rgb) / c
 export default {
   darkMode: "class",
   content: ["./index.html", "./src/**/*.{js,ts,jsx,tsx}"],
+  safelist: [
+    // The isolated browser regression creates these probes dynamically at runtime.
+    'text-studio-primary/80',
+    'hover:bg-studio-surface-elevated/65',
+  ],
   theme: {
     container: {
       center: true,

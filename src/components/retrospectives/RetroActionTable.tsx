@@ -13,6 +13,7 @@ import { ActionButton, GlassPanel } from '../studio';
 import RetroActionUpdateRecoveryNotice from './RetroActionUpdateRecoveryNotice';
 import RetroStatusPill from './RetroStatusPill';
 import { formatDate, formatDateTime, retroActionStatusLabels } from './retroLabels';
+import { dateKeyBjt } from '../../../shared/time/index.js';
 
 type Props = {
   actions: RetroAction[];
@@ -48,7 +49,7 @@ function toActionDraft(action: RetroAction): ActionDraft {
 }
 
 function today() {
-  return new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
+  return dateKeyBjt();
 }
 
 function isOverdue(action: RetroAction) {

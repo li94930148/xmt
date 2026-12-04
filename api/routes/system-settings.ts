@@ -1,8 +1,10 @@
 import { authenticate } from '../middleware/auth';
 import { createAsyncRouter } from '../middleware/async-router';
+import { noStoreResponse } from '../middleware/no-store';
 import { requirePermission } from '../middleware/permissions';
 import { beijingNow, execute, queryOne, runInTransaction, type TransactionContext } from '../database/utils';
 import { appVersion } from '../config/index.js';
+import { sendSafeServerError, sendSuccess } from '../utils/response';
 
 const router = createAsyncRouter();
 
@@ -112,6 +114,7 @@ async function loadSettings(transaction?: SettingsTransaction) {
   try {
     return normalizeSettings(JSON.parse(record.value));
   } catch {
+    // A malformed legacy setting is treated as missing configuration and falls back to defaults.
     return defaultSettings;
   }
 }
@@ -131,17 +134,17 @@ async function saveSettings(settings: ManagedSystemSettings, transaction?: Setti
 
 router.get('/public', async (_req, res) => {
   try {
-    res.json(await loadSettings());
-  } catch {
-    res.status(500).json({ message: '获取公开系统设置失败' });
+    return sendSuccess(res, await loadSettings());
+  } catch (error) {
+    return sendSafeServerError(res, '获取公开系统设置失败', 'system-settings.public.read', error);
   }
 });
 
-router.get('/', authenticate, requirePermission('system:settings'), async (_req, res) => {
+router.get('/', noStoreResponse, authenticate, requirePermission('system:settings'), async (_req, res) => {
   try {
-    res.json({ ...(await loadSettings()), version: appVersion });
-  } catch {
-    res.status(500).json({ message: '获取系统设置失败' });
+    return sendSuccess(res, { ...(await loadSettings()), version: appVersion });
+  } catch (error) {
+    return sendSafeServerError(res, '获取系统设置失败', 'system-settings.read', error);
   }
 });
 
@@ -160,9 +163,9 @@ router.put('/', authenticate, requirePermission('system:settings'), async (req, 
       return merged;
     });
 
-    res.json({ ...next, version: appVersion });
-  } catch {
-    res.status(500).json({ message: '保存系统设置失败' });
+    return sendSuccess(res, { ...next, version: appVersion });
+  } catch (error) {
+    return sendSafeServerError(res, '保存系统设置失败', 'system-settings.update', error);
   }
 });
 

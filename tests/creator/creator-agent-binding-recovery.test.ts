@@ -3,8 +3,14 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { test } from 'vitest';
+import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
+test('Creator Agent binding recovery preserves scope, retry, expiry, and key safety', async () =>
+  withSanitizedTestEnvironment(async () => {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'xmt-agent-binding-recovery-api-'));
+let teardown = async () => { fs.rmSync(directory, { recursive: true, force: true }); };
+try {
 process.env.XMT_DB_PATH = path.join(directory, 'binding-recovery.db');
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET = 'creator-agent-binding-recovery-api-test-secret';
@@ -19,6 +25,13 @@ const [{ default: app }, database, databaseUtils, { signToken }] = await Promise
 ]);
 const { execute, executeInsert, queryOne } = databaseUtils;
 await database.initDatabase();
+teardown = async () => {
+  try {
+    database.db.close();
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+};
 
 async function createAdmin(username: string) {
   const userId = await executeInsert('INSERT INTO users(username,password,role,name,enabled) VALUES(?,?,?,?,1)', [username, 'unused', 'admin', username]);
@@ -43,6 +56,13 @@ await execute('INSERT INTO creator_platform_accounts(user_id,platform,platform_u
 
 const server = app.listen(0, '127.0.0.1');
 await new Promise<void>((resolve) => server.once('listening', resolve));
+teardown = async () => {
+  try {
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  } finally {
+    try { database.db.close(); } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  }
+};
 const address = server.address();
 assert(address && typeof address === 'object');
 const base = `http://127.0.0.1:${address.port}/api/creator-agent/binding-codes`;
@@ -56,8 +76,14 @@ const request = (url: string, token?: string, method = 'GET', body?: unknown) =>
   ...(body ? { body: JSON.stringify(body) } : {}),
 });
 const noStore = (response: Response) => assert.match(response.headers.get('cache-control') || '', /no-store/i);
+const readPayload = async <T>(response: Response): Promise<T> => {
+  const body = await response.json() as unknown;
+  if (body && typeof body === 'object' && (body as { success?: unknown }).success === true && Object.prototype.hasOwnProperty.call(body, 'data')) {
+    return (body as { data: T }).data;
+  }
+  return body as T;
+};
 
-try {
   const unauthenticated = await request(base, undefined, 'POST', { account_id: 'binding-account', request_id: randomUUID() });
   assert.equal(unauthenticated.status, 401);
   noStore(unauthenticated);
@@ -83,21 +109,21 @@ try {
   const createdResponse = await request(base, admin.token, 'POST', createBody);
   assert.equal(createdResponse.status, 201);
   noStore(createdResponse);
-  const created = await createdResponse.json() as { binding_code: string; expires_at: string; one_time: true };
+  const created = await readPayload<{ binding_code: string; expires_at: string; one_time: true }>(createdResponse);
   assert.equal(created.one_time, true);
 
   const concurrentResponses = await Promise.all(Array.from({ length: 3 }, () => request(base, admin.token, 'POST', { ...createBody, request_id: requestId.toUpperCase() })));
   const concurrentPayloads = await Promise.all(concurrentResponses.map(async (response) => {
     assert.equal(response.status, 201);
     noStore(response);
-    return response.json();
+    return readPayload(response);
   }));
   assert(concurrentPayloads.every((payload) => JSON.stringify(payload) === JSON.stringify(created)), 'concurrent and case-normalized retries return the same committed code');
 
   const replayResponse = await request(base, admin.token, 'POST', createBody);
   assert.equal(replayResponse.status, 201);
   noStore(replayResponse);
-  const replay = await replayResponse.json() as typeof created;
+  const replay = await readPayload<typeof created>(replayResponse);
   assert.deepEqual(replay, created, 'same actor/account/payload/request id returns the original response');
   const count = await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM creator_agent_binding_codes WHERE user_id=? AND account_id=?', [admin.userId, 'binding-account']);
   assert.equal(Number(count?.count), 1, 'the replay does not create another valid code');
@@ -105,12 +131,12 @@ try {
   const recoveredResponse = await request(`${base}/requests/${encodeURIComponent(requestId.toUpperCase())}?account_id=binding-account`, admin.token);
   assert.equal(recoveredResponse.status, 200);
   noStore(recoveredResponse);
-  assert.deepEqual(await recoveredResponse.json(), { status: 'active', ...created }, 'only the actor and requested account can recover the active code');
+  assert.deepEqual(await readPayload(recoveredResponse), { status: 'active', ...created }, 'only the actor and requested account can recover the active code');
 
   const otherActorResponse = await request(`${base}/requests/${encodeURIComponent(requestId)}?account_id=binding-account`, otherAdmin.token);
   assert.equal(otherActorResponse.status, 200);
   noStore(otherActorResponse);
-  assert.deepEqual(await otherActorResponse.json(), { status: 'not_found' }, 'another manager cannot recover the actor-scoped secret');
+  assert.deepEqual(await readPayload(otherActorResponse), { status: 'not_found' }, 'another manager cannot recover the actor-scoped secret');
   const crossActorReplay = await request(base, otherAdmin.token, 'POST', createBody);
   assert.equal(crossActorReplay.status, 409, 'a request UUID cannot be reused by another actor');
   noStore(crossActorReplay);
@@ -137,12 +163,12 @@ try {
   const secondCreatedResponse = await request(base, admin.token, 'POST', { account_id: 'binding-account', ttl_minutes: 5, request_id: secondRequestId });
   assert.equal(secondCreatedResponse.status, 201);
   noStore(secondCreatedResponse);
-  const secondCreated = await secondCreatedResponse.json() as typeof created;
+  const secondCreated = await readPayload<typeof created>(secondCreatedResponse);
   assert.notEqual(secondCreated.binding_code, created.binding_code);
   const firstReceiptAfterRotation = await request(`${base}/requests/${encodeURIComponent(requestId)}?account_id=binding-account`, admin.token);
-  assert.deepEqual(await firstReceiptAfterRotation.json(), { status: 'used', expires_at: created.expires_at }, 'issuing a new code invalidates the previous one');
+  assert.deepEqual(await readPayload(firstReceiptAfterRotation), { status: 'used', expires_at: created.expires_at }, 'issuing a new code invalidates the previous one');
   const secondReceipt = await request(`${base}/requests/${encodeURIComponent(secondRequestId)}?account_id=binding-account`, admin.token);
-  assert.deepEqual(await secondReceipt.json(), { status: 'active', ...secondCreated });
+  assert.deepEqual(await readPayload(secondReceipt), { status: 'active', ...secondCreated });
 
   const initialBindResponse = await request(bindEndpoint, undefined, 'POST', {
     binding_code: secondCreated.binding_code,
@@ -155,7 +181,7 @@ try {
   const secondAccountCodeResponse = await request(base, admin.token, 'POST', {
     account_id: 'second-binding-account', ttl_minutes: 5, request_id: randomUUID(),
   });
-  const secondAccountCode = await secondAccountCodeResponse.json() as typeof created;
+  const secondAccountCode = await readPayload<typeof created>(secondAccountCodeResponse);
   const bindRequestId = randomUUID();
   const bindRecoverySecret = randomBytes(32).toString('base64url');
   const keyedBindBody = {
@@ -200,7 +226,7 @@ try {
   const replayedBindResponse = await request(bindEndpoint, undefined, 'POST', keyedBindBody);
   assert.equal(replayedBindResponse.status, 201);
   noStore(replayedBindResponse);
-  const recoveredResult = await replayedBindResponse.json();
+  const recoveredResult = await readPayload(replayedBindResponse);
   assert.deepEqual(recoveredResult, committedResult, 'same request and recovery capability recover the exact committed credentials');
   const receiptBeforeAck = await queryOne<{ ciphertext: string | null; recovery_secret_hash: string; acknowledged_at: string | null }>(
     'SELECT ciphertext,recovery_secret_hash,acknowledged_at FROM creator_agent_bind_result_recovery WHERE request_id_hash=?',
@@ -258,14 +284,14 @@ try {
 
   const expiredRequestId = randomUUID();
   const expiredResponse = await request(base, admin.token, 'POST', { account_id: 'second-binding-account', ttl_minutes: 5, request_id: expiredRequestId });
-  const expiredCode = await expiredResponse.json() as typeof created;
+  const expiredCode = await readPayload<typeof created>(expiredResponse);
   const expiredHash = createHash('sha256').update(expiredCode.binding_code).digest('hex');
   const expiredId = await queryOne<{ id: number }>('SELECT id FROM creator_agent_binding_codes WHERE code_hash=?', [expiredHash]);
   assert(expiredId);
   await execute("UPDATE creator_agent_binding_codes SET expires_at=datetime('now','-1 minute') WHERE id=?", [expiredId.id]);
   await execute("UPDATE creator_agent_binding_code_recovery SET expires_at=datetime('now','-1 minute') WHERE binding_code_id=?", [expiredId.id]);
   const expiredStatus = await request(`${base}/requests/${encodeURIComponent(expiredRequestId)}?account_id=second-binding-account`, admin.token);
-  const expiredPayload = await expiredStatus.json() as { status: string; expires_at?: string };
+  const expiredPayload = await readPayload<{ status: string; expires_at?: string }>(expiredStatus);
   assert.equal(expiredPayload.status, 'expired', 'an expired code is terminal and cannot be recovered');
   assert.equal(typeof expiredPayload.expires_at, 'string', 'terminal response retains an expiry timestamp');
   noStore(expiredStatus);
@@ -277,7 +303,8 @@ try {
 
   console.log('Creator Agent binding recovery API tests passed: auth/scope, no-store, same-key recovery, actor isolation, ciphertext storage, one-active-code policy, and missing-key fail-closed behavior.');
 } finally {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  database.db.close();
-  fs.rmSync(directory, { recursive: true, force: true });
+  await teardown();
 }
+  }),
+  60_000,
+);

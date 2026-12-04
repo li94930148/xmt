@@ -1,7 +1,7 @@
-﻿﻿import express from 'express';
-import bcrypt from 'bcrypt';
+﻿﻿import bcrypt from 'bcrypt';
 import { createAsyncRouter } from '../middleware/async-router';
 import { createHmac } from 'node:crypto';
+import { requireJwtSecret } from '../config/jwt-runtime.js';
 import { beijingNow, queryOne, queryAll, runInTransaction } from '../database/utils';
 import { authenticate } from '../middleware/auth';
 import { noStoreResponse } from '../middleware/no-store';
@@ -9,6 +9,7 @@ import { clearPermissionCache, requirePermission } from '../middleware/permissio
 import { assertAssignableRole, getAssignableRoles } from '../services/role-assignment.service.js';
 import { disconnectUserSockets } from '../utils/socket.js';
 import { activityLogCutoffTimestamp, activityLogTimestamp, serializeActivityLog } from '../services/activity-log.js';
+import { sendError, sendSafeServerError, sendSuccess, sendSuccessWithPagination } from '../utils/response.js';
 
 const router = createAsyncRouter();
 
@@ -23,8 +24,7 @@ function userCreateRequestFingerprint(body: Record<string, unknown>) {
     body.role ?? 'member',
     body.name ?? null,
   ];
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error('JWT_SECRET_MISSING');
+  const secret = requireJwtSecret();
   return createHmac('sha256', secret)
     .update(JSON.stringify(canonicalPayload))
     .digest('hex');
@@ -37,16 +37,14 @@ function userUpdateRequestFingerprint(targetUserId: number, body: Record<string,
     Object.prototype.hasOwnProperty.call(body, field),
     body[field] ?? null,
   ]);
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error('JWT_SECRET_MISSING');
+  const secret = requireJwtSecret();
   return createHmac('sha256', secret)
     .update(JSON.stringify([targetUserId, canonicalPayload]))
     .digest('hex');
 }
 
 function userDeleteRequestFingerprint(targetUserId: number) {
-  const secret = process.env.JWT_SECRET;
-  if (!secret) throw new Error('JWT_SECRET_MISSING');
+  const secret = requireJwtSecret();
   return createHmac('sha256', secret)
     .update(JSON.stringify(['delete-user', targetUserId]))
     .digest('hex');
@@ -71,16 +69,16 @@ async function getRoleByCode(roleCode: string) {
 }
 
 // 固定路由必须放在 /:id 之前，否则 Express 会把 assignable-roles 当成用户 id。
-router.get('/assignable-roles', authenticate, requirePermission('user:create', 'user:update'), async (req, res) => {
+router.get('/assignable-roles', noStoreResponse, authenticate, requirePermission('user:create', 'user:update'), async (req, res) => {
   try {
     const roles = await getAssignableRoles({ id: req.user!.id, role: req.user!.role });
-    res.json(roles);
-  } catch {
-    res.status(500).json({ message: '获取可分配角色失败' });
+    sendSuccess(res, roles);
+  } catch (error) {
+    sendSafeServerError(res, '获取可分配角色失败', 'users.assignable_roles', error);
   }
 });
 
-router.get('/', authenticate, requirePermission('user:view'), async (req, res) => {
+router.get('/', noStoreResponse, authenticate, requirePermission('user:view'), async (req, res) => {
   try {
     const pagination = parseUsersPagination(req.query.page, req.query.limit, MAX_LIST_LIMIT);
     const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
@@ -99,19 +97,14 @@ router.get('/', authenticate, requirePermission('user:view'), async (req, res) =
 
     const countResult = await queryOne(`SELECT COUNT(*) as total FROM users ${whereClause}`, searchParams);
     
-    res.json({
-      data: users,
-      total: countResult?.total || 0,
-      page: pagination.page,
-      limit: pagination.limit
-    });
-  } catch {
-    res.status(500).json({ message: '获取用户列表失败' });
+    sendSuccessWithPagination(res, users, Number(countResult?.total || 0), pagination.page, pagination.limit);
+  } catch (error) {
+    sendSafeServerError(res, '获取用户列表失败', 'users.list', error);
   }
 });
 
 // 注意：这些固定路由必须放在?/:id 之前，否则?Express 会把 logs/activity-logs 当成 id
-router.get('/logs', authenticate, requirePermission('user:logs'), async (req, res) => {
+router.get('/logs', noStoreResponse, authenticate, requirePermission('user:logs'), async (req, res) => {
   try {
     const pagination = parseUsersPagination(req.query.page, req.query.limit, 20);
     const cutoff = activityLogCutoffTimestamp();
@@ -124,18 +117,19 @@ router.get('/logs', authenticate, requirePermission('user:logs'), async (req, re
     
     const countResult = await queryOne(`SELECT COUNT(*) as total FROM activity_log WHERE created_at >= ?`, [cutoff]);
     
-    res.json({
-      data: logs.map(serializeActivityLog),
-      total: countResult?.total || 0,
-      page: pagination.page,
-      limit: pagination.limit
-    });
-  } catch {
-    res.status(500).json({ message: '获取操作日志失败' });
+    sendSuccessWithPagination(
+      res,
+      logs.map(serializeActivityLog),
+      Number(countResult?.total || 0),
+      pagination.page,
+      pagination.limit,
+    );
+  } catch (error) {
+    sendSafeServerError(res, '获取操作日志失败', 'users.logs', error);
   }
 });
 
-router.get('/activity-logs', authenticate, requirePermission('user:logs'), async (req, res) => {
+router.get('/activity-logs', noStoreResponse, authenticate, requirePermission('user:logs'), async (req, res) => {
   try {
     const { user_id } = req.query;
     const pagination = parseUsersPagination(req.query.page, req.query.limit, 20);
@@ -162,14 +156,15 @@ router.get('/activity-logs', authenticate, requirePermission('user:logs'), async
       params
     );
 
-    res.json({
-      data: logs.map(serializeActivityLog),
-      total: countResult?.total || 0,
-      page: pagination.page,
-      limit: pagination.limit
-    });
-  } catch {
-    res.status(500).json({ message: '获取活动日志失败' });
+    sendSuccessWithPagination(
+      res,
+      logs.map(serializeActivityLog),
+      Number(countResult?.total || 0),
+      pagination.page,
+      pagination.limit,
+    );
+  } catch (error) {
+    sendSafeServerError(res, '获取活动日志失败', 'users.activity_logs', error);
   }
 });
 
@@ -177,17 +172,17 @@ router.get('/create-requests/:requestId', noStoreResponse, authenticate, async (
   try {
     const requestId = typeof req.params.requestId === 'string' ? req.params.requestId.trim().toLowerCase() : '';
     if (!USER_MUTATION_REQUEST_ID_PATTERN.test(requestId)) {
-      return res.status(400).json({ message: '用户创建请求编号无效' });
+      return sendError(res, '用户创建请求编号无效', 400);
     }
 
     const request = await queryOne<{ target_user_id: number }>(
       `SELECT target_user_id FROM user_create_request_keys WHERE client_request_id=? AND actor_id=?`,
       [requestId, Number(req.user?.id)],
     );
-    if (!request) return res.json({ state: 'not_found' });
-    return res.json({ state: 'created', userId: Number(request.target_user_id) });
-  } catch {
-    return res.status(500).json({ message: '核实用户创建结果失败' });
+    if (!request) return sendSuccess(res, { state: 'not_found' });
+    return sendSuccess(res, { state: 'created', userId: Number(request.target_user_id) });
+  } catch (error) {
+    return sendSafeServerError(res, '核实用户创建结果失败', 'users.create_status', error);
   }
 });
 
@@ -197,7 +192,7 @@ router.get('/update-requests/:requestId/:targetUserId', noStoreResponse, authent
     const targetUserId = Number(req.params.targetUserId);
     if (!USER_MUTATION_REQUEST_ID_PATTERN.test(requestId)
       || !Number.isSafeInteger(targetUserId) || targetUserId <= 0) {
-      return res.status(400).json({ message: '用户更新请求编号无效' });
+      return sendError(res, '用户更新请求编号无效', 400);
     }
 
     const request = await queryOne<{ client_request_id: string }>(
@@ -205,9 +200,9 @@ router.get('/update-requests/:requestId/:targetUserId', noStoreResponse, authent
        WHERE client_request_id=? AND actor_id=? AND target_user_id=?`,
       [requestId, Number(req.user?.id), targetUserId],
     );
-    return res.json({ state: request ? 'updated' : 'not_found' });
-  } catch {
-    return res.status(500).json({ message: '核实用户更新结果失败' });
+    return sendSuccess(res, { state: request ? 'updated' : 'not_found' });
+  } catch (error) {
+    return sendSafeServerError(res, '核实用户更新结果失败', 'users.update_status', error);
   }
 });
 
@@ -217,7 +212,7 @@ router.get('/delete-requests/:requestId/:targetUserId', noStoreResponse, authent
     const targetUserId = Number(req.params.targetUserId);
     if (!USER_MUTATION_REQUEST_ID_PATTERN.test(requestId)
       || !Number.isSafeInteger(targetUserId) || targetUserId <= 0) {
-      return res.status(400).json({ message: '用户删除请求编号无效' });
+      return sendError(res, '用户删除请求编号无效', 400);
     }
 
     const request = await queryOne<{ client_request_id: string }>(
@@ -225,13 +220,13 @@ router.get('/delete-requests/:requestId/:targetUserId', noStoreResponse, authent
        WHERE client_request_id=? AND actor_id=? AND target_user_id=?`,
       [requestId, Number(req.user?.id), targetUserId],
     );
-    return res.json({ state: request ? 'deleted' : 'not_found' });
-  } catch {
-    return res.status(500).json({ message: '核实用户删除结果失败' });
+    return sendSuccess(res, { state: request ? 'deleted' : 'not_found' });
+  } catch (error) {
+    return sendSafeServerError(res, '核实用户删除结果失败', 'users.delete_status', error);
   }
 });
 
-router.get('/:id', authenticate, requirePermission('user:view'), async (req, res) => {
+router.get('/:id', noStoreResponse, authenticate, requirePermission('user:view'), async (req, res) => {
   try {
     const { id } = req.params;
     
@@ -239,12 +234,12 @@ router.get('/:id', authenticate, requirePermission('user:view'), async (req, res
                          FROM users WHERE id = ?`, [id]);
     
     if (!user) {
-      return res.status(404).json({ message: '用户不存在' });
+      return sendError(res, '用户不存在', 404);
     }
     
-    res.json(user);
-  } catch {
-    res.status(500).json({ message: '获取用户详情失败' });
+    sendSuccess(res, user);
+  } catch (error) {
+    sendSafeServerError(res, '获取用户详情失败', 'users.detail', error);
   }
 });
 
@@ -255,11 +250,11 @@ router.post('/', authenticate, requirePermission('user:create'), async (req, res
     const clientRequestId = typeof rawClientRequestId === 'string' ? rawClientRequestId.trim().toLowerCase() : '';
     if (rawClientRequestId !== undefined && rawClientRequestId !== null
       && !USER_MUTATION_REQUEST_ID_PATTERN.test(clientRequestId)) {
-      return res.status(400).json({ message: '用户创建请求编号无效' });
+      return sendError(res, '用户创建请求编号无效', 400);
     }
     
     if (!username || !password) {
-      return res.status(400).json({ message: '用户名和密码不能为空' });
+      return sendError(res, '用户名和密码不能为空', 400);
     }
 
     const actorId = Number(req.user?.id);
@@ -277,25 +272,25 @@ router.post('/', authenticate, requirePermission('user:create'), async (req, res
       );
       if (existingRequest) {
         if (Number(existingRequest.actor_id) !== actorId || existingRequest.request_fingerprint !== requestFingerprint) {
-          return res.status(409).json({ message: '创建请求编号已用于其他内容，请勿更改请求后重复提交。', code: 'USER_CREATE_REQUEST_CONFLICT' });
+          return sendError(res, '创建请求编号已用于其他内容，请勿更改请求后重复提交。', 409, 'USER_CREATE_REQUEST_CONFLICT');
         }
-        return res.json({ message: '用户创建成功', userId: Number(existingRequest.target_user_id), idempotent_replay: true });
+        return sendSuccess(res, { userId: Number(existingRequest.target_user_id), idempotent_replay: true }, '用户创建成功');
       }
     }
     
     const exists = await queryOne(`SELECT COUNT(*) as count FROM users WHERE username = ?`, [username]);
     if (Number(exists?.count) > 0) {
-      return res.status(400).json({ message: '用户名已存在' });
+      return sendError(res, '用户名已存在', 400);
     }
 
     const targetRole = await getRoleByCode(role);
     if (!targetRole) {
-      return res.status(400).json({ message: '所选角色不存在' });
+      return sendError(res, '所选角色不存在', 400);
     }
     try {
       await assertAssignableRole({ id: req.user!.id, role: req.user!.role }, targetRole);
     } catch (error) {
-      if ((error as Error).name === 'RoleAssignmentForbiddenError') return res.status(403).json({ message: '无权授予该角色' });
+      if ((error as Error).name === 'RoleAssignmentForbiddenError') return sendError(res, '无权授予该角色', 403);
       throw error;
     }
     
@@ -340,12 +335,12 @@ router.post('/', authenticate, requirePermission('user:create'), async (req, res
     });
 
     if (outcome.conflict) {
-      return res.status(409).json({ message: '创建请求编号已用于其他内容，请勿更改请求后重复提交。', code: 'USER_CREATE_REQUEST_CONFLICT' });
+      return sendError(res, '创建请求编号已用于其他内容，请勿更改请求后重复提交。', 409, 'USER_CREATE_REQUEST_CONFLICT');
     }
     
-    res.json({ message: '用户创建成功', userId: outcome.userId, ...(clientRequestId ? { idempotent_replay: outcome.replayed } : {}) });
-  } catch {
-    res.status(500).json({ message: '创建用户失败' });
+    sendSuccess(res, { userId: outcome.userId, ...(clientRequestId ? { idempotent_replay: outcome.replayed } : {}) }, '用户创建成功');
+  } catch (error) {
+    sendSafeServerError(res, '创建用户失败', 'users.create', error);
   }
 });
 
@@ -355,14 +350,14 @@ router.put('/:id', authenticate, requirePermission('user:update'), async (req, r
     const { password, email, role, name, enabled } = req.body;
     const enabledProvided = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'enabled');
     if (enabledProvided && typeof enabled !== 'boolean') {
-      return res.status(400).json({ message: '启用状态必须为布尔值' });
+      return sendError(res, '启用状态必须为布尔值', 400);
     }
     const rawClientRequestId = req.body?.client_request_id;
     const clientRequestId = typeof rawClientRequestId === 'string' ? rawClientRequestId.trim().toLowerCase() : '';
     const targetUserId = Number(id);
     if (rawClientRequestId !== undefined && rawClientRequestId !== null
       && (!USER_MUTATION_REQUEST_ID_PATTERN.test(clientRequestId) || !Number.isSafeInteger(targetUserId) || targetUserId <= 0)) {
-      return res.status(400).json({ message: '用户更新请求编号无效' });
+      return sendError(res, '用户更新请求编号无效', 400);
     }
     const requestFingerprint = clientRequestId ? userUpdateRequestFingerprint(targetUserId, req.body as Record<string, unknown>) : '';
     const actorId = Number(req.user?.id);
@@ -386,32 +381,32 @@ router.put('/:id', authenticate, requirePermission('user:update'), async (req, r
         if (Number(existingRequest.actor_id) !== actorId
           || Number(existingRequest.target_user_id) !== targetUserId
           || existingRequest.request_fingerprint !== requestFingerprint) {
-          return res.status(409).json({ message: '更新请求编号已用于其他内容，请勿更改请求后重复提交。', code: 'USER_UPDATE_REQUEST_CONFLICT' });
+          return sendError(res, '更新请求编号已用于其他内容，请勿更改请求后重复提交。', 409, 'USER_UPDATE_REQUEST_CONFLICT');
         }
         invalidateReplayedIdentity();
-        return res.json({ message: '用户更新成功', idempotent_replay: true });
+        return sendSuccess(res, { idempotent_replay: true }, '用户更新成功');
       }
     }
 
     if (targetUserId === actorId && enabled === false) {
-      return res.status(400).json({ message: '不能禁用当前登录账号' });
+      return sendError(res, '不能禁用当前登录账号', 400);
     }
     
     const user = await queryOne(`SELECT * FROM users WHERE id = ?`, [id]);
     if (!user) {
-      return res.status(404).json({ message: '用户不存在' });
+      return sendError(res, '用户不存在', 404);
     }
 
     let targetRole: Awaited<ReturnType<typeof getRoleByCode>> | null = null;
     if (role) {
       targetRole = await getRoleByCode(role);
       if (!targetRole) {
-        return res.status(400).json({ message: '所选角色不存在' });
+        return sendError(res, '所选角色不存在', 400);
       }
       try {
         await assertAssignableRole({ id: req.user!.id, role: req.user!.role }, targetRole);
       } catch (error) {
-        if ((error as Error).name === 'RoleAssignmentForbiddenError') return res.status(403).json({ message: '无权授予该角色' });
+        if ((error as Error).name === 'RoleAssignmentForbiddenError') return sendError(res, '无权授予该角色', 403);
         throw error;
       }
     }
@@ -431,7 +426,7 @@ router.put('/:id', authenticate, requirePermission('user:update'), async (req, r
     if (identityChanged) updates.push('auth_version = auth_version + 1');
     
     if (updates.length === 0) {
-      return res.status(400).json({ message: '没有需要更新的字段' });
+      return sendError(res, '没有需要更新的字段', 400);
     }
     
     updates.push('updated_at = ?');
@@ -490,18 +485,18 @@ router.put('/:id', authenticate, requirePermission('user:update'), async (req, r
     });
 
     if (outcome.conflict) {
-      return res.status(409).json({ message: '更新请求编号已用于其他内容，请勿更改请求后重复提交。', code: 'USER_UPDATE_REQUEST_CONFLICT' });
+      return sendError(res, '更新请求编号已用于其他内容，请勿更改请求后重复提交。', 409, 'USER_UPDATE_REQUEST_CONFLICT');
     }
     if (outcome.replayed) {
       invalidateReplayedIdentity();
-      return res.json({ message: '用户更新成功', idempotent_replay: true });
+      return sendSuccess(res, { idempotent_replay: true }, '用户更新成功');
     }
 
     invalidateReplayedIdentity();
     
-    res.json({ message: '用户更新成功', ...(clientRequestId ? { idempotent_replay: false } : {}) });
-  } catch {
-    res.status(500).json({ message: '更新用户失败' });
+    sendSuccess(res, { ...(clientRequestId ? { idempotent_replay: false } : {}) }, '用户更新成功');
+  } catch (error) {
+    sendSafeServerError(res, '更新用户失败', 'users.update', error);
   }
 });
 
@@ -514,11 +509,11 @@ router.delete('/:id', authenticate, requirePermission('user:delete'), async (req
     if (rawClientRequestId !== undefined && rawClientRequestId !== null
       && (!USER_MUTATION_REQUEST_ID_PATTERN.test(clientRequestId)
         || !Number.isSafeInteger(targetUserId) || targetUserId <= 0)) {
-      return res.status(400).json({ message: '用户删除请求编号无效' });
+      return sendError(res, '用户删除请求编号无效', 400);
     }
 
     if (targetUserId === Number(req.user?.id)) {
-      return res.status(400).json({ message: '不能删除自己的账号' });
+      return sendError(res, '不能删除自己的账号', 400);
     }
 
     const actorId = Number(req.user?.id);
@@ -536,11 +531,11 @@ router.delete('/:id', authenticate, requirePermission('user:delete'), async (req
         if (Number(existingRequest.actor_id) !== actorId
           || Number(existingRequest.target_user_id) !== targetUserId
           || existingRequest.request_fingerprint !== requestFingerprint) {
-          return res.status(409).json({ message: '删除请求编号已用于其他内容，请勿更改请求后重复提交。', code: 'USER_DELETE_REQUEST_CONFLICT' });
+          return sendError(res, '删除请求编号已用于其他内容，请勿更改请求后重复提交。', 409, 'USER_DELETE_REQUEST_CONFLICT');
         }
         clearPermissionCache(targetUserId);
         disconnectUserSockets(targetUserId);
-        return res.json({ message: '用户删除成功', idempotent_replay: true });
+        return sendSuccess(res, { idempotent_replay: true }, '用户删除成功');
       }
     }
 
@@ -582,21 +577,21 @@ router.delete('/:id', authenticate, requirePermission('user:delete'), async (req
     });
 
     if (outcome.conflict) {
-      return res.status(409).json({ message: '删除请求编号已用于其他内容，请勿更改请求后重复提交。', code: 'USER_DELETE_REQUEST_CONFLICT' });
+      return sendError(res, '删除请求编号已用于其他内容，请勿更改请求后重复提交。', 409, 'USER_DELETE_REQUEST_CONFLICT');
     }
-    if (!outcome.deleted) return res.status(404).json({ message: '用户不存在' });
+    if (!outcome.deleted) return sendError(res, '用户不存在', 404);
     if (outcome.replayed) {
       clearPermissionCache(targetUserId);
       disconnectUserSockets(targetUserId);
-      return res.json({ message: '用户删除成功', idempotent_replay: true });
+      return sendSuccess(res, { idempotent_replay: true }, '用户删除成功');
     }
 
     clearPermissionCache(targetUserId);
     disconnectUserSockets(targetUserId);
     
-    res.json({ message: '用户删除成功', ...(clientRequestId ? { idempotent_replay: false } : {}) });
-  } catch {
-    res.status(500).json({ message: '删除用户失败' });
+    sendSuccess(res, { ...(clientRequestId ? { idempotent_replay: false } : {}) }, '用户删除成功');
+  } catch (error) {
+    sendSafeServerError(res, '删除用户失败', 'users.delete', error);
   }
 });
 

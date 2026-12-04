@@ -1,11 +1,13 @@
-import type { ChangelogEntry } from './changelog';
+import type { ChangelogEntry } from './changelog-types';
 
 export const latestChangelogEntry: ChangelogEntry = {
-  version: '10.1.74',
-  date: '2026-11-05',
-  title: '首屏加载体积优化',
-  impactScope: ['页面加载', 'Studio 外壳'],
+  version: '10.1.269',
+  date: '2026-12-04',
+  title: '角色恢复状态不会跨账号混用',
+  impactScope: ['角色管理', '安全恢复', '账号隔离'],
   changes: [
-    { type: 'improvement', description: '普通页面入口 JS 从 650.81 KB 降到 493.56 KB；Silk 与编辑器模块继续按需加载，登录首屏资源总量仍在继续收敛。' },
+    { type: 'improvement', description: '切换账号后，只显示当前账号待核实的角色操作。' },
+    { type: 'fix', description: '旧账号迟到的核实结果不会改变新账号的恢复状态。' },
+    { type: 'fix', description: '加强页面导航、内容展示与协作交流的安全保护。' },
   ],
 };

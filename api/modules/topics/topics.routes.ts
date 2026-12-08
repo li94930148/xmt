@@ -1,14 +1,47 @@
-import express from 'express';
 import { createAsyncRouter } from '../../middleware/async-router';
 import { authenticate } from '../../middleware/auth';
 import { noStoreResponse } from '../../middleware/no-store';
-import { requirePermission } from '../../middleware/permissions';
+import { requirePermission, userHasPermission } from '../../middleware/permissions';
+import { queryAll, queryOne } from '../../database/utils';
+import { canEditTopic } from '../../utils/access';
+import { sendError, sendSafeServerError, sendSuccess } from '../../utils/response';
 import type { TopicController } from './topics.controller';
 
 export function createLegacyTopicsRouter(controller: TopicController) {
   const router = createAsyncRouter();
   router.use(noStoreResponse);
   router.get('/', authenticate, controller.legacyList);
+  router.get('/:id/assignable-users', authenticate, requirePermission('topic:update', 'topic:audit'), async (req, res) => {
+    try {
+      const topicId = Number(req.params.id);
+      if (!Number.isSafeInteger(topicId) || topicId <= 0) {
+        return sendError(res, '选题编号无效', 400, 'VALIDATION_ERROR');
+      }
+
+      const topic = await queryOne<{ id: number; creator_id: number | null; assignee_id: number | null; status: string }>(
+        'SELECT id, creator_id, assignee_id, status FROM topics WHERE id = ?',
+        [topicId],
+      );
+      if (!topic) return sendError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
+
+      const canEditWithinTopicScope = canEditTopic(req.user, topic);
+      const canAuditPendingTopic = topic.status === 'pending'
+        && await userHasPermission(req.user!.id, 'topic:audit');
+      if (!canEditWithinTopicScope && !canAuditPendingTopic) {
+        return sendError(res, '无权限获取此选题的负责人名单', 403, 'PERMISSION_DENIED');
+      }
+
+      const users = await queryAll<{ id: number; name: string; role: string; enabled: number }>(
+        `SELECT id, COALESCE(name, username) AS name, role, enabled
+         FROM users
+         WHERE enabled = 1 AND role <> 'admin'
+         ORDER BY created_at DESC, id DESC`,
+      );
+      return sendSuccess(res, users.map((user) => ({ ...user, enabled: user.enabled === 1 })));
+    } catch (error) {
+      return sendSafeServerError(res, '获取负责人名单失败', 'topics.assignable_users', error);
+    }
+  });
   router.get('/create-requests/:requestId', (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();

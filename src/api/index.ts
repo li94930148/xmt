@@ -1,8 +1,8 @@
 // 统一导出入口 - 保持向后兼容
 export { login, mobileLogin, mobileRefresh, getMe, updateMyProfile, changePassword } from './auth';
 export { getMobileDeviceId, registerMobileDevice, revokeMobileDevice } from './mobileDevices';
-export { getTopics, getTopic, getTopicDeleteStatus, getTopicOutlineVersions, repairCurrentTopicStageRecord, createTopic, updateTopic, deleteTopic, auditTopic, updateTopicStatus } from './topics';
-export type { GetTopicsParams } from './topics';
+export { getTopics, getTopic, getTopicDeleteStatus, getTopicOutlineVersions, getAssignableTopicUsers, repairCurrentTopicStageRecord, createTopic, updateTopic, deleteTopic, auditTopic, updateTopicStatus } from './topics';
+export type { AssignableTopicUser, GetTopicsParams } from './topics';
 export { getHomeAttention, getHomeActivity } from './homeDashboard';
 export type { HomeAttentionSummary, HomeAttentionTopic, HomePipelineTopic, HomeDraftTask, HomeTodayPublishingTask, HomeSyncAnomalyTask, HomeActivitySummary, HomeActivityEvent } from './homeDashboard';
 export { TopicApiError } from './topics';

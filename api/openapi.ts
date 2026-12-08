@@ -39,6 +39,21 @@ const Topic = registerSchema('Topic', topicResponseSchema);
 const TopicListResponse = registerSchema('TopicListResponse', apiSuccessSchema(z.array(Topic)));
 const TopicResponse = registerSchema('TopicResponse', apiSuccessSchema(Topic));
 const TopicMutationResponse = registerSchema('TopicMutationResponse', apiSuccessSchema(z.null()));
+const TopicAssignableUser = registerSchema('TopicAssignableUser', z.object({
+  id: z.number().int().positive(),
+  name: z.string(),
+  role: z.string(),
+  enabled: z.boolean(),
+}).strict());
+const TopicAssignableUsersResponse = registerSchema('TopicAssignableUsersResponse', apiSuccessSchema(z.array(TopicAssignableUser)));
+const TopicAssignableUsersErrorResponse = registerSchema('TopicAssignableUsersErrorResponse', z.object({
+  success: z.literal(false),
+  error: z.string().optional(),
+  message: z.string().optional(),
+  code: z.string().optional(),
+  data: z.unknown().optional(),
+  required: z.array(z.string()).optional(),
+}).passthrough());
 const TopicCreateRequest = registerSchema('TopicCreateRequest', createTopicInputSchema.extend({
   client_request_id: z.string().uuid().optional(),
 }));
@@ -1355,6 +1370,24 @@ registry.registerPath({
   responses: {
     200: { description: '当前操作者的最小化创建状态', headers: { 'Cache-Control': { schema: { type: 'string', enum: ['no-store'] } } }, content: { 'application/json': { schema: TopicCreateRequestStatusResponse } } },
     ...errorResponses,
+  },
+});
+
+registry.registerPath({
+  method: 'get',
+  path: '/api/topics/{id}/assignable-users',
+  tags: ['Topics (Legacy)'],
+  summary: '读取当前选题可指派负责人',
+  description: '需要 topic:update 或 topic:audit。topic:update 按现有 canEditTopic 数据范围检查；topic:audit 仅可为待审核选题读取。只返回启用且非管理员用户的 id、name、role、enabled，不要求 user:view；响应禁止缓存。',
+  security: [{ bearerAuth: [] }],
+  request: { params: LegacyIdParams },
+  responses: {
+    200: { description: '当前选题可指派负责人', headers: { 'Cache-Control': { schema: { type: 'string', enum: ['no-store'] } } }, content: { 'application/json': { schema: TopicAssignableUsersResponse } } },
+    400: { description: '选题编号无效', headers: { 'Cache-Control': { schema: { type: 'string', enum: ['no-store'] } } }, content: { 'application/json': { schema: TopicAssignableUsersErrorResponse } } },
+    401: { description: '未登录或登录已失效', headers: { 'Cache-Control': { schema: { type: 'string', enum: ['no-store'] } } }, content: { 'application/json': { schema: TopicAssignableUsersErrorResponse } } },
+    403: { description: '权限不足或不在当前选题范围内', headers: { 'Cache-Control': { schema: { type: 'string', enum: ['no-store'] } } }, content: { 'application/json': { schema: TopicAssignableUsersErrorResponse } } },
+    404: { description: '选题不存在', headers: { 'Cache-Control': { schema: { type: 'string', enum: ['no-store'] } } }, content: { 'application/json': { schema: TopicAssignableUsersErrorResponse } } },
+    500: { description: '负责人名单读取失败', headers: { 'Cache-Control': { schema: { type: 'string', enum: ['no-store'] } } }, content: { 'application/json': { schema: TopicAssignableUsersErrorResponse } } },
   },
 });
 

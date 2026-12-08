@@ -1,7 +1,7 @@
 import { useAuthStore } from '../store';
-import type { Topic } from '../types';
+import type { Topic, User } from '../types';
 import type { TopicCreatePayload } from '../utils/topicCreateRecovery';
-import { readApiPayload, unwrapApiResponse } from './response';
+import { readApiPayload, readApiResponse, unwrapApiResponse } from './response';
 
 const BASE_URL = '/api';
 
@@ -59,6 +59,8 @@ type TopicsListResponse = {
   limit: number;
 };
 
+export type AssignableTopicUser = Pick<User, 'id' | 'name' | 'role' | 'enabled'>;
+
 export async function getTopics(params?: GetTopicsParams): Promise<TopicsListResponse> {
   const query = buildTopicsQuery(params);
   const response = await fetch(`${BASE_URL}/topics?${query}`, {
@@ -83,6 +85,14 @@ export async function getTopics(params?: GetTopicsParams): Promise<TopicsListRes
     page: result?.page || params?.page || 1,
     limit: result?.limit || params?.limit || 10,
   };
+}
+
+export async function getAssignableTopicUsers(topicId: number): Promise<AssignableTopicUser[]> {
+  const response = await fetch(`${BASE_URL}/topics/${topicId}/assignable-users`, {
+    cache: 'no-store',
+    headers: getAuthHeader(),
+  });
+  return readApiResponse<AssignableTopicUser[]>(response, '负责人名单暂不可用');
 }
 
 export async function getTopic(id: number, options?: { cache?: RequestCache }): Promise<Topic> {

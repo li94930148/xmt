@@ -25,6 +25,8 @@ test('stage repair respects the expected stage, access scope and idempotent retr
       const { currentTopicPolicy } = await import('../../api/modules/topics/topics.policy.js');
       const { TopicController } = await import('../../api/modules/topics/topics.controller.js');
       const { createLegacyTopicsRouter, createV1TopicsRouter } = await import('../../api/modules/topics/topics.routes.js');
+      const { userHasPermission } = await import('../../api/middleware/permissions.js');
+      const usersRouter = (await import('../../api/routes/users.js')).default;
       await database.initDatabase();
       const admin = await executeInsert(
         'INSERT INTO users(username,password,role,name,enabled,force_change_password) VALUES(?,?,?,?,1,0)',
@@ -34,12 +36,37 @@ test('stage repair respects the expected stage, access scope and idempotent retr
         'INSERT INTO users(username,password,role,name,enabled,force_change_password) VALUES(?,?,?,?,1,0)',
         ['stage-repair-member', 'unused', 'member', '无权限用户'],
       );
+      const editor = await executeInsert(
+        'INSERT INTO users(username,password,role,name,enabled,force_change_password) VALUES(?,?,?,?,1,0)',
+        ['stage-repair-editor', 'unused', 'editor', '通用编辑'],
+      );
+      const scopedMember = await executeInsert(
+        'INSERT INTO users(username,password,role,name,enabled,force_change_password) VALUES(?,?,?,?,1,0)',
+        ['stage-repair-scoped-member', 'unused', 'member', '选题协作者'],
+      );
+      const disabledUser = await executeInsert(
+        'INSERT INTO users(username,password,role,name,enabled,force_change_password) VALUES(?,?,?,?,0,0)',
+        ['stage-repair-disabled', 'unused', 'member', '已停用人员'],
+      );
       await execute("INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code='admin'", [admin]);
+      await execute("INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code='editor'", [editor]);
+      await execute("INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code='member'", [scopedMember]);
+      const reviewerRole = await executeInsert(
+        'INSERT INTO roles(code,name,description,is_system) VALUES(?,?,?,0)',
+        ['stage_repair_reviewer', '测试审核员', '仅用于负责人目录范围回归'],
+      );
+      await execute("INSERT INTO role_permissions(role_id,permission_id) SELECT ?,id FROM permissions WHERE code='topic:audit'", [reviewerRole]);
+      const reviewer = await executeInsert(
+        'INSERT INTO users(username,password,role,name,enabled,force_change_password) VALUES(?,?,?,?,1,0)',
+        ['stage-repair-reviewer', 'unused', 'member', '仅审核员'],
+      );
+      await execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [reviewer, reviewerRole]);
       const service = new TopicService({ repository: new SqliteTopicRepository(), policy: currentTopicPolicy, notify: () => {}, broadcast: () => {} });
       const controller = new TopicController(service);
       const app = express();
       app.use(requestId);
       app.use(express.json());
+      app.use('/api/users', usersRouter);
       app.use('/api/topics', createLegacyTopicsRouter(controller));
       app.use('/api/v1/topics', createV1TopicsRouter(controller));
       const activeServer = app.listen(0, '127.0.0.1');
@@ -53,6 +80,39 @@ test('stage repair respects the expected stage, access scope and idempotent retr
         headers: { ...(userId === null ? {} : { authorization: `Bearer ${signToken({ userId })}` }), 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
+      const sendDirectory = (id: number, userId: number | null) => fetch(`${base}/api/topics/${id}/assignable-users`, {
+        headers: userId === null ? {} : { authorization: `Bearer ${signToken({ userId })}` },
+      });
+
+      const pendingTopicId = await executeInsert('INSERT INTO topics(title,creator_id,assignee_id,status) VALUES(?,?,?,?)',
+        ['负责人目录待审核选题', admin, admin, 'pending']);
+      assert.equal(await userHasPermission(editor, 'user:view'), false, '通用编辑不具有人员管理列表权限');
+      assert.equal((await fetch(`${base}/api/users`, { headers: { authorization: `Bearer ${signToken({ userId: editor })}` } })).status, 403);
+      const editorDirectory = await sendDirectory(pendingTopicId, editor);
+      assert.equal(editorDirectory.status, 200, '通用编辑仍可读取选题负责人名单');
+      assert.equal(editorDirectory.headers.get('cache-control'), 'no-store');
+      const editorDirectoryBody = await editorDirectory.json() as { success: boolean; data: Array<Record<string, unknown>> };
+      assert.equal(editorDirectoryBody.success, true);
+      assert(editorDirectoryBody.data.length > 0);
+      for (const user of editorDirectoryBody.data) {
+        assert.deepEqual(Object.keys(user).sort(), ['enabled', 'id', 'name', 'role']);
+        assert.equal(user.enabled, true);
+        assert.notEqual(user.role, 'admin');
+        assert.notEqual(user.id, disabledUser);
+      }
+      const unrelatedTopicId = await executeInsert('INSERT INTO topics(title,creator_id,assignee_id,status) VALUES(?,?,?,?)',
+        ['负责人目录范围外选题', admin, admin, 'pending']);
+      assert.equal((await sendDirectory(unrelatedTopicId, member)).status, 403, '无选题权限的成员仍被拒绝');
+      const scopedTopicId = await executeInsert('INSERT INTO topics(title,creator_id,assignee_id,status) VALUES(?,?,?,?)',
+        ['负责人目录本人选题', scopedMember, admin, 'pending']);
+      assert.equal((await sendDirectory(scopedTopicId, scopedMember)).status, 200, '成员仅在自己参与的选题范围内可读取');
+      const reviewerTopicId = await executeInsert('INSERT INTO topics(title,creator_id,assignee_id,status) VALUES(?,?,?,?)',
+        ['审核员负责人目录选题', admin, admin, 'pending']);
+      assert.equal((await sendDirectory(reviewerTopicId, reviewer)).status, 200, '仅有审核权限的审核员可处理待审核选题');
+      await execute("UPDATE topics SET status='approved' WHERE id=?", [reviewerTopicId]);
+      assert.equal((await sendDirectory(reviewerTopicId, reviewer)).status, 403, '仅有审核权限的账号不能读取非待审核选题');
+      assert.equal((await sendDirectory(999999, editor)).status, 404);
+      assert.equal((await sendDirectory(pendingTopicId, null)).status, 401);
       for (const route of ['/api/topics', '/api/v1/topics']) {
         const topicId = await executeInsert('INSERT INTO topics(title,creator_id,assignee_id,status) VALUES(?,?,?,?)',
           [`阶段验收 ${route}`, admin, admin, 'shooting']);

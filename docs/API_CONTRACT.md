@@ -122,6 +122,11 @@ v1 错误响应统一为：
 - `GET /api/topics/create-requests/{requestId}` 及 `/api/v1/topics/create-requests/{requestId}` 只要求登录，按当前操作者隔离。Legacy 响应仅为 `{ "state": "created", "topicId": 123 }` 或 `{ "state": "not_found" }`；v1 使用标准 success envelope 包装同一最小状态对象。未知和其他操作者的请求均为 `not_found`，所有成功与错误响应带 `Cache-Control: no-store`；状态读取不返回选题内容，也不改变创建权限。
 - SAFE_EXPAND 迁移 058 只新增请求回执表，不改写既有选题；旧应用继续支持无请求编号的创建。
 
+### 选题审核负责人目录（Legacy）
+
+- `GET /api/topics/{id}/assignable-users` 用于选题详情中的负责人选择，不复用人员管理列表。请求需有 `topic:update` 或 `topic:audit`；前者按现有 `canEditTopic` 单条选题范围判断，后者仅可读取待审核选题的候选人。
+- 响应只含启用且非管理员用户的 `id`、`name`、`role`、`enabled`，不要求 `user:view`，并使用 `Cache-Control: no-store`。该接口只读取名单，不改变负责人、审核结果、用户权限或用户管理接口权限。
+
 ### 审批流模板创建结果恢复（Legacy）
 
 - `POST /api/workflow-templates` 仍要求 `system:template`。新客户端可附带 UUID `client_request_id`；模板、节点与操作者/请求载荷指纹账本在同一事务提交。相同操作者和相同载荷重放返回原模板；请求编号被其他操作者或其他载荷使用时返回 `409`。旧客户端可以继续不带请求编号创建。

@@ -1,13 +1,14 @@
 import type { ReactNode } from 'react';
 import { Calendar, FileText, User as UserIcon } from 'lucide-react';
-import type { Topic, User } from '@/types';
+import type { Topic } from '@/types';
+import type { AssignableTopicUser } from '@/api/topics';
 import { formatBeijingDate } from '@/lib/utils';
 import { getPlatformLabel } from '@/platform/platform-labels';
 import { useThemeStyles } from '@/hooks/useThemeStyles';
 
 type TopicMetadataCardsProps = {
   topic: Pick<Topic, 'creator_name' | 'assignee_name'>;
-  users: User[];
+  users: AssignableTopicUser[];
   assigneeId: number;
   deadline: string;
   platform: string;

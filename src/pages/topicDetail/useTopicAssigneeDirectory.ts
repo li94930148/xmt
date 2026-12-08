@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MutableRefObject } from 'react';
-import { getUsers } from '../../api/users';
-import type { User } from '../../types';
+import { getAssignableTopicUsers, type AssignableTopicUser } from '../../api/topics';
 
 export type TopicAssigneeDirectoryLoadState = 'loading' | 'ready' | 'error';
 
@@ -16,7 +15,7 @@ export default function useTopicAssigneeDirectory({
   scope,
   currentTopicIdRef,
 }: TopicAssigneeDirectoryOptions) {
-  const [users, setUsers] = useState<User[]>([]);
+  const [users, setUsers] = useState<AssignableTopicUser[]>([]);
   const [userDirectoryLoadState, setUserDirectoryLoadState] = useState<TopicAssigneeDirectoryLoadState>('loading');
   const requestSequenceRef = useRef(0);
   const scopeRef = useRef(scope);
@@ -27,11 +26,11 @@ export default function useTopicAssigneeDirectory({
     const requestedTopicId = Number(id);
     setUserDirectoryLoadState('loading');
     try {
-      const usersData = await getUsers();
+      const usersData = await getAssignableTopicUsers(requestedTopicId);
       if (requestId !== requestSequenceRef.current
         || requestScope !== scopeRef.current
         || Number(currentTopicIdRef.current) !== requestedTopicId) return;
-      setUsers(usersData.data);
+      setUsers(usersData);
       setUserDirectoryLoadState('ready');
     } catch {
       if (requestId !== requestSequenceRef.current

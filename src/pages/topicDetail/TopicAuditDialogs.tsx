@@ -4,7 +4,7 @@ import { CheckCircle, XCircle } from 'lucide-react';
 import ActionButton from '../../components/studio/ActionButton';
 import LoadingState from '../../components/common/LoadingState';
 import type { useThemeStyles } from '../../hooks/useThemeStyles';
-import type { User } from '../../types';
+import type { AssignableTopicUser } from '../../api/topics';
 import type { TopicAuditRecovery } from '../topicAuditRecovery';
 
 const ConfirmModal = lazy(() => import('../../components/common/ConfirmModal'));
@@ -25,7 +25,7 @@ type TopicAuditDialogsProps = {
   auditFieldsDisabled: boolean;
   auditSubmitDisabled: boolean;
   userDirectoryLoadState: 'loading' | 'ready' | 'error';
-  users: User[];
+  users: AssignableTopicUser[];
   userDirectoryFeedback: ReactNode;
   styles: ReturnType<typeof useThemeStyles>;
   closeAuditModal: () => void;

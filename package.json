@@ -1,7 +1,7 @@
 {
   "name": "xmt",
   "private": true,
-  "version": "10.1.269",
+  "version": "10.1.270",
   "type": "module",
   "scripts": {
     "client:dev": "vite",
@@ -45,7 +45,7 @@
     "test:creator-trends-browser": "tsx tests/browser/creator-trends-official-daily.spec.ts",
     "test:creator-works-browser": "tsx tests/browser/creator-works-read-recovery.spec.ts",
     "test:rate-limit": "vitest run --config vitest.config.ts scripts/rate-limit-contract-test.ts",
-    "test:topics": "vitest run --config vitest.config.ts tests/topics/topic-status-recovery.test.ts tests/topics/topic-audit-recovery.test.ts tests/topics/topic-audit-workflow-hook.test.tsx tests/topics/topic-detail-save-recovery-hook.test.tsx tests/topics/topic-assignee-directory-hook.test.tsx tests/topics/topic-detail-data-hook.test.tsx tests/topics/topic-detail-aggregate-save-hook.test.tsx tests/topics/topic-detail-manual-save-hook.test.tsx",
+    "test:topics": "vitest run --config vitest.config.ts tests/topics/topic-status-recovery.test.ts tests/topics/topic-audit-recovery.test.ts tests/topics/topic-audit-workflow-hook.test.tsx tests/topics/topic-detail-save-recovery-hook.test.tsx tests/topics/topic-assignee-directory-hook.test.tsx tests/topics/topic-stage-repair-http.test.ts tests/topics/topic-detail-data-hook.test.tsx tests/topics/topic-detail-aggregate-save-hook.test.tsx tests/topics/topic-detail-manual-save-hook.test.tsx",
     "test:topic-state-machine": "vitest run --config vitest.config.ts tests/topics/topic-state-machine.test.ts",
     "test:topic-create-recovery": "vitest run --config vitest.config.ts tests/topics/topic-create-recovery-hook.test.tsx",
     "test:workflow-stage-crud": "vitest run --config vitest.config.ts tests/integrity/workflow-stage-crud.test.ts",

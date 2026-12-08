@@ -192,7 +192,7 @@ describe('topics page module boundaries', () => {
     expect(detailPage).toContain('useTopicAssigneeDirectory({');
     expect(detailPage).not.toContain('const loadUserDirectory');
     expect(detailPage).toContain('重新加载负责人名单');
-    expect(directoryHook).toContain('const usersData = await getUsers()');
+    expect(directoryHook).toContain('const usersData = await getAssignableTopicUsers(requestedTopicId)');
     expect(directoryHook).toContain('requestScope !== scopeRef.current');
     expect(directoryHook).toContain('Number(currentTopicIdRef.current) !== requestedTopicId');
     expect(directoryHook).toContain("setUserDirectoryLoadState('error')");

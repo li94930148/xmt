@@ -6,6 +6,16 @@ export type { ChangelogEntry } from './changelog-types';
 export const changelog: ChangelogEntry[] = [
   ...recentChangelogEntries,
   {
+    version: '10.1.267',
+    date: '2026-12-04',
+    title: '审批流操作状态判断更集中',
+    impactScope: ['审批流设计', '操作权限', '恢复状态'],
+    changes: [
+      { type: 'improvement', description: '审批流模板的创建、更新和删除共用清晰的操作门禁规则。' },
+      { type: 'fix', description: '保留现有权限、恢复状态检查和重试边界，操作表现不变。' },
+    ],
+  },
+  {
     version: '10.1.266',
     date: '2026-12-04',
     title: '内容协作操作反馈更统一',

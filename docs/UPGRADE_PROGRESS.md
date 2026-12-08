@@ -1,10 +1,12 @@
-## 2026-12-08 选题审核负责人目录权限对齐（v10.1.270，发布中）
+## 2026-12-08 选题审核负责人目录权限对齐（v10.1.270，已推送并部署）
 
 - **问题与根因**：选题详情把负责人下拉框接到全局 `GET /api/users`；该接口要求人员管理权限 `user:view`，而通用编辑角色按既有权限模型没有该权限，导致截图中的候选名单请求失败，表单显示“负责人名单暂不可用”。
 - **修复**：新增 `GET /api/topics/{id}/assignable-users`，只允许当前选题有 `topic:update` 且符合既有 `canEditTopic` 范围，或对待审核选题有 `topic:audit` 的账号读取。只返回启用且非管理员用户的 `id`、`name`、`role`、`enabled`，设置 `no-store`；页面的负责人目录与审核弹窗切换到此接口。
 - **权限边界**：没有新增 `user:view` 或用户管理权限，没有改变审核/负责人写入逻辑、数据库结构或业务数据。
-- **验证**：`npm run version:check`、`npm run check -- --pretty false`、全仓 `npm run lint`（0 errors，178 条仓库告警）、目标接口与页面请求回归（2 个文件/3 项）通过；完整构建、受保护分支 CI 和部署结果将在本记录补充。Chrome DevTools MCP 当前只有 `about:blank`，本地业务服务未运行，因此尚无真实页面/账号操作验收；未触碰生产业务数据。
-- **发布边界**：Android 元数据为 10.1.270 / 100370，未构建 APK。用户已授权本修复推送并部署；执行状态与精确 SHA 将在发布后补充。
+- **验证**：干净检出 `npm ci`、版本检查、类型检查、选题回归 9 个文件/23 项、更新说明治理、测试入口分类、改动文件 ESLint 和生产构建通过。GitHub Actions CI 运行 47980421185 的 fast-gate、core-security-contract、collector-contract、Android Debug APK、Creator Agent 与 macOS arm64 Agent 六项作业全部通过；构建保留既有大分包提示。
+- **部署**：PR [#116](https://github.com/li94930148/xmt/pull/116) 已合并；部署前主机从 `cf800fd0673c96688a8ce98c74e0cb674d28fd7b` 快进到目标主线 SHA `8e5e95f93db7f7b11b830386628cdb17654602ea`。在线备份 `/www/wwwroot/xmt/emergency-backup/xmt-20261208-114546-513825.db` 为 249 MB，非破坏 Restore Drill 通过；迁移就绪为 GO（001–069）；权威运行配置检查与重启后读回通过。令牌只读 dry-run 为 1 个账号、0 个旧格式令牌、2 个已加密令牌，因此未执行迁移写入。
+- **部署后核验**：PM2 online、Caddy active；本机及公网 `/api/health` 返回 200 和 v10.1.270，公网首页 HTTP 200；SQLite `quick_check=ok`、外键违规 0；4 个内部诊断路径未暴露。部署时磁盘可用约 30 GB。认证业务页浏览器验收未执行；未触碰生产业务记录。
+- **Android 与遗留事项**：版本元数据为 10.1.270 / 100370；CI 已构建 Debug APK，未签名、分发或真机验收。真实业务账号页面验收仍待单独安排；本次不要求再次部署。
 
 ## 2026-12-04 清单 P2-1 / B8：角色恢复记录账号作用域与写前存储拆分（v10.1.269，已推送 GitHub，未部署）
 

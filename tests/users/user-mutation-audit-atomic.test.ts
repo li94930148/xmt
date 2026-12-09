@@ -568,7 +568,7 @@ try {
     'SELECT request_fingerprint FROM user_update_request_keys WHERE client_request_id=?',
     [replayRequestId],
   );
-  assert.match(storedFingerprint?.request_fingerprint || '', /^[0-9a-f]{64}$/);
+  assert.match(storedFingerprint?.request_fingerprint || '', /^i:[0-9a-f]{64}$/);
   assert.equal(storedFingerprint?.request_fingerprint.includes(replayBody.password), false, 'the request ledger stores an HMAC fingerprint rather than the raw password');
 
   const replayedUpdate = await fetch(`${base}/${targetId}`, {

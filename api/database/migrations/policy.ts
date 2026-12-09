@@ -98,4 +98,6 @@ export const migrationPolicies: Readonly<Record<string, MigrationPolicy>> = {
   '068': 'SAFE_EXPAND',
   // Official daily observations append alongside the existing materialized projection; legacy binaries ignore the new table.
   '069': 'SAFE_EXPAND',
+  // Records the role-seed policy without rewriting existing role bindings.
+  '070': 'SAFE_EXPAND',
 };

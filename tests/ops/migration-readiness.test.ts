@@ -106,6 +106,9 @@ assert.equal(assessMigrationReadiness([inspirationVoteIdempotencyMigration], mig
 const retrospectiveUpdateIdempotencyMigration = databaseMigrations.find((migration) => migration.version === '057')!;
 assert.equal(migrationPolicies['057'], 'SAFE_EXPAND', 'retrospective update receipts are additive and preserve legacy unkeyed PUT clients');
 assert.equal(assessMigrationReadiness([retrospectiveUpdateIdempotencyMigration], migrationPolicies, []).decision, 'GO', 'retrospective update recovery may proceed after replay, actor-scope, CAS conflict, and audit rollback regressions pass');
+const rolePermissionSeedPersistenceMigration = databaseMigrations.find((migration) => migration.version === '070')!;
+assert.equal(migrationPolicies['070'], 'SAFE_EXPAND', 'role permission policy marker is additive and preserves existing role bindings');
+assert.equal(assessMigrationReadiness([rolePermissionSeedPersistenceMigration], migrationPolicies, []).decision, 'GO', 'role permission persistence records the seed policy without changing existing grants or revocations');
   } finally {
     client?.close();
     fs.rmSync(directory, { recursive: true, force: true });

@@ -1,14 +1,13 @@
 import type { ChangelogEntry } from './changelog-types';
 
 export const latestChangelogEntry: ChangelogEntry = {
-  version: '10.1.271',
+  version: '10.1.272',
   date: '2026-12-09',
-  title: '用户资料编辑保留启用状态与附加角色',
-  impactScope: ['用户管理', '角色保留', '会话安全', '异常重试'],
+  title: '内置角色授权会保留管理员调整',
+  impactScope: ['角色权限', '数据库初始化', '重启持久性'],
   changes: [
-    { type: 'fix', description: '用户列表与详情统一把启用状态序列化为布尔值，并兼容旧数据中的 0/1。' },
-    { type: 'fix', description: '编辑用户只提交实际变更的字段，修改姓名不会误改启用状态。' },
-    { type: 'fix', description: '修改主角色时保留其他已分配角色；仅身份状态实际改变时才撤销会话。' },
-    { type: 'improvement', description: '编辑请求重试沿用原请求编号和字段，避免重复修改或误触发身份失效。' },
+    { type: 'fix', description: '默认权限只在新库初始化或系统角色首次创建时写入，重启不会恢复已撤销的授权。' },
+    { type: 'fix', description: '升级保留现有角色权限关联；无法从历史状态判断来源的配置留待人工核对。' },
+    { type: 'improvement', description: '权限定义仍会兼容补齐，但目录更新不会改写角色授权。' },
   ],
 };

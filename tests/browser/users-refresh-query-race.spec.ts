@@ -65,6 +65,7 @@ let updateRequests = 0;
 let userUpdateMutationCount = 0;
 let userPasswordUpdateCount = 0;
 let userUpdateRequestIds: string[] = [];
+let userUpdatePayloads: Array<Record<string, unknown>> = [];
 const committedUserUpdateRequests = new Map<string, { fingerprint: string; targetUserId: number }>();
 let deleteRequests = 0;
 let deleteMutationCount = 0;
@@ -239,6 +240,7 @@ app.put('/api/users/:id', (req, res) => {
   const target = [...fixtureUsers, ...createdUsers].find((item) => item.id === id && !deletedUserIds.has(id));
   if (!target) return res.status(404).json({ message: '用户不存在' });
   const requestId = String(req.body.client_request_id || '');
+  userUpdatePayloads.push({ ...req.body });
   const payloadFingerprint = JSON.stringify({
     password: req.body.password ?? null,
     email: req.body.email ?? null,
@@ -261,7 +263,7 @@ app.put('/api/users/:id', (req, res) => {
   if (req.body.name !== undefined) target.name = String(req.body.name);
   if (req.body.email !== undefined) target.email = String(req.body.email);
   if (req.body.role !== undefined) target.role = String(req.body.role);
-  target.enabled = Boolean(req.body.enabled);
+  if (req.body.enabled !== undefined) target.enabled = Boolean(req.body.enabled);
   userUpdateMutationCount += 1;
   if (req.body.password) userPasswordUpdateCount += 1;
   if (requestId) committedUserUpdateRequests.set(requestId, { fingerprint: payloadFingerprint, targetUserId: id });
@@ -300,7 +302,7 @@ app.delete('/api/users/:id', (req, res) => {
   }
   return res.json({ message: '用户已删除', ...(requestId ? { idempotent_replay: false } : {}) });
 });
-app.get('/__test__/state', (_req, res) => res.json({ createRequests, createPermissionDeniedRequests, createMutationCount, createStatusReadRequests, userCreateRequestIds, updateRequests, userUpdateMutationCount, userPasswordUpdateCount, userUpdateRequestIds, updateStatusReadRequests, deleteRequests, deleteMutationCount, deleteStatusReadRequests, userDeleteRequestIds, userDetailReadRequests, heldUsersReadStarted, userListQueries }));
+app.get('/__test__/state', (_req, res) => res.json({ createRequests, createPermissionDeniedRequests, createMutationCount, createStatusReadRequests, userCreateRequestIds, updateRequests, userUpdateMutationCount, userPasswordUpdateCount, userUpdateRequestIds, userUpdatePayloads, updateStatusReadRequests, deleteRequests, deleteMutationCount, deleteStatusReadRequests, userDeleteRequestIds, userDetailReadRequests, heldUsersReadStarted, userListQueries }));
 app.post('/__test__/delete-user-as-another-admin/:id', (req, res) => {
   const id = Number(req.params.id);
   const exists = [...fixtureUsers, ...createdUsers].some((item) => item.id === id && !deletedUserIds.has(id));
@@ -322,6 +324,7 @@ app.post('/__test__/reset', (_req, res) => {
   userUpdateMutationCount = 0;
   userPasswordUpdateCount = 0;
   userUpdateRequestIds = [];
+  userUpdatePayloads = [];
   updateStatusReadRequests = 0;
   committedUserUpdateRequests.clear();
   deleteRequests = 0;
@@ -819,12 +822,18 @@ try {
     userUpdateMutationCount: number;
     userPasswordUpdateCount: number;
     userUpdateRequestIds: string[];
+    userUpdatePayloads: Array<Record<string, unknown>>;
   };
   assert.equal(editRetryState.updateRequests, 2, 'the browser retries with the server after the simulated response loss');
   assert.equal(editRetryState.userUpdateMutationCount, 1, 'the retry does not repeat the committed profile/role/session mutation');
   assert.equal(editRetryState.userPasswordUpdateCount, 1, 'the retry does not reset the password a second time');
   assert.equal(editRetryState.userUpdateRequestIds.length, 2);
   assert.equal(editRetryState.userUpdateRequestIds[0], editRetryState.userUpdateRequestIds[1], 'both attempts reuse one stable request key');
+  assert.equal(editRetryState.userUpdatePayloads.length, 2);
+  for (const payload of editRetryState.userUpdatePayloads) {
+    assert.equal(Object.hasOwn(payload, 'enabled'), false, 'editing profile fields does not send the untouched enabled checkbox');
+    assert.deepEqual(Object.keys(payload).sort(), ['client_request_id', 'email', 'name', 'password', 'role']);
+  }
 
   await page.request.post(`${base}/__test__/fail-after-next-user-update`);
   await page.request.post(`${base}/__test__/fail-next-user-update-status-read`);

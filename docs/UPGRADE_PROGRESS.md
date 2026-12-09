@@ -1,3 +1,12 @@
+## 2026-12-09 用户编辑字段、角色关联与身份失效修复（v10.1.271，本地阶段）
+
+- **问题与根因**：SQLite 的用户读取把启用状态返回为数字 `0/1`，与客户端严格布尔校验不一致；用户编辑表单发送全部字段，导致姓名编辑也把启用复选框写入请求。服务端原角色更新会清空所有角色关联，且按请求字段而非实际身份变化失效会话。
+- **改造**：服务端列表/详情在边界将 `0/1` 规范化成布尔值，并拒绝异常存储状态；客户端兼容旧读取结果并失败关闭。编辑只发送实际变更字段；事务内对比现值，真正无变化不写审计/更新时间。修改主角色只替换旧主角色关联，其他 `user_roles` 保留。只有实际密码、主角色或启用状态变更才更新 `auth_version`、清缓存并断开会话；资料类结果回执用 `p:`/`i:` 标记失效类别，仍兼容旧 SHA-256 回执。
+- **回归**：`tests/users/user-api-error-copy.test.ts`、`tests/auth/user-session-revocation.test.ts`、`tests/auth/user-role-assignment-security.test.ts` 共 4 项通过，覆盖 `0/1` 与未知启用值、列表/详情、启用/停用姓名/角色编辑、双角色保留、身份版本和会话、重复请求及既有角色集管理边界。`npm run check -- --pretty false` 通过。
+- **隔离浏览器验证**：以本机隔离夹具和 Playwright MCP 页面验证姓名单字段编辑。第一次写入模拟服务端已提交但响应丢失；恢复页显示安全重试，第二次沿用同一请求编号。两次请求都只有 `name` 与 `client_request_id`，没有 `enabled`；模拟提交计数为 1，密码写入计数为 0，重试后恢复提示关闭。仓库自动脚本 `npm run test:users-refresh-query-race-browser` 未能启动 Chromium：macOS `bootstrap_check_in ... Permission denied (1100)`，因此其余浏览器断言未执行。
+- **环境与门禁**：`npm ci` 使用 `/private/tmp` 独立缓存完成，npm 报告 4 项依赖审计告警（3 中危、1 高危）；没有执行自动依赖升级。`npm run test:ci` 全量 360 个文件/907 项通过；`npm run check -- --pretty false`、版本检查、版本治理 8 项、更新说明治理 1 项和入口分类（test 344 / smoke 30、371 个脚本路径、保留 104 项人工/隔离验收）通过。全仓 ESLint 0 errors / 178 warnings，改动文件 ESLint 0 errors / 0 warnings。`npm run build` 通过，转换 3,038 个模块；保留现有 ContentEditor（821.98 KB）与 SilkBackgroundAdapter（843.46 KB）大块警告。`npm run migration:check` 只读返回 `INSUFFICIENT_DATA`，原因是此隔离工作区未提供 `database_migrations` 表；本次没有数据库迁移，生产数据库也未检查或修改。
+- **范围**：无数据库结构或业务数据变更；本地版本 10.1.271，Android 元数据为 10.1.271 / 100371，未构建 APK；分支 `sebs/user-edit-role-preservation-20261209` 尚未提交或推送，生产未部署。后续按本任务书的 PR 流程创建评审，不执行生产部署。
+
 ## 2026-12-08 选题审核负责人目录权限对齐（v10.1.270，发布中）
 
 - **问题与根因**：选题详情把负责人下拉框接到全局 `GET /api/users`；该接口要求人员管理权限 `user:view`，而通用编辑角色按既有权限模型没有该权限，导致截图中的候选名单请求失败，表单显示“负责人名单暂不可用”。

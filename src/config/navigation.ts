@@ -12,6 +12,7 @@ import {
   FileBarChart,
   FileClock,
   FileText,
+  Film,
   GitBranch,
   History,
   Images,
@@ -79,6 +80,7 @@ export const navigationSections: NavigationSection[] = [
       { id: 'inspirations', label: '灵感库', icon: Lightbulb, path: '/inspirations' },
       { id: 'topics', label: '选题管理', icon: FileText, path: '/topics' },
       { id: 'production', label: '创作管理', icon: Video, path: '/production' },
+      { id: 'drama-projects', label: '短剧项目', icon: Film, path: '/drama', permissions: ['production:view'] },
       { id: 'shooting', label: '成片制作', icon: Camera, path: '/shooting', permissions: ['workflow:shooting'] },
       { id: 'calendar', label: '排期日历', icon: Calendar, path: '/calendar' },
       { id: 'publishing', label: '发布管理', icon: Send, path: '/publishing', permissions: ['workflow:publishing'] },
@@ -116,7 +118,6 @@ export const navigationSections: NavigationSection[] = [
     id: 'system-management',
     label: '系统管理',
     icon: Settings,
-    roles: ['admin'],
     items: [
       { id: 'users', label: '组织权限', icon: Users, path: '/users', permissions: ['user:view'] },
       { id: 'permissions', label: '角色权限', icon: Shield, path: '/permissions', permissions: ['system:role', 'system:permission'], requireAllPermissions: true },

@@ -16,6 +16,12 @@ const router = createAsyncRouter();
 const MAX_LIST_LIMIT = 200;
 const USER_MUTATION_REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+function serializeUserEnabled<T extends Record<string, unknown>>(user: T) {
+  if (user.enabled === 0 || user.enabled === false) return { ...user, enabled: false };
+  if (user.enabled === 1 || user.enabled === true) return { ...user, enabled: true };
+  throw new Error('USER_ENABLED_VALUE_INVALID');
+}
+
 function userCreateRequestFingerprint(body: Record<string, unknown>) {
   const canonicalPayload = [
     body.username ?? null,
@@ -43,24 +49,6 @@ function userUpdateRequestFingerprint(targetUserId: number, body: Record<string,
     .digest('hex');
 }
 
-function encodeUserUpdateRequestFingerprint(fingerprint: string, identityChanged: boolean) {
-  return `${identityChanged ? 'i' : 'p'}:${fingerprint}`;
-}
-
-function decodeUserUpdateRequestFingerprint(value: string, body: Record<string, unknown>) {
-  const encoded = /^([ip]):([a-f0-9]{64})$/i.exec(value);
-  if (encoded) return { fingerprint: encoded[2], identityChanged: encoded[1].toLowerCase() === 'i' };
-  if (/^[a-f0-9]{64}$/i.test(value)) {
-    // Keep replay behavior for request markers written before identity effects
-    // were stored alongside the fingerprint.
-    return {
-      fingerprint: value,
-      identityChanged: Boolean(body.password || body.role) || body.enabled === false,
-    };
-  }
-  return null;
-}
-
 function userDeleteRequestFingerprint(targetUserId: number) {
   const secret = requireJwtSecret();
   return createHmac('sha256', secret)
@@ -84,14 +72,6 @@ export function parseUsersPagination(
 
 async function getRoleByCode(roleCode: string) {
   return queryOne<{ id: number; code: string; name: string }>(`SELECT id, code, name FROM roles WHERE code = ?`, [roleCode]);
-}
-
-function serializeUserRecord<T extends Record<string, unknown>>(user: T) {
-  const enabled = user.enabled;
-  if (enabled !== true && enabled !== false && enabled !== 1 && enabled !== 0) {
-    throw new Error('USER_ENABLED_STATE_INVALID');
-  }
-  return { ...user, enabled: enabled === true || enabled === 1 };
 }
 
 // 固定路由必须放在 /:id 之前，否则 Express 会把 assignable-roles 当成用户 id。
@@ -123,7 +103,7 @@ router.get('/', noStoreResponse, authenticate, requirePermission('user:view'), a
 
     const countResult = await queryOne(`SELECT COUNT(*) as total FROM users ${whereClause}`, searchParams);
     
-    sendSuccessWithPagination(res, users.map(serializeUserRecord), Number(countResult?.total || 0), pagination.page, pagination.limit);
+    sendSuccessWithPagination(res, users.map(serializeUserEnabled), Number(countResult?.total || 0), pagination.page, pagination.limit);
   } catch (error) {
     sendSafeServerError(res, '获取用户列表失败', 'users.list', error);
   }
@@ -263,7 +243,7 @@ router.get('/:id', noStoreResponse, authenticate, requirePermission('user:view')
       return sendError(res, '用户不存在', 404);
     }
     
-    sendSuccess(res, serializeUserRecord(user));
+    sendSuccess(res, serializeUserEnabled(user));
   } catch (error) {
     sendSafeServerError(res, '获取用户详情失败', 'users.detail', error);
   }
@@ -373,44 +353,57 @@ router.post('/', authenticate, requirePermission('user:create'), async (req, res
 router.put('/:id', authenticate, requirePermission('user:update'), async (req, res) => {
   try {
     const { id } = req.params;
-    const { password, email, role, name, enabled } = req.body;
-    const enabledProvided = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'enabled');
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body as Record<string, unknown>
+      : {};
+    const { password, email, role, name, enabled } = body;
+    const passwordProvided = typeof password === 'string' && password.length > 0;
+    const emailProvided = Object.prototype.hasOwnProperty.call(body, 'email');
+    const roleProvided = Object.prototype.hasOwnProperty.call(body, 'role');
+    const nameProvided = Object.prototype.hasOwnProperty.call(body, 'name');
+    const enabledProvided = Object.prototype.hasOwnProperty.call(body, 'enabled');
+    const legacyReplayMayNeedIdentityInvalidation = passwordProvided || roleProvided || enabledProvided;
+    const invalidateIdentityAfterReplay = (identityChanged: number | null | undefined) => {
+      // Old idempotency rows predate the recorded outcome. For those rows,
+      // invalidate conservatively when the payload could have changed auth.
+      if (identityChanged === 1 || (identityChanged == null && legacyReplayMayNeedIdentityInvalidation)) {
+        clearPermissionCache(targetUserId);
+        disconnectUserSockets(targetUserId);
+      }
+    };
     if (enabledProvided && typeof enabled !== 'boolean') {
       return sendError(res, '启用状态必须为布尔值', 400);
     }
-    const rawClientRequestId = req.body?.client_request_id;
+    if (roleProvided && (typeof role !== 'string' || !role)) {
+      return sendError(res, '请选择有效角色', 400);
+    }
+    const rawClientRequestId = body.client_request_id;
     const clientRequestId = typeof rawClientRequestId === 'string' ? rawClientRequestId.trim().toLowerCase() : '';
     const targetUserId = Number(id);
     if (rawClientRequestId !== undefined && rawClientRequestId !== null
       && (!USER_MUTATION_REQUEST_ID_PATTERN.test(clientRequestId) || !Number.isSafeInteger(targetUserId) || targetUserId <= 0)) {
       return sendError(res, '用户更新请求编号无效', 400);
     }
-    const requestFingerprint = clientRequestId ? userUpdateRequestFingerprint(targetUserId, req.body as Record<string, unknown>) : '';
+    const requestFingerprint = clientRequestId ? userUpdateRequestFingerprint(targetUserId, body) : '';
     const actorId = Number(req.user?.id);
-    const invalidateIdentity = (identityChanged: boolean) => {
-      if (!identityChanged) return;
-      clearPermissionCache(targetUserId);
-      disconnectUserSockets(targetUserId);
-    };
 
     if (clientRequestId) {
       const existingRequest = await queryOne<{
         actor_id: number;
         target_user_id: number;
         request_fingerprint: string;
+        identity_changed: number | null;
       }>(
-        `SELECT actor_id,target_user_id,request_fingerprint FROM user_update_request_keys WHERE client_request_id=?`,
+        `SELECT actor_id,target_user_id,request_fingerprint,identity_changed FROM user_update_request_keys WHERE client_request_id=?`,
         [clientRequestId],
       );
       if (existingRequest) {
-        const stored = decodeUserUpdateRequestFingerprint(existingRequest.request_fingerprint, req.body as Record<string, unknown>);
         if (Number(existingRequest.actor_id) !== actorId
           || Number(existingRequest.target_user_id) !== targetUserId
-          || !stored
-          || stored.fingerprint !== requestFingerprint) {
+          || existingRequest.request_fingerprint !== requestFingerprint) {
           return sendError(res, '更新请求编号已用于其他内容，请勿更改请求后重复提交。', 409, 'USER_UPDATE_REQUEST_CONFLICT');
         }
-        invalidateIdentity(stored.identityChanged);
+        invalidateIdentityAfterReplay(existingRequest.identity_changed);
         return sendSuccess(res, { idempotent_replay: true }, '用户更新成功');
       }
     }
@@ -421,136 +414,144 @@ router.put('/:id', authenticate, requirePermission('user:update'), async (req, r
     
     let targetRole: Awaited<ReturnType<typeof getRoleByCode>> | null = null;
     if (role) {
-      targetRole = await getRoleByCode(role);
+      targetRole = await getRoleByCode(role as string);
       if (!targetRole) {
         return sendError(res, '所选角色不存在', 400);
       }
-      try {
-        await assertAssignableRole({ id: req.user!.id, role: req.user!.role }, targetRole);
-      } catch (error) {
-        if ((error as Error).name === 'RoleAssignmentForbiddenError') return sendError(res, '无权授予该角色', 403);
-        throw error;
-      }
-    }
-    
-    const emailProvided = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'email');
-    const nameProvided = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'name');
-    const roleProvided = Object.prototype.hasOwnProperty.call(req.body ?? {}, 'role');
-    const passwordProvided = typeof password === 'string' && password.length > 0;
-    if (!passwordProvided && !emailProvided && !nameProvided && !roleProvided && !enabledProvided) {
-      return sendError(res, '没有需要更新的字段', 400);
     }
 
-    const hashedPassword = passwordProvided ? await bcrypt.hash(password, 10) : null;
-    
     const outcome = await runInTransaction(async (tx) => {
       if (clientRequestId) {
         const existingRequest = await tx.queryOne<{
           actor_id: number;
           target_user_id: number;
           request_fingerprint: string;
+          identity_changed: number | null;
         }>(
-          `SELECT actor_id,target_user_id,request_fingerprint FROM user_update_request_keys WHERE client_request_id=?`,
+          `SELECT actor_id,target_user_id,request_fingerprint,identity_changed FROM user_update_request_keys WHERE client_request_id=?`,
           [clientRequestId],
         );
         if (existingRequest) {
-          const stored = decodeUserUpdateRequestFingerprint(existingRequest.request_fingerprint, req.body as Record<string, unknown>);
           return {
             replayed: Number(existingRequest.actor_id) === actorId
               && Number(existingRequest.target_user_id) === targetUserId
-              && Boolean(stored && stored.fingerprint === requestFingerprint),
+              && existingRequest.request_fingerprint === requestFingerprint,
+            identityChanged: existingRequest.identity_changed == null ? null : Number(existingRequest.identity_changed),
             conflict: Number(existingRequest.actor_id) !== actorId
               || Number(existingRequest.target_user_id) !== targetUserId
-              || !stored
-              || stored.fingerprint !== requestFingerprint,
-            missingUser: false,
-            noChange: false,
-            identityChanged: stored?.identityChanged ?? false,
+              || existingRequest.request_fingerprint !== requestFingerprint,
           };
         }
       }
 
       const user = await tx.queryOne<{
         username: string;
+        password: string;
         email: string | null;
         role: string;
         name: string | null;
-        enabled: number | boolean;
-      }>('SELECT username,email,role,name,enabled FROM users WHERE id=?', [targetUserId]);
-      if (!user) return { replayed: false, conflict: false, missingUser: true, noChange: false, identityChanged: false };
+        enabled: number;
+      }>('SELECT username,password,email,role,name,enabled FROM users WHERE id=?', [targetUserId]);
+      if (!user) return { notFound: true as const };
 
-      const updates: string[] = [];
-      const params: unknown[] = [];
       const roleChanged = Boolean(role && role !== user.role);
-      const enabledChanged = enabledProvided && (Number(user.enabled) !== (enabled ? 1 : 0));
-      const identityChanged = passwordProvided || roleChanged || (enabled === false && enabledChanged);
-
-      if (passwordProvided && hashedPassword) { updates.push('password = ?'); params.push(hashedPassword); }
-      if (emailProvided && (email ?? '') !== (user.email ?? '')) { updates.push('email = ?'); params.push(email); }
-      if (roleChanged && role) { updates.push('role = ?'); params.push(role); }
-      if (nameProvided && (name ?? '') !== (user.name ?? '')) { updates.push('name = ?'); params.push(name); }
-      if (enabledChanged) { updates.push('enabled = ?'); params.push(enabled ? 1 : 0); }
-      if (identityChanged) updates.push('auth_version = auth_version + 1');
-
-      if (updates.length === 0) {
-        if (clientRequestId) {
-          await tx.execute(
-            `INSERT INTO user_update_request_keys(client_request_id,actor_id,target_user_id,request_fingerprint,created_at)
-             VALUES(?,?,?,?,?)`,
-            [clientRequestId, actorId, targetUserId, encodeUserUpdateRequestFingerprint(requestFingerprint, false), activityLogTimestamp()],
-          );
+      if (roleChanged && targetRole) {
+        try {
+          await assertAssignableRole({ id: req.user!.id, role: req.user!.role }, targetRole);
+        } catch (error) {
+          if ((error as Error).name === 'RoleAssignmentForbiddenError') return { roleForbidden: true as const };
+          throw error;
         }
-        return { replayed: false, conflict: false, missingUser: false, noChange: true, identityChanged: false };
       }
 
-      updates.push('updated_at = ?');
-      params.push(beijingNow());
-      params.push(targetUserId);
+      let passwordChanged = false;
+      let hashedPassword: string | null = null;
+      if (passwordProvided) {
+        try {
+          passwordChanged = !(await bcrypt.compare(password as string, user.password));
+        } catch {
+          passwordChanged = true;
+        }
+        if (passwordChanged) hashedPassword = await bcrypt.hash(password as string, 10);
+      }
+      if (user.enabled !== 0 && user.enabled !== 1) throw new Error('USER_ENABLED_VALUE_INVALID');
+      const currentEnabled = user.enabled === 1;
+      const enabledChanged = enabledProvided && currentEnabled !== enabled;
+      const emailChanged = emailProvided && user.email !== email;
+      const nameChanged = nameProvided && user.name !== name;
+      const identityChanged = passwordChanged || roleChanged || enabledChanged;
+      const updates: string[] = [];
+      const params: unknown[] = [];
 
-      const updated = await tx.execute(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
-      if (!updated) return { replayed: false, conflict: false, missingUser: true, noChange: false, identityChanged: false };
+      if (passwordChanged && hashedPassword) { updates.push('password=?'); params.push(hashedPassword); }
+      if (emailChanged) { updates.push('email=?'); params.push(email); }
+      if (roleChanged) { updates.push('role=?'); params.push(role); }
+      if (nameChanged) { updates.push('name=?'); params.push(name); }
+      if (enabledChanged) { updates.push('enabled=?'); params.push(enabled ? 1 : 0); }
+      if (identityChanged) updates.push('auth_version=auth_version+1');
 
-      if (roleChanged && role && targetRole) {
-        const previousPrimaryRole = await tx.queryOne<{ id: number }>('SELECT id FROM roles WHERE code=?', [user.role]);
+      const recordRequest = async (identityChanged: boolean) => {
+        if (!clientRequestId) return;
+        await tx.execute(
+          `INSERT INTO user_update_request_keys(client_request_id,actor_id,target_user_id,request_fingerprint,created_at,identity_changed)
+           VALUES(?,?,?,?,?,?)`,
+          [clientRequestId, actorId, targetUserId, requestFingerprint, activityLogTimestamp(), identityChanged ? 1 : 0],
+        );
+      };
+
+      if (updates.length === 0) {
+        await recordRequest(false);
+        return { noChange: true as const, identityChanged: false as const };
+      }
+
+      updates.push('updated_at=?');
+      params.push(beijingNow(), targetUserId);
+      const updated = await tx.execute(`UPDATE users SET ${updates.join(', ')} WHERE id=?`, params);
+      if (!updated) throw new Error('USER_UPDATE_TARGET_MISSING');
+
+      if (roleChanged && targetRole) {
+        const previousPrimaryRole = await tx.queryOne<{ id: number }>(
+          'SELECT id FROM roles WHERE code=?',
+          [user.role],
+        );
         if (previousPrimaryRole && previousPrimaryRole.id !== targetRole.id) {
           await tx.execute('DELETE FROM user_roles WHERE user_id=? AND role_id=?', [targetUserId, previousPrimaryRole.id]);
         }
         await tx.execute('INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?)', [targetUserId, targetRole.id]);
       }
 
-      if (enabled === false && enabledChanged) {
+      if (enabledChanged && enabled === false) {
         await tx.execute(
           `UPDATE auth_sessions SET revoked_at = ?, revoke_reason = ? WHERE user_id = ? AND revoked_at IS NULL`,
-          [activityLogTimestamp(), 'user_disabled', targetUserId],
+          [activityLogTimestamp(), 'user_disabled', id],
         );
       }
 
       await tx.execute(`INSERT INTO activity_log (user_id, action, target, detail, created_at) VALUES (?, ?, ?, ?, ?)`, [
         req.user?.id, 'update', 'user', `更新用户: ${user.username}`, activityLogTimestamp()
       ]);
-
-      if (clientRequestId) {
-        await tx.execute(
-          `INSERT INTO user_update_request_keys(client_request_id,actor_id,target_user_id,request_fingerprint,created_at)
-           VALUES(?,?,?,?,?)`,
-          [clientRequestId, actorId, targetUserId, encodeUserUpdateRequestFingerprint(requestFingerprint, identityChanged), activityLogTimestamp()],
-        );
-      }
-      return { replayed: false, conflict: false, missingUser: false, noChange: false, identityChanged };
+      await recordRequest(identityChanged);
+      return { noChange: false as const, identityChanged };
     });
 
-    if (outcome.conflict) {
+    if ('conflict' in outcome && outcome.conflict) {
       return sendError(res, '更新请求编号已用于其他内容，请勿更改请求后重复提交。', 409, 'USER_UPDATE_REQUEST_CONFLICT');
     }
-    if (outcome.missingUser) return sendError(res, '用户不存在', 404);
-    if (outcome.replayed) {
-      invalidateIdentity(outcome.identityChanged);
+    if ('replayed' in outcome && outcome.replayed) {
+      invalidateIdentityAfterReplay(outcome.identityChanged);
       return sendSuccess(res, { idempotent_replay: true }, '用户更新成功');
     }
+    if ('notFound' in outcome && outcome.notFound) return sendError(res, '用户不存在', 404);
+    if ('roleForbidden' in outcome && outcome.roleForbidden) return sendError(res, '无权授予该角色', 403);
+    if (outcome.identityChanged) {
+      clearPermissionCache(targetUserId);
+      disconnectUserSockets(targetUserId);
+    }
 
-    invalidateIdentity(outcome.identityChanged);
-    
-    sendSuccess(res, { ...(clientRequestId ? { idempotent_replay: false } : {}), ...(outcome.noChange ? { no_change: true } : {}) }, outcome.noChange ? '用户信息未变化' : '用户更新成功');
+    sendSuccess(res, {
+      ...(clientRequestId ? { idempotent_replay: false } : {}),
+      ...(outcome.noChange ? { no_change: true } : {}),
+    }, outcome.noChange ? '用户信息未发生变化' : '用户更新成功');
   } catch (error) {
     sendSafeServerError(res, '更新用户失败', 'users.update', error);
   }

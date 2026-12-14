@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from 'react';
 import PageHeading from '@/components/common/PageHeading';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAppStore, useAuthStore } from '../store';
-import { getTopics } from '../api';
 import type { Topic } from '../types';
 import { Plus } from 'lucide-react';
 import { useThemeStyles } from '../hooks/useThemeStyles';
@@ -71,6 +70,7 @@ export default function Production() {
   });
   const {
     savingRecord, showCreateModal, setShowCreateModal, showEditModal, formData, setFormData,
+    editingProduction,
     pendingCreateVerification, pendingUpdateVerification, createVerificationLoading, updateVerificationLockRef,
     updateVerificationNotice, createWritesLocked, closeCreateModal, closeEditModal, handleCreate, handleEdit, handleUpdate,
     submitPendingProductionCreate, verifyPendingProductionCreate, verifyPendingProductionUpdate,
@@ -83,17 +83,6 @@ export default function Production() {
   const addNotification = useAppStore((store) => store.addNotification);
   const { hasPermission, loading: permissionsLoading } = usePermission();
   const styles = useThemeStyles();
-  useEffect(() => {
-    let cancelled = false;
-    void getTopics({ page: 1, limit: 100 }).then((topicList) => {
-      if (cancelled) return;
-      setTopics(topicList.data.filter((topic) => topic.status === 'approved' || topic.status === 'production'));
-    }).catch(() => {
-      if (!cancelled) addNotification({ title: '选题读取失败', message: '创作列表仍可查看；新增创作暂不可用，请重新加载页面后重试。', type: 'error' });
-    });
-    return () => { cancelled = true; };
-  }, [addNotification]);
-
   useEffect(() => {
     if (permissionsLoading || searchParams.get('action') !== 'write') return;
     // A browser Back can land on the previous route before this passive effect
@@ -171,12 +160,14 @@ export default function Production() {
           open={showCreateModal}
           formData={formData}
           topics={topics}
+          selectedTopic={topics.find((topic) => Number(topic.id) === Number(formData.topic_id)) ?? null}
           saving={savingRecord}
           locked={createWritesLocked}
           textareaRef={createTextareaRef}
           onClose={closeCreateModal}
           onSubmit={handleCreate}
           onFieldChange={(field, value) => setFormData((current) => ({ ...current, [field]: value }))}
+          onTopicSelected={(topic) => setTopics((current) => [topic, ...current.filter((item) => Number(item.id) !== Number(topic.id))])}
         />
       ) : null}
       {showEditModal ? (
@@ -185,12 +176,15 @@ export default function Production() {
           open={showEditModal}
           formData={formData}
           topics={topics}
+          selectedTopic={topics.find((topic) => Number(topic.id) === Number(formData.topic_id))
+            ?? (editingProduction ? { id: editingProduction.topic_id, title: editingProduction.topic_title || '当前选题' } : null)}
           saving={savingRecord}
           locked={createWritesLocked}
           textareaRef={editTextareaRef}
           onClose={closeEditModal}
           onSubmit={handleUpdate}
           onFieldChange={(field, value) => setFormData((current) => ({ ...current, [field]: value }))}
+          onTopicSelected={(topic) => setTopics((current) => [topic, ...current.filter((item) => Number(item.id) !== Number(topic.id))])}
         />
       ) : null}
     </div>

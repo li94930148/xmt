@@ -17,14 +17,17 @@ const {
   deleteWorkflowDocumentVersionsForDocument,
   execute,
   getApprovedWorkflowScriptSource,
+  getWorkflowScriptBaseline,
   getTopicScopeById,
   getTopicScopeByShootingId,
   hasPublishedArchiveScriptDrift,
   isApprovedWorkflowScriptSource,
   listWorkflowDocumentVersions,
+  matchesWorkflowScriptBaseline,
   noStoreResponse,
   parseListPagination,
   parseWorkflowScriptSourceReference,
+  parseExpectedWorkflowScriptBaselineSource,
   queryAll,
   queryOne,
   recordShootingStatusCorrection,
@@ -44,19 +47,51 @@ function sendCompatibleSuccess<T extends Record<string, unknown>>(res: Response,
 router.get('/shooting', noStoreResponse, authenticate, async (req, res) => {
   try {
     const { topic_id } = req.query;
-    let query = `SELECT s.*, u.name as operator_name, t.title as topic_title, t.status as topic_status FROM shooting s LEFT JOIN users u ON s.operator_id = u.id LEFT JOIN topics t ON s.topic_id = t.id WHERE 1=1`;
-    const params: any[] = [];
-    if (topic_id) { query += ` AND s.topic_id = ?`; params.push(topic_id); }
+    const searchValue = req.query.search;
+    if (topic_id !== undefined && typeof topic_id !== 'string') {
+      return sendCompatibleApiError(res, '选题编号无效', 400, 'VALIDATION_ERROR');
+    }
+    if (searchValue !== undefined && (typeof searchValue !== 'string' || searchValue.length > 200)) {
+      return sendCompatibleApiError(res, '搜索内容无效', 400, 'VALIDATION_ERROR');
+    }
+    const search = typeof searchValue === 'string' ? searchValue.trim() : '';
+    const scopeConditions: string[] = [];
+    const scopeParams: unknown[] = [];
+    if (topic_id) { scopeConditions.push('s.topic_id = ?'); scopeParams.push(topic_id); }
     if (!canViewAllContent(req.user)) {
       const userId = req.user!.id;
-      query += ` AND (t.creator_id = ? OR t.assignee_id = ? OR s.operator_id = ?)`;
-      params.push(userId, userId, userId);
+      scopeConditions.push('(t.creator_id = ? OR t.assignee_id = ? OR s.operator_id = ?)');
+      scopeParams.push(userId, userId, userId);
+    }
+    const scopeWhere = scopeConditions.length ? ` AND ${scopeConditions.join(' AND ')}` : '';
+    const scopedFrom = `FROM shooting s LEFT JOIN topics t ON s.topic_id = t.id WHERE 1=1${scopeWhere}`;
+    let query = `SELECT s.*, u.name as operator_name, t.title as topic_title, t.status as topic_status FROM shooting s LEFT JOIN users u ON s.operator_id = u.id LEFT JOIN topics t ON s.topic_id = t.id WHERE 1=1${scopeWhere}`;
+    const params = [...scopeParams];
+    if (search) {
+      query += ` AND (instr(lower(COALESCE(t.title, '')), lower(?)) > 0 OR instr(lower(COALESCE(s.location, '')), lower(?)) > 0)`;
+      params.push(search, search);
     }
     const { page, limit, offset } = parseListPagination(req.query);
     const total = await queryOne<{ total: number }>(`SELECT COUNT(*) AS total FROM (${query}) AS shooting_list`, params);
+    const summaryRow = await queryOne<{ today: number; active: number; handoff: number; done: number }>(
+      `SELECT
+        -- plan_date is stored as a Beijing civil date (or Beijing-local datetime); keep its date key local.
+        COALESCE(SUM(CASE WHEN substr(CAST(s.plan_date AS TEXT), 1, 10) = ? AND s.status IN ('planned','pending') THEN 1 ELSE 0 END), 0) AS today,
+        COALESCE(SUM(CASE WHEN s.status = 'in_progress' THEN 1 ELSE 0 END), 0) AS active,
+        COALESCE(SUM(CASE WHEN s.status IN ('planned','pending') THEN 1 ELSE 0 END), 0) AS handoff,
+        COALESCE(SUM(CASE WHEN s.status = 'completed' THEN 1 ELSE 0 END), 0) AS done
+       ${scopedFrom}`,
+      [workflowCommon.beijingToday(), ...scopeParams],
+    );
     query += ` ORDER BY s.created_at DESC LIMIT ? OFFSET ?`;
     const data = await queryAll(query, [...params, limit, offset]);
-    return sendSuccessWithPagination(res, data, Number(total?.total || 0), page, limit);
+    const summary = {
+      today: Number(summaryRow?.today || 0),
+      active: Number(summaryRow?.active || 0),
+      handoff: Number(summaryRow?.handoff || 0),
+      done: Number(summaryRow?.done || 0),
+    };
+    return sendSuccessWithPagination(res, data, Number(total?.total || 0), page, limit, undefined, { summary });
   } catch (error) {
     return sendSafeServerError(res, '获取拍摄列表失败', 'workflow.shooting.list.read', error);
   }
@@ -178,6 +213,13 @@ router.put('/shooting/:id', authenticate, requirePermission('workflow:shooting')
     const { topic_id, plan_date, location, equipment, status, script_content } = req.body;
     const versionAction = req.body.version_action;
     const expectedContent = req.body.expected_content;
+    const expectedSource = parseExpectedWorkflowScriptBaselineSource(req.body || {});
+    if (script_content !== undefined && typeof script_content !== 'string') {
+      return sendCompatibleApiError(res, '剧本内容格式无效', 400, 'VALIDATION_ERROR');
+    }
+    if (script_content !== undefined && (typeof expectedContent !== 'string' || !expectedSource)) {
+      return sendCompatibleApiError(res, '成片剧本缺少可核对的编辑基线，本次更新未保存。请重新加载记录后再编辑。', 409, 'WORKFLOW_SCRIPT_BASELINE_REQUIRED');
+    }
     if (versionAction !== undefined && versionAction !== 'none' && versionAction !== 'minor' && versionAction !== 'major') {
       return sendCompatibleApiError(res, '剧本版本操作无效', 400, 'VALIDATION_ERROR');
     }
@@ -242,13 +284,6 @@ router.put('/shooting/:id', authenticate, requirePermission('workflow:shooting')
       if (!nextTopic) return sendCompatibleApiError(res, '选题不存在', 404, 'RESOURCE_NOT_FOUND');
       if (!canEditProduction(req.user, nextTopic)) return sendCompatibleApiError(res, '无权限关联到目标选题', 403, 'PERMISSION_DENIED');
     }
-    let versionBaselineContent = shooting.script_content ?? '';
-    if ((versionAction === 'minor' || versionAction === 'major')
-      && shooting.script_content == null && scriptSourceParse.kind === 'valid') {
-      const approvedSource = await getApprovedWorkflowScriptSource(Number(topic_id ?? shooting.topic_id), scriptSourceParse.reference);
-      if (!approvedSource) return sendCompatibleApiError(res, '剧本来源版本已不可用，请刷新后重新选择来源', 409, 'WORKFLOW_SCRIPT_SOURCE_CONFLICT');
-      versionBaselineContent = approvedSource.content ?? '';
-    }
     if (versionAction === 'minor' || versionAction === 'major') {
       const result = await runInTransaction(async (tx) => {
         const latest = await tx.queryOne<{
@@ -260,10 +295,15 @@ router.put('/shooting/:id', authenticate, requirePermission('workflow:shooting')
         if (!latest || Number(latest.topic_id) !== Number(shooting.topic_id)) {
           return { ok: false as const, reason: 'stale' as const };
         }
+        const currentBaseline = await getWorkflowScriptBaseline(tx, Number(latest.topic_id), latest);
+        if (!expectedSource || typeof expectedContent !== 'string'
+          || !matchesWorkflowScriptBaseline(currentBaseline, expectedContent, expectedSource)) {
+          return { ok: false as const, reason: 'baseline_conflict' as const };
+        }
         const version = await recordWorkflowDocumentVersion(tx, {
           documentType: 'shooting_script',
           documentId: id,
-          currentContent: latest.script_content ?? versionBaselineContent,
+          currentContent: currentBaseline?.content,
           nextContent: String(script_content),
           expectedContent: expectedContent as string,
           action: versionAction,
@@ -279,15 +319,21 @@ router.put('/shooting/:id', authenticate, requirePermission('workflow:shooting')
         return changed > 0 ? { ok: true as const } : { ok: false as const, reason: 'stale' as const };
       });
       if (!result.ok) {
-        return sendCompatibleApiError(res, '剧本已被其他协作者修改，请刷新后核对再创建版本', 409, 'VERSION_CONFLICT');
+        return sendCompatibleApiError(res, '成片剧本已被其他协作者修改，本次更新未保存。你的草稿仍保留，请核对最新记录后再手动提交。', 409, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
       }
     }
     if (versionAction === 'minor' || versionAction === 'major') {
       // The version snapshot and current content were written together above.
     } else if (status === 'completed') {
       const handoff = await runInTransaction(async (tx) => {
-        const latestShooting = await tx.queryOne<{ topic_id: number; status: string; script_content?: string | null }>(
-          'SELECT topic_id,status,script_content FROM shooting WHERE id=?',
+        const latestShooting = await tx.queryOne<{
+          topic_id: number;
+          status: string;
+          script_content?: string | null;
+          script_source_production_id?: number | null;
+          script_source_version?: string | null;
+        }>(
+          'SELECT topic_id,status,script_content,script_source_production_id,script_source_version FROM shooting WHERE id=?',
           [id],
         );
         if (!latestShooting) return { ok: false as const, reason: 'missing' as const };
@@ -296,6 +342,13 @@ router.put('/shooting/:id', authenticate, requirePermission('workflow:shooting')
         }
         if (latestShooting.status === 'completed' && changingCompletedHandoff) {
           return { ok: false as const, reason: 'completed-handoff' as const };
+        }
+        if (script_content !== undefined) {
+          const currentBaseline = await getWorkflowScriptBaseline(tx, Number(latestShooting.topic_id), latestShooting);
+          if (!expectedSource || typeof expectedContent !== 'string'
+            || !matchesWorkflowScriptBaseline(currentBaseline, expectedContent, expectedSource)) {
+            return { ok: false as const, reason: 'baseline_conflict' as const };
+          }
         }
         const transition = await completeShootingHandoff(
           tx,
@@ -333,17 +386,33 @@ router.put('/shooting/:id', authenticate, requirePermission('workflow:shooting')
         if ('reason' in handoff && handoff.reason === 'completed-handoff') {
           return sendCompatibleApiError(res, '已完成并流转到发布环节的成片记录不能退回或更换关联选题', 409, 'WORKFLOW_STAGE_CONFLICT');
         }
+        if ('reason' in handoff && handoff.reason === 'baseline_conflict') {
+          return sendCompatibleApiError(res, '成片剧本已被其他协作者修改，本次更新未保存。你的草稿仍保留，请核对最新记录后再手动提交。', 409, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+        }
         return sendCompatibleApiError(res, workflowStageConflictMessage(handoff.status, 'shooting', '完成成片制作'), 409, 'WORKFLOW_STAGE_CONFLICT');
       }
     } else if (status !== undefined && status !== shooting.status) {
       const correction = await runInTransaction(async (tx) => {
-        const latest = await tx.queryOne<{ topic_id: number; status: string }>(
-          'SELECT topic_id,status FROM shooting WHERE id=?',
+        const latest = await tx.queryOne<{
+          topic_id: number;
+          status: string;
+          script_content?: string | null;
+          script_source_production_id?: number | null;
+          script_source_version?: string | null;
+        }>(
+          'SELECT topic_id,status,script_content,script_source_production_id,script_source_version FROM shooting WHERE id=?',
           [id],
         );
         if (!latest) return { ok: false as const, reason: 'missing' as const };
         if (Number(latest.topic_id) !== Number(shooting.topic_id) || latest.status !== shooting.status) {
           return { ok: false as const, reason: 'stale-record' as const };
+        }
+        if (script_content !== undefined) {
+          const currentBaseline = await getWorkflowScriptBaseline(tx, Number(latest.topic_id), latest);
+          if (!expectedSource || typeof expectedContent !== 'string'
+            || !matchesWorkflowScriptBaseline(currentBaseline, expectedContent, expectedSource)) {
+            return { ok: false as const, reason: 'baseline_conflict' as const };
+          }
         }
         const changed = await tx.execute(
           `UPDATE shooting SET ${updateFields.join(', ')}, updated_at=? WHERE id=? AND status=?`,
@@ -364,17 +433,50 @@ router.put('/shooting/:id', authenticate, requirePermission('workflow:shooting')
       });
       if (!correction.ok) {
         if (correction.reason === 'missing') return sendCompatibleApiError(res, '成片制作记录不存在', 404, 'RESOURCE_NOT_FOUND');
+        if (correction.reason === 'baseline_conflict') return sendCompatibleApiError(res, '成片剧本已被其他协作者修改，本次更新未保存。你的草稿仍保留，请核对最新记录后再手动提交。', 409, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
         return sendCompatibleApiError(res, '成片制作记录已被其他协作者修改，请刷新页面核对后重试', 409, 'SHOOTING_RECORD_CONFLICT');
       }
     } else {
-      params.push(beijingNow(), id);
-      const completedGuard = changingCompletedHandoff ? ` AND status <> 'completed'` : '';
-      const changed = await execute(`UPDATE shooting SET ${updateFields.join(', ')}, updated_at = ? WHERE id = ?${completedGuard}`, params);
-      if (changingCompletedHandoff && changed === 0) {
-        const latest = await queryOne<{ status: string }>('SELECT status FROM shooting WHERE id=?', [id]);
-        if (!latest) return sendCompatibleApiError(res, '成片制作记录不存在', 404, 'RESOURCE_NOT_FOUND');
-        if (latest.status === 'completed') {
-          return sendCompatibleApiError(res, '已完成并流转到发布环节的成片记录不能退回或更换关联选题', 409, 'WORKFLOW_STAGE_CONFLICT');
+      if (script_content !== undefined) {
+        const update = await runInTransaction(async (tx) => {
+          const latest = await tx.queryOne<{
+            topic_id: number;
+            status: string;
+            script_content?: string | null;
+            script_source_production_id?: number | null;
+            script_source_version?: string | null;
+          }>(
+            'SELECT topic_id,status,script_content,script_source_production_id,script_source_version FROM shooting WHERE id=?',
+            [id],
+          );
+          if (!latest) return { ok: false as const, reason: 'missing' as const };
+          if (Number(latest.topic_id) !== Number(shooting.topic_id)) return { ok: false as const, reason: 'stale-record' as const };
+          if (latest.status === 'completed' && changingCompletedHandoff) return { ok: false as const, reason: 'completed-handoff' as const };
+          const currentBaseline = await getWorkflowScriptBaseline(tx, Number(latest.topic_id), latest);
+          if (!expectedSource || typeof expectedContent !== 'string'
+            || !matchesWorkflowScriptBaseline(currentBaseline, expectedContent, expectedSource)) {
+            return { ok: false as const, reason: 'baseline_conflict' as const };
+          }
+          params.push(beijingNow(), id);
+          const changed = await tx.execute(`UPDATE shooting SET ${updateFields.join(', ')}, updated_at = ? WHERE id = ?`, params);
+          return changed > 0 ? { ok: true as const } : { ok: false as const, reason: 'stale-record' as const };
+        });
+        if (!update.ok) {
+          if (update.reason === 'missing') return sendCompatibleApiError(res, '成片制作记录不存在', 404, 'RESOURCE_NOT_FOUND');
+          if (update.reason === 'baseline_conflict') return sendCompatibleApiError(res, '成片剧本已被其他协作者修改，本次更新未保存。你的草稿仍保留，请核对最新记录后再手动提交。', 409, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+          if (update.reason === 'completed-handoff') return sendCompatibleApiError(res, '已完成并流转到发布环节的成片记录不能退回或更换关联选题', 409, 'WORKFLOW_STAGE_CONFLICT');
+          return sendCompatibleApiError(res, '成片制作记录已被其他协作者修改，请刷新页面核对后重试', 409, 'SHOOTING_RECORD_CONFLICT');
+        }
+      } else {
+        params.push(beijingNow(), id);
+        const completedGuard = changingCompletedHandoff ? ` AND status <> 'completed'` : '';
+        const changed = await execute(`UPDATE shooting SET ${updateFields.join(', ')}, updated_at = ? WHERE id = ?${completedGuard}`, params);
+        if (changingCompletedHandoff && changed === 0) {
+          const latest = await queryOne<{ status: string }>('SELECT status FROM shooting WHERE id=?', [id]);
+          if (!latest) return sendCompatibleApiError(res, '成片制作记录不存在', 404, 'RESOURCE_NOT_FOUND');
+          if (latest.status === 'completed') {
+            return sendCompatibleApiError(res, '已完成并流转到发布环节的成片记录不能退回或更换关联选题', 409, 'WORKFLOW_STAGE_CONFLICT');
+          }
         }
       }
     }

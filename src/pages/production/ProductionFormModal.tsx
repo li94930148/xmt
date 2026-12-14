@@ -1,6 +1,7 @@
 import type { Ref } from 'react';
 import type { Topic } from '../../types';
 import BaseModal from '../../components/common/BaseModal';
+import TopicAssociationPicker from '../../components/TopicAssociationPicker';
 import { useThemeStyles } from '../../hooks/useThemeStyles';
 
 export type ProductionFormData = { topic_id: string; version: string; content: string; status: string };
@@ -10,12 +11,14 @@ type Props = {
   open: boolean;
   formData: ProductionFormData;
   topics: Topic[];
+  selectedTopic?: Pick<Topic, 'id' | 'title'> | null;
   saving: boolean;
   locked: boolean;
   textareaRef: Ref<HTMLTextAreaElement>;
   onClose: () => void;
   onSubmit: () => void;
   onFieldChange: (field: keyof ProductionFormData, value: string) => void;
+  onTopicSelected: (topic: Topic) => void;
 };
 
 export default function ProductionFormModal({
@@ -23,12 +26,14 @@ export default function ProductionFormModal({
   open,
   formData,
   topics,
+  selectedTopic,
   saving,
   locked,
   textareaRef,
   onClose,
   onSubmit,
   onFieldChange,
+  onTopicSelected,
 }: Props) {
   const styles = useThemeStyles();
   const isCreate = mode === 'create';
@@ -66,22 +71,17 @@ export default function ProductionFormModal({
       )}
     >
       <div className="space-y-4">
-        <div>
-          <label htmlFor={`${idPrefix}-topic`} className={`mb-2 block text-sm font-medium ${styles.textSecondary}`}>
-            关联选题 <span aria-hidden="true">*</span>
-          </label>
-          <select
-            id={`${idPrefix}-topic`}
-            name="topic_id"
-            required
-            value={formData.topic_id}
-            onChange={(event) => onFieldChange('topic_id', event.target.value)}
-            className={`w-full rounded-lg border px-4 py-2 ${styles.bgInput} ${styles.borderInput} ${styles.textPrimary} ${styles.focusRing}`}
-          >
-            <option value="">请选择选题</option>
-            {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
-          </select>
-        </div>
+        <TopicAssociationPicker
+          id={`${idPrefix}-topic`}
+          name="topic_id"
+          value={formData.topic_id}
+          stage="production"
+          selectedTopic={selectedTopic ?? topics.find((topic) => Number(topic.id) === Number(formData.topic_id)) ?? null}
+          disabled={locked}
+          required
+          onChange={(value) => onFieldChange('topic_id', value)}
+          onTopicSelected={onTopicSelected}
+        />
 
         <div>
           <label htmlFor={`${idPrefix}-version`} className={`mb-2 block text-sm font-medium ${styles.textSecondary}`}>版本</label>

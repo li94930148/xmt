@@ -426,6 +426,8 @@ export function useShootingDetailScriptSaveWorkflow({
         const result = await api.updateShooting(requestedShootingId, {
           script_content: requestedScriptContent,
           expected_content: expectedContent,
+          expected_source_production_id: source.script_source_production_id ?? null,
+          expected_source_version: source.script_source_version ?? null,
           version_action: versionAction,
           ...source,
         });

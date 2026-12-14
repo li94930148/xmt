@@ -30,20 +30,20 @@ async function settle() {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
 
-function mount(initialScope: string) {
+function mount(initialScope: string, initialEnabled = true) {
   document.body.innerHTML = '<div id="root"></div>';
   let current: ReturnType<typeof useTopicAssigneeDirectory> | null = null;
   const root = createRoot(document.getElementById('root')!);
-  function Harness({ scope }: { scope: string }) {
+  function Harness({ scope, enabled }: { scope: string; enabled: boolean }) {
     const currentTopicIdRef = useRef<string | undefined>('934');
-    current = useTopicAssigneeDirectory({ id: '934', scope, currentTopicIdRef });
+    current = useTopicAssigneeDirectory({ id: '934', scope, currentTopicIdRef, enabled });
     return createElement('output', { 'data-state': current.userDirectoryLoadState }, current.users.map((user) => user.name).join(','));
   }
-  act(() => root.render(createElement(Harness, { scope: initialScope })));
+  act(() => root.render(createElement(Harness, { scope: initialScope, enabled: initialEnabled })));
   return {
     root,
     renderScope(scope: string) {
-      act(() => root.render(createElement(Harness, { scope })));
+      act(() => root.render(createElement(Harness, { scope, enabled: initialEnabled })));
     },
     get hook() {
       assert(current);
@@ -51,6 +51,23 @@ function mount(initialScope: string) {
     },
   };
 }
+
+test('an inaccessible or non-editable topic never triggers the assignee directory request', async () => {
+  let requestCount = 0;
+  globalThis.fetch = (() => {
+    requestCount += 1;
+    return Promise.resolve(response([]));
+  }) as typeof fetch;
+  const mounted = mount('934:93:custom:token-93', false);
+  try {
+    await settle();
+    assert.equal(mounted.hook.userDirectoryLoadState, 'ready');
+    assert.equal(requestCount, 0);
+  } finally {
+    await act(async () => mounted.root.unmount());
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test('late directory response from a previous account cannot replace the current account list', async () => {
   const pending: Array<(value: Response) => void> = [];

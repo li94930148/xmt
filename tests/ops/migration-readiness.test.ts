@@ -64,6 +64,9 @@ assert.equal(assessMigrationReadiness([calendarEventCreateIdempotencyMigration],
 const userUpdateIdempotencyMigration = databaseMigrations.find((migration) => migration.version === '039')!;
 assert.equal(migrationPolicies['039'], 'SAFE_EXPAND', 'user update replay keys are additive and do not change existing account rows');
 assert.equal(assessMigrationReadiness([userUpdateIdempotencyMigration], migrationPolicies, []).decision, 'GO', 'user update idempotency may proceed after compatibility regression passes');
+const userUpdateIdentityOutcomeMigration = databaseMigrations.find((migration) => migration.version === '073')!;
+assert.equal(migrationPolicies['073'], 'SAFE_EXPAND', 'nullable replay outcome metadata preserves legacy user update receipts');
+assert.equal(assessMigrationReadiness([userUpdateIdentityOutcomeMigration], migrationPolicies, []).decision, 'GO', 'user update identity outcome metadata may proceed after compatibility regression passes');
 const userCreateIdempotencyMigration = databaseMigrations.find((migration) => migration.version === '040')!;
 assert.equal(migrationPolicies['040'], 'SAFE_EXPAND', 'user create replay keys are additive and do not change existing account rows');
 assert.equal(assessMigrationReadiness([userCreateIdempotencyMigration], migrationPolicies, []).decision, 'GO', 'user create idempotency may proceed after compatibility regression passes');

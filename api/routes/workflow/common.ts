@@ -45,6 +45,11 @@ import {
   listWorkflowDocumentVersions,
   recordWorkflowDocumentVersion,
 } from '../../services/workflowDocumentVersions.js';
+import {
+  getWorkflowScriptBaseline,
+  matchesWorkflowScriptBaseline,
+  parseExpectedWorkflowScriptBaselineSource,
+} from '../../services/workflowScriptBaseline.js';
 
 export { beijingNow, beijingToday, queryOne, queryAll, execute, executeInsert, runInTransaction };
 export { createHash };
@@ -69,6 +74,7 @@ export { apiLogger };
 export { isBjtDateKey };
 export { getApprovedWorkflowScriptSource, isApprovedWorkflowScriptSource, parseWorkflowScriptSourceReference };
 export { deleteWorkflowDocumentVersionsForDocument, listWorkflowDocumentVersions, recordWorkflowDocumentVersion };
+export { getWorkflowScriptBaseline, matchesWorkflowScriptBaseline, parseExpectedWorkflowScriptBaselineSource };
 
 export type VersionAction = 'minor' | 'major' | 'none';
 export type ArchiveSyncFeedback = 'synced' | 'pending' | 'skipped' | 'not_required';

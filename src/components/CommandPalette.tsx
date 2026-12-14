@@ -52,10 +52,9 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
   const styles = useThemeStyles();
   const user = useAuthStore((state) => state.user);
   const { loading, permissions, hasAnyPermission, hasAllPermissions } = usePermission();
-  const isAdmin = user?.role === 'admin';
   useModalLifecycle(isOpen, overlayRef, onClose);
   const scopes = useMemo<GlobalSearchScopes>(() => {
-    const hasPermission = (code: string) => isAdmin || permissions.includes('*') || permissions.includes(code);
+    const hasPermission = (code: string) => permissions.includes('*') || permissions.includes(code);
     return {
       topics: hasPermission('topic:view'),
       production: hasPermission('production:view'),
@@ -64,7 +63,7 @@ export default function CommandPalette({ isOpen, onClose }: CommandPaletteProps)
       retrospectives: hasPermission('analytics:retro:view'),
       users: hasPermission('user:view'),
     };
-  }, [isAdmin, permissions]);
+  }, [permissions]);
 
   const pageItems: CommandItem[] = useMemo(
     () => navigationSections

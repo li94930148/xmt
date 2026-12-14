@@ -110,6 +110,7 @@ function mount() {
     const hook = useTopicDetailAggregateSave({
       id: '934',
       currentUserId: 93,
+      canEditTopic: true,
       currentTopicIdRef,
       topic,
       draftRef,

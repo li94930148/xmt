@@ -30,16 +30,6 @@ export async function runTimeMigrations() {
   for (const [code, name] of reportPermissions) {
     await db.execute({ sql: `INSERT OR IGNORE INTO permissions (code, name, module) VALUES (?, ?, 'report')`, args: [code, name] });
   }
-  const reportRoleRules: Record<string, string[]> = {
-    admin: reportPermissions.map(([code]) => code), director: ['report:view', 'report:manage'],
-    member: ['report:view', 'report:create'], editor: ['report:view', 'report:create'], copywriter: ['report:view', 'report:create'], post_production: ['report:view', 'report:create'], camera: ['report:view', 'report:create'],
-  };
-  for (const [roleCode, codes] of Object.entries(reportRoleRules)) {
-    const role = await db.execute({ sql: `SELECT id FROM roles WHERE code=?`, args: [roleCode] });
-    if (!role.rows[0]) continue;
-    for (const code of codes) await db.execute({ sql: `INSERT OR IGNORE INTO role_permissions (role_id, permission_id) SELECT ?, id FROM permissions WHERE code=?`, args: [role.rows[0].id, code] });
-  }
-
   const metricAvailabilityMigration = await db.execute({ sql: `SELECT value FROM app_meta WHERE key = ?`, args: ['social_review_unknown_interaction_20260714'] });
   if (metricAvailabilityMigration.rows.length === 0) {
     await db.execute(`UPDATE social_videos SET likes = NULL, comments = NULL, shares = NULL, collects = NULL WHERE source_type = 'creator_item_api' AND likes = 0 AND comments = 0 AND shares = 0 AND collects = 0`);
@@ -60,19 +50,8 @@ export async function runTimeMigrations() {
   for (const [code, name, module] of creatorPermissions) {
     await db.execute({ sql: `INSERT OR IGNORE INTO permissions (code, name, module) VALUES (?, ?, ?)`, args: [code, name, module] });
   }
-  for (const roleCode of ['admin', 'director']) {
-    await db.execute({ sql: `INSERT OR IGNORE INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r,permissions p WHERE r.code=? AND p.code IN ('creator:data:view','creator:data:manage','creator:report:view','creator:report:manage')`, args: [roleCode] });
-  }
-  for (const roleCode of ['member', 'editor', 'copywriter', 'post_production', 'camera']) {
-    await db.execute({ sql: `INSERT OR IGNORE INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r,permissions p WHERE r.code=? AND p.code IN ('creator:data:view','creator:report:view')`, args: [roleCode] });
-  }
   for (const [code, name, module] of douyinPermissions) {
     await db.execute({ sql: `INSERT OR IGNORE INTO permissions (code, name, module) VALUES (?, ?, ?)`, args: [code, name, module] });
-  }
-  const operatorRoles = await db.execute(`SELECT id FROM roles WHERE code IN ('admin', 'director')`);
-  const operatorPerms = await db.execute(`SELECT id FROM permissions WHERE code IN ('douyin:view', 'douyin:account', 'douyin:sync', 'douyin:report')`);
-  for (const role of operatorRoles.rows) for (const permission of operatorPerms.rows) {
-    await db.execute({ sql: `INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)`, args: [role.id, permission.id] });
   }
   try {
     await db.execute(`DROP INDEX IF EXISTS idx_calendar_events_user`);
@@ -377,10 +356,17 @@ export async function runTimeMigrations() {
     }
     const roles = await db.execute(`SELECT id, code FROM roles WHERE code IN ('admin', 'director', 'member', 'editor')`);
     const permissionRows = await db.execute({ sql: `SELECT id, code FROM permissions WHERE code IN (${workspacePermissions.map(() => '?').join(',')})`, args: workspacePermissions.map(([code]) => code) });
-    const permissionIds = new Map(permissionRows.rows.map((row) => [String((row as any).code), Number((row as any).id)]));
+    const permissionIds = new Map<string, number>();
+    for (const row of permissionRows.rows) {
+      const record = row as Record<string, unknown>;
+      const permissionId = Number(record.id);
+      const permissionCode = String(record.code ?? '');
+      if (permissionId && permissionCode) permissionIds.set(permissionCode, permissionId);
+    }
     for (const role of roles.rows) {
-      const roleCode = String((role as any).code);
-      const roleId = Number((role as any).id);
+      const record = role as Record<string, unknown>;
+      const roleCode = String(record.code ?? '');
+      const roleId = Number(record.id);
       const codes = roleCode === 'admin' || roleCode === 'director' ? workspacePermissions.map(([code]) => code) : [];
       for (const code of codes) {
         const permissionId = permissionIds.get(code);

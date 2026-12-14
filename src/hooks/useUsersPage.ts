@@ -13,15 +13,24 @@ import {
   updateUser,
 } from '../api';
 import { usePermission } from './usePermission';
+import { notifyPermissionDataChanged } from './permission-session';
 import { useThemeStyles } from './useThemeStyles';
 import { getRoleDisplayName } from '../lib/roles';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
 import { useAppStore, useAuthStore } from '../store';
 import type { ActivityLog, User } from '../types';
-import { buildDefaultForm, USER_PAGE_SIZE, type RoleOption, type UserFormData } from '../pages/users/userTypes';
+import {
+  buildDefaultForm,
+  buildLegacyUserEditPatch,
+  buildUserEditPatch,
+  USER_PAGE_SIZE,
+  type RoleOption,
+  type UserEditPatchFields,
+  type UserEditRequestPatch,
+  type UserFormData,
+} from '../pages/users/userTypes';
 import {
   USER_DELETE_RECOVERY_VERSION,
-  USER_EDIT_REQUEST_FIELDS,
   USER_TOGGLE_RECOVERY_VERSION,
   clearUserCreateRecovery,
   clearUserDeleteRecovery,
@@ -52,7 +61,6 @@ import type {
   PendingUserDeleteRequest,
   PendingUserEditRequest,
   PendingUserToggleRequest,
-  UserEditRequestField,
   UserDeleteResolution,
   UserCreateRecoveryCheck,
   UserEditRecoveryCheck,
@@ -847,52 +855,46 @@ export function useUsersPage() {
       return;
     }
 
-    const retryRecovery = activePendingUserEditRequest?.targetUserId === editingUser.id
-      ? activePendingUserEditRequest
-      : null;
-    const changedFields: UserEditRequestField[] = retryRecovery
-      ? retryRecovery.changedFields ?? USER_EDIT_REQUEST_FIELDS.filter((field) => field === 'password' ? retryRecovery.hasPassword : true)
-      : USER_EDIT_REQUEST_FIELDS.filter((field) => {
-        if (field === 'password') return Boolean(formData.password);
-        if (field === 'email') return formData.email !== (editingUser.email ?? '');
-        if (field === 'role') return formData.role !== editingUser.role;
-        if (field === 'name') return formData.name !== (editingUser.name ?? '');
-        return formData.enabled !== editingUser.enabled;
-      });
-    if (!changedFields.length) {
-      addNotification({ title: '没有需要更新的内容', message: '成员资料没有变化，无需保存。', type: 'info' });
-      return;
-    }
-    if (changedFields.includes('password') && !formData.password) {
-      addNotification({ title: '需要重新输入密码', message: '请重新输入上次更新时使用的密码，再安全重试。', type: 'warning' });
-      return;
-    }
-
     userMutationLockRef.current = true;
     setUserMutationPending(true);
-    const requestId = retryRecovery
-      ? retryRecovery.requestId
+    const requestId = activePendingUserEditRequest?.targetUserId === editingUser.id
+      ? activePendingUserEditRequest.requestId
       : crypto.randomUUID();
     try {
-      const recoveryForm = retryRecovery
-        ? { ...formData, email: retryRecovery.email, role: retryRecovery.role, name: retryRecovery.name, enabled: retryRecovery.enabled }
-        : formData;
-      const updateData: Partial<User> & { password?: string; client_request_id: string } = { client_request_id: requestId };
-      if (changedFields.includes('password')) updateData.password = formData.password;
-      if (changedFields.includes('email')) updateData.email = recoveryForm.email;
-      if (changedFields.includes('role')) updateData.role = recoveryForm.role;
-      if (changedFields.includes('name')) updateData.name = recoveryForm.name;
-      if (changedFields.includes('enabled')) updateData.enabled = recoveryForm.enabled;
+      const retryingExistingRequest = activePendingUserEditRequest?.targetUserId === editingUser.id;
+      if (retryingExistingRequest && activePendingUserEditRequest.hasPassword && !formData.password) {
+        addNotification({ title: '需要重新输入密码', message: '原请求包含密码变更；输入密码后才能用相同请求安全重试。', type: 'warning' });
+        return;
+      }
+      const patch = retryingExistingRequest
+        ? {
+          ...(activePendingUserEditRequest.updatePatch ?? buildLegacyUserEditPatch(formData)),
+          ...(formData.password ? { password: formData.password } : {}),
+        }
+        : buildUserEditPatch(editingUser, formData);
+      if (Object.keys(patch).length === 0) {
+        addNotification({ title: '资料未变化', message: '没有检测到需要保存的修改。', type: 'info' });
+        setShowEditModal(false);
+        setEditingUser(null);
+        return;
+      }
+      const { password, ...updatePatch } = patch;
+      const updateData: UserEditRequestPatch & { client_request_id: string } = {
+        ...updatePatch,
+        client_request_id: requestId,
+        ...(password ? { password } : {}),
+      };
 
       try {
         userEditRecoveryLookupStartedRef.current.add(userEditRecoveryStorageKey(currentUserId));
-        persistUserEditRecovery(currentUserId, editingUser, requestId, recoveryForm, changedFields);
+        persistUserEditRecovery(currentUserId, editingUser, requestId, formData, updatePatch as UserEditPatchFields);
       } catch {
         addNotification({ title: '无法安全更新', message: '浏览器暂时无法保存本次请求编号，尚未提交用户更新。', type: 'error' });
         return;
       }
 
       const result = await updateUser(editingUser.id, updateData);
+      if (updateData.role !== undefined) notifyPermissionDataChanged();
       clearUserEditRecovery(currentUserId);
       setPendingUserEditRequest(null);
       setUsersMutationNotice(null);

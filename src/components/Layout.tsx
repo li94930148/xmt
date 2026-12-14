@@ -21,6 +21,7 @@ import { nativeRefreshCredentials, nativeUserProfile } from '@/auth/native/secur
 import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import LoadingState from './common/LoadingState';
+import PermissionSyncNotice from './PermissionSyncNotice';
 
 declare const __APP_VERSION__: string;
 
@@ -395,6 +396,9 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
 
   if (mobileLayout) {
     return <WritingFocusContext.Provider value={writingFocusContext}>
+      <div className="fixed inset-x-3 top-3 z-notification mx-auto max-w-xl">
+        <PermissionSyncNotice />
+      </div>
       <MobileShell user={user} unreadCount={unreadCount} onLogout={handleLogout} />
       <div className="pointer-events-none fixed inset-x-4 bottom-28 z-notification space-y-2" role="status" aria-live="polite">
         {notifications.map((notification) => <NotificationItem key={notification.id} notification={notification} />)}
@@ -539,6 +543,7 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
 
         <main className={`xmt-business-content ${writingFocused ? 'px-3 py-3 sm:px-6 sm:py-5' : 'px-4 py-4 sm:px-6 sm:py-6'}`} style={{ fontSize: 'var(--system-font-size)' }}>
           <div className={`mx-auto w-full space-y-4 ${writingFocused ? 'max-w-5xl' : 'max-w-7xl'}`}>
+            <PermissionSyncNotice />
             {!writingFocused && <Breadcrumbs />}
             <AnimatedPage className="min-h-[calc(100vh-8rem)]">
               <Outlet />

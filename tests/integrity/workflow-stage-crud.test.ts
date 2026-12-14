@@ -15,6 +15,7 @@ process.env.JWT_SECRET = 'workflow-stage-test-secret';
 const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
 const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
 const { signToken } = await import('../../api/utils/jwt.js');
+const { getWorkflowScriptBaseline } = await import('../../api/services/workflowScriptBaseline.js');
 const { default: workflowRouter } = await import('../../api/routes/workflow.js');
 const { default: workflowTemplatesRouter } = await import('../../api/routes/workflow-templates.js');
 
@@ -37,6 +38,26 @@ assert(address && typeof address !== 'string');
 const base = `http://127.0.0.1:${address.port}/api/workflow`;
 const workflowTemplatesBase = `http://127.0.0.1:${address.port}/api/workflow-templates`;
 const headers = (id: number) => ({ authorization: `Bearer ${signToken({ userId: id })}`, 'content-type': 'application/json' });
+
+async function shootingScriptBaseline(id: number) {
+  const row = await queryOne<{
+    topic_id: number;
+    script_content: string | null;
+    script_source_production_id: number | null;
+    script_source_version: string | null;
+  }>(
+    'SELECT topic_id,script_content,script_source_production_id,script_source_version FROM shooting WHERE id=?',
+    [id],
+  );
+  assert(row);
+  const baseline = await getWorkflowScriptBaseline({ queryOne }, Number(row.topic_id), row);
+  assert(baseline);
+  return {
+    expected_content: baseline.content,
+    expected_source_production_id: baseline.source.productionId,
+    expected_source_version: baseline.source.version,
+  };
+}
 
 async function publishingBaseline(id: number) {
   const row = await queryOne<{
@@ -486,7 +507,24 @@ try {
     (await queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM topic_history WHERE topic_id=? AND action='shooting_status_changed'`, [topicId]))?.count,
     1,
   );
-  assert.equal((await fetch(`${base}/shooting/${persistedShooting.id}`, { method: 'PUT', headers: headers(director.id), body: JSON.stringify({ status: 'completed', script_content: '定稿' }) })).status, 200);
+  const handoffBaseline = await shootingScriptBaseline(persistedShooting.id);
+  const staleHandoff = await fetch(`${base}/shooting/${persistedShooting.id}`, {
+    method: 'PUT',
+    headers: headers(director.id),
+    body: JSON.stringify({ status: 'completed', script_content: '旧协作者定稿', ...handoffBaseline, expected_content: `${handoffBaseline.expected_content}-stale` }),
+  });
+  assert.equal(staleHandoff.status, 409);
+  assert.equal((await staleHandoff.json()).code, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+  assert.equal((await queryOne<{ status: string }>('SELECT status FROM shooting WHERE id=?', [persistedShooting.id]))?.status, 'in_progress',
+    'a stale script baseline cannot complete the shooting handoff');
+  assert.equal((await queryOne<{ status: string }>('SELECT status FROM topics WHERE id=?', [topicId]))?.status, 'shooting',
+    'the rejected handoff does not advance the topic');
+  assert.equal((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM publishing WHERE topic_id=?', [topicId]))?.count, 0,
+    'a rejected handoff does not create a publishing record');
+  assert.equal((await fetch(`${base}/shooting/${persistedShooting.id}`, {
+    method: 'PUT', headers: headers(director.id),
+    body: JSON.stringify({ status: 'completed', script_content: '定稿', ...handoffBaseline }),
+  })).status, 200);
   assert.equal(
     (await queryOne<{ count: number }>(`SELECT COUNT(*) AS count FROM topic_history WHERE topic_id=? AND action='shooting_status_changed'`, [topicId]))?.count,
     2,
@@ -529,7 +567,7 @@ try {
   const repeatedShootingCompletion = await fetch(`${base}/shooting/${persistedShooting.id}`, {
     method: 'PUT',
     headers: headers(director.id),
-    body: JSON.stringify({ status: 'completed', script_content: '后来修改的成片稿' }),
+    body: JSON.stringify({ status: 'completed', script_content: '后来修改的成片稿', ...await shootingScriptBaseline(persistedShooting.id) }),
   });
   assert.equal(repeatedShootingCompletion.status, 200);
   assert.equal(
@@ -586,7 +624,7 @@ try {
   const completedShootingContentEdit = await fetch(`${base}/shooting/${persistedShooting.id}`, {
     method: 'PUT',
     headers: headers(director.id),
-    body: JSON.stringify({ script_content: '完成后仍可修正文案' }),
+    body: JSON.stringify({ script_content: '完成后仍可修正文案', ...await shootingScriptBaseline(persistedShooting.id) }),
   });
   assert.equal(completedShootingContentEdit.status, 200);
   assert.equal((await queryOne<{ script_content: string }>('SELECT script_content FROM shooting WHERE id=?', [persistedShooting.id]))?.script_content, '完成后仍可修正文案');

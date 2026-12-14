@@ -168,6 +168,15 @@ test('an old account response cannot replace the current topic draft', async () 
 
 test('a topic 404 remains distinct from a temporary read failure', async () => {
   const { TopicApiError } = await import('../../src/api/topics');
+  vi.mocked(getTopic).mockRejectedValueOnce(new TopicApiError('forbidden', 403));
+  const forbidden = mount({ id: '934', userId: 93 });
+  try {
+    await settleUntil(() => !forbidden.state.loading);
+    assert.equal(forbidden.state.topicLoadFailure, 'forbidden');
+  } finally {
+    await act(async () => forbidden.root.unmount());
+  }
+
   vi.mocked(getTopic).mockRejectedValueOnce(new TopicApiError('missing', 404));
   const notFound = mount({ id: '935', userId: 93 });
   try {

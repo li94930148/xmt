@@ -23,6 +23,7 @@ const baseSaveProps: SaveSectionProps = {
   isAggregateSaving: false,
   saveDisabled: false,
   cancelDisabled: false,
+  permissionWriteBlockedNotice: null,
   cancelClassName: 'cancel-action',
   onSave: () => {},
   onCancel: () => {},
@@ -190,6 +191,7 @@ describe('topics page module boundaries', () => {
     const directoryHook = fs.readFileSync(path.join(projectRoot, 'src/pages/topicDetail/useTopicAssigneeDirectory.ts'), 'utf8');
 
     expect(detailPage).toContain('useTopicAssigneeDirectory({');
+    expect(detailPage).toContain('enabled: !requestedOutlineVersion && Boolean(topic');
     expect(detailPage).not.toContain('const loadUserDirectory');
     expect(detailPage).toContain('重新加载负责人名单');
     expect(directoryHook).toContain('const usersData = await getAssignableTopicUsers(requestedTopicId)');
@@ -216,5 +218,16 @@ describe('topics page module boundaries', () => {
     expect(invalidMarkup).toContain('role="alert"');
     expect(invalidMarkup).toContain('本地恢复记录无法读取');
     expect(invalidMarkup).toContain('重新读取并采用服务端内容');
+  });
+
+  it('keeps open topic drafts visible while locking writes after edit permission changes', () => {
+    const markup = renderSaveSection({
+      saveDisabled: true,
+      permissionWriteBlockedNotice: '编辑权限已被收回；当前草稿已保留。',
+    });
+    expect(markup).toContain('data-testid="topic-permission-write-blocked"');
+    expect(markup).toContain('编辑权限已被收回');
+    expect(markup).toMatch(/<button[^>]*disabled=""/);
+    expect(markup).toContain('取消');
   });
 });

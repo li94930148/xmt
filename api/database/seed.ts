@@ -56,6 +56,13 @@ export async function seedDefaultRolesAndPermissions() {
       ['douyin:account', '管理抖音授权账号', 'douyin'],
       ['douyin:sync', '同步抖音开放平台数据', 'douyin'],
       ['douyin:report', '生成抖音运营报告', 'douyin'],
+      ['report:view', '查看日报', 'report'],
+      ['report:create', '提交日报', 'report'],
+      ['report:manage', '管理日报', 'report'],
+      ['creator:data:view', '查看授权创作者数据', 'creator'],
+      ['creator:data:manage', '管理创作者数据与授权范围', 'creator'],
+      ['creator:report:view', '查看创作者分析报告', 'creator'],
+      ['creator:report:manage', '生成创作者分析报告', 'creator'],
       ['system:role', '管理角色', 'system'],
       ['system:permission', '管理权限', 'system'],
       ['system:settings', '管理系统设置', 'system'],
@@ -77,7 +84,7 @@ export async function seedDefaultRolesAndPermissions() {
     // director 拥有除系统管理外的所有权限
     const directorRole = await db.execute(`SELECT id FROM roles WHERE code = 'director'`);
     const directorRoleId = directorRole.rows[0].id;
-    const directorPerms = await db.execute(`SELECT id FROM permissions WHERE module != 'system' OR code IN ('system:announcement', 'system:template', 'system:douyin')`);
+    const directorPerms = await db.execute(`SELECT id FROM permissions WHERE (module != 'system' AND code != 'report:create') OR code IN ('system:announcement', 'system:template', 'system:douyin')`);
     for (const perm of directorPerms.rows) {
       await db.execute({ sql: `INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)`, args: [directorRoleId, perm.id] });
     }
@@ -85,14 +92,14 @@ export async function seedDefaultRolesAndPermissions() {
     // member 拥有基础权限
     const memberRole = await db.execute(`SELECT id FROM roles WHERE code = 'member'`);
     const memberRoleId = memberRole.rows[0].id;
-    const memberPerms = await db.execute(`SELECT id FROM permissions WHERE code IN ('topic:create', 'topic:view', 'topic:update', 'workflow:comment')`);
+    const memberPerms = await db.execute(`SELECT id FROM permissions WHERE code IN ('topic:create', 'topic:view', 'topic:update', 'workflow:comment', 'report:view', 'report:create', 'creator:data:view', 'creator:report:view')`);
     for (const perm of memberPerms.rows) {
       await db.execute({ sql: `INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)`, args: [memberRoleId, perm.id] });
     }
 
     // 内容生产角色拥有内容查看和编辑权限，但不授予系统管理、用户管理、角色权限管理或删除权限。
     const contentRoles = await db.execute(`SELECT id, code FROM roles WHERE code IN ('editor', 'copywriter', 'post_production', 'camera')`);
-    const contentPerms = await db.execute(`SELECT id FROM permissions WHERE code IN ('topic:create', 'topic:view', 'topic:update', 'production:view', 'production:update', 'workflow:shooting', 'workflow:publishing', 'workflow:comment')`);
+    const contentPerms = await db.execute(`SELECT id FROM permissions WHERE code IN ('topic:create', 'topic:view', 'topic:update', 'production:view', 'production:update', 'workflow:shooting', 'workflow:publishing', 'workflow:comment', 'report:view', 'report:create', 'creator:data:view', 'creator:report:view')`);
     for (const role of contentRoles.rows) {
       for (const perm of contentPerms.rows) {
         await db.execute({ sql: `INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?)`, args: [role.id, perm.id] });
@@ -109,7 +116,7 @@ export async function seedDefaultRolesAndPermissions() {
     }
   }
 
-  // 兼容已有数据库：补齐内容生产角色及名称，避免人员管理角色下拉缺项。
+  // 兼容已有数据库：只补缺少的内置角色定义，保留已经配置过的名称、描述和权限。
   const requiredRoles: Array<[string, string, string]> = [
     ['admin', '管理员', '拥有所有权限'],
     ['director', '管理层', '管理级权限'],
@@ -125,26 +132,6 @@ export async function seedDefaultRolesAndPermissions() {
       sql: `INSERT OR IGNORE INTO roles (code, name, description, is_system) VALUES (?, ?, ?, 1)`,
       args: [code, name, description],
     });
-    await db.execute({
-      sql: `UPDATE roles SET name = ?, description = ?, is_system = 1 WHERE code = ?`,
-      args: [name, description, code],
-    });
-  }
-
-  const contentRoleRows = await db.execute(
-    `SELECT id, code FROM roles WHERE code IN ('editor', 'copywriter', 'post_production', 'camera')`
-  );
-  const contentPermissionRows = await db.execute(
-    `SELECT id, code FROM permissions WHERE code IN ('topic:create', 'topic:view', 'topic:update', 'production:view', 'production:update', 'workflow:shooting', 'workflow:publishing', 'workflow:comment')`
-  );
-
-  for (const role of contentRoleRows.rows) {
-    for (const permission of contentPermissionRows.rows) {
-      await db.execute({
-        sql: `INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)`,
-        args: [role.id, permission.id],
-      });
-    }
   }
 
 

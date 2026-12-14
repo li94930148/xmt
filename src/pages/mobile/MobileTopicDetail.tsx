@@ -11,6 +11,7 @@ import { celebrateMilestone } from '@/utils/confetti';
 import { STATUS_COLORS } from '@/constants';
 import { usePermission } from '@/hooks/usePermission';
 import { useAppStore, useAuthStore } from '@/store';
+import useTopicAssigneeDirectory from '../topicDetail/useTopicAssigneeDirectory';
 import { useRouteNavigationGuard, type RouteNavigationAttempt } from '@/hooks/useRouteNavigationGuard';
 import ConfirmModal from '@/components/common/ConfirmModal';
 import { formatBeijingDate } from '@/lib/utils';
@@ -65,6 +66,8 @@ function currentStageRecord(status: TopicStatus): TopicStageRecord | null {
 
 export default function MobileTopicDetail() {
   const { id } = useParams<{ id: string }>();
+  const currentTopicIdRef = useRef(id);
+  currentTopicIdRef.current = id;
   const location = useLocation();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -82,7 +85,7 @@ export default function MobileTopicDetail() {
   const [edited, setEdited] = useState(false);
   const [pendingLeaveAttempt, setPendingLeaveAttempt] = useState<Pick<RouteNavigationAttempt, 'proceed' | 'stay'> | null>(null);
   const [loading, setLoading] = useState(true);
-  const [topicLoadFailure, setTopicLoadFailure] = useState<'not-found' | 'unavailable' | null>(null);
+  const [topicLoadFailure, setTopicLoadFailure] = useState<'forbidden' | 'not-found' | 'unavailable' | null>(null);
   const [saving, setSaving] = useState(false);
   const [advancing, setAdvancing] = useState(false);
   const [submittingAudit, setSubmittingAudit] = useState(false);
@@ -101,6 +104,7 @@ export default function MobileTopicDetail() {
   const [showAudit, setShowAudit] = useState(false);
   const [auditStatus, setAuditStatus] = useState<'approved' | 'rejected'>('approved');
   const [auditComment, setAuditComment] = useState('');
+  const [auditAssigneeId, setAuditAssigneeId] = useState('');
   const startProductionInFlight = useRef(false);
   const saveInFlightRef = useRef(false);
   const advanceInFlightRef = useRef(false);
@@ -115,6 +119,7 @@ export default function MobileTopicDetail() {
   const networkState = useNetworkState();
   const appStore = useAppStore();
   const user = useAuthStore((state) => state.user);
+  const authToken = useAuthStore((state) => state.token);
   const repairScopeRef = useRef('');
   repairScopeRef.current = `${user?.id ?? ''}:${id ?? ''}`;
   const handoffRouteRef = useRef({ id, revision: 0 });
@@ -135,8 +140,21 @@ export default function MobileTopicDetail() {
   const handoffRecovery = handoffRecoveryLoaded ? handoffRecoverySnapshot.recovery : null;
   const draftKey = id ? userSafeDraftKey(user?.id, `topic:${id}:edit`) : null;
   const { permissions, loading: permissionsLoading } = usePermission();
-  const canUpdateTopics = !permissionsLoading && (user?.role === 'admin' || permissions.includes('topic:update') || permissions.includes('*'));
-  const canAudit = !requestedOutlineVersion && !permissionsLoading && (user?.role === 'admin' || permissions.includes('topic:audit') || permissions.includes('*'));
+  const canUpdateTopics = !permissionsLoading && (permissions.includes('topic:update') || permissions.includes('*'));
+  const canAudit = !requestedOutlineVersion && !permissionsLoading && (permissions.includes('topic:audit') || permissions.includes('*'));
+  const userDirectoryScope = `${id ?? ''}:${user?.id ?? ''}:${user?.role ?? ''}:${authToken ?? ''}`;
+  const { users, userDirectoryLoadState, loadUserDirectory } = useTopicAssigneeDirectory({
+    id,
+    scope: userDirectoryScope,
+    currentTopicIdRef,
+    enabled: Boolean(topic && topic.status === 'pending' && canAudit),
+  });
+  useEffect(() => {
+    setShowAudit(false);
+    setAuditStatus('approved');
+    setAuditComment('');
+    setAuditAssigneeId('');
+  }, [id, user?.id]);
   const canEditTopic = Boolean(!requestedOutlineVersion && topic && canUpdateTopics && (
     ['admin', 'editor', 'copywriter', 'post_production', 'camera'].includes(user?.role ?? '') ||
     Number(topic.creator_id) === user?.id || Number(topic.assignee_id) === user?.id
@@ -303,13 +321,16 @@ export default function MobileTopicDetail() {
       return true;
     } catch (error) {
       if (error instanceof TopicApiError && [401, 403, 404].includes(error.status)) {
-        if (draftKey) clearSafeDraft(draftKey);
         setTopic(null);
         setTitle('');
         setDescription('');
       }
       if (purpose === 'initial') {
-        setTopicLoadFailure(error instanceof TopicApiError && error.status === 404 ? 'not-found' : 'unavailable');
+        setTopicLoadFailure(error instanceof TopicApiError && error.status === 403
+          ? 'forbidden'
+          : error instanceof TopicApiError && error.status === 404
+            ? 'not-found'
+            : 'unavailable');
         setNotice('');
       } else {
         setNotice(getUserFacingErrorMessage(error, '选题详情暂时无法读取，请确认权限后重试。'));
@@ -361,10 +382,16 @@ export default function MobileTopicDetail() {
     return () => { active = false; };
   }, [id, requestedOutlineVersion, outlineVersionRetry]);
   useEffect(() => {
-    if (!id) return;
-    void loadResources(Number(id));
+    const topicId = Number(id);
+    if (loading || !topic || !Number.isSafeInteger(topicId) || topic.id !== topicId) {
+      setResources([]);
+      setResourcesError('');
+      setResourcesLoading(false);
+      return;
+    }
+    void loadResources(topicId);
     return () => { resourcesRequestSequenceRef.current += 1; };
-  }, [id, loadResources]);
+  }, [id, loadResources, loading, topic]);
   useEffect(() => {
     if (!draftKey || loading || !canEditTopic || !edited || !title.trim()) return;
     writeSafeDraft<TopicEditDraft>(draftKey, { title, description });
@@ -669,15 +696,32 @@ export default function MobileTopicDetail() {
       return;
     }
     if (networkState !== 'online') { setNotice('当前网络未恢复，审核结果尚未提交。'); return; }
+    const requestedAssigneeId = auditStatus === 'approved' && auditAssigneeId ? Number(auditAssigneeId) : null;
+    const selectedAssignee = requestedAssigneeId === null
+      ? null
+      : users.find((candidate) => candidate.id === requestedAssigneeId && candidate.enabled && candidate.role !== 'admin');
+    if (requestedAssigneeId !== null && !selectedAssignee) {
+      setNotice('所选负责人当前不可用；请重新加载名单或清空可选指派后再审核。');
+      return;
+    }
     auditSubmissionInFlightRef.current = true;
     setSubmittingAudit(true);
     setSaving(true);
     setNotice('');
     try {
-      await auditTopic(topic.id, { status: auditStatus, comment: auditComment.trim() });
-      setTopic((current) => current ? { ...current, status: auditStatus } : current);
+      await auditTopic(topic.id, {
+        status: auditStatus,
+        comment: auditComment.trim(),
+        ...(requestedAssigneeId !== null ? { assignee_id: requestedAssigneeId } : {}),
+      });
+      setTopic((current) => current ? {
+        ...current,
+        status: auditStatus,
+        ...(selectedAssignee ? { assignee_id: selectedAssignee.id, assignee_name: selectedAssignee.name } : {}),
+      } : current);
       setShowAudit(false);
       setAuditComment('');
+      setAuditAssigneeId('');
       setNotice(auditStatus === 'approved' ? '选题审核已通过' : '选题已驳回，审核意见已记录');
       const refreshed = await load();
       if (!refreshed) setNotice('审核结果已提交；页面刷新失败，请重新加载确认当前状态，不要重复审核。');
@@ -789,7 +833,7 @@ export default function MobileTopicDetail() {
       </section>
       <TopicAssetDimensionsPanel key={topic.id} topicId={topic.id} canManage={canEditTopic} />
       {topic.history?.length ? <section className="rounded-2xl border border-studio-border-soft bg-studio-surface p-4"><h2 className="inline-flex items-center gap-2 text-sm font-semibold"><Clock3 className="h-4 w-4 text-studio-cyan" />协作动态</h2><div className="mt-3 space-y-3">{topic.history.slice(0, 5).map((record) => <div key={record.id} className="border-l border-studio-border-soft pl-3 text-sm"><p>{record.operator_name ?? '成员'} · {historyActionName[record.action] ?? record.action}</p><p className="mt-1 text-xs text-studio-text-secondary">{record.comment || record.created_at}</p></div>)}</div></section> : null}
-      {topic.status === 'pending' && canAudit ? <section className="space-y-3 rounded-2xl border border-studio-border-soft bg-studio-surface p-4"><div className="flex items-center justify-between gap-3"><div><h2 id="mobile-topic-audit-title" className="text-sm font-semibold">选题审核</h2><p className="mt-1 text-xs text-studio-text-secondary">审核操作独立于选题内容编辑权限。</p></div><button type="button" aria-expanded={showAudit} aria-controls="mobile-topic-audit-panel" disabled={saving || networkState !== 'online' || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => setShowAudit((current) => !current)} className="xmt-btn xmt-btn-primary min-h-10 px-3 text-sm font-semibold text-white disabled:opacity-50">{showAudit ? '收起审核' : '开始审核'}</button></div><div id="mobile-topic-audit-panel" role="region" aria-labelledby="mobile-topic-audit-title" hidden={!showAudit} className="space-y-3"><div role="group" aria-label="审核结果" className="grid grid-cols-2 gap-2"><button type="button" aria-pressed={auditStatus === 'approved'} disabled={submittingAudit || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => setAuditStatus('approved')} className={`min-h-10 rounded-xl border text-sm font-semibold disabled:opacity-60 ${auditStatus === 'approved' ? 'border-studio-success bg-studio-success/15 text-studio-success-contrast' : 'border-studio-border-soft text-studio-text-secondary'}`}>通过</button><button type="button" aria-pressed={auditStatus === 'rejected'} disabled={submittingAudit || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => setAuditStatus('rejected')} className={`min-h-10 rounded-xl border text-sm font-semibold disabled:opacity-60 ${auditStatus === 'rejected' ? 'border-studio-coral bg-studio-coral/10 text-studio-coral-contrast' : 'border-studio-border-soft text-studio-text-secondary'}`}>驳回</button></div><label className="block"><span className="mb-2 block text-sm font-medium">审核意见（选填）</span><textarea value={auditComment} onChange={(event) => setAuditComment(event.target.value)} disabled={submittingAudit || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} className="min-h-24 w-full rounded-xl border border-studio-border-soft bg-studio-bg p-3 text-sm disabled:opacity-60" placeholder="填写通过说明或需要修改的内容" /></label><button type="button" disabled={saving || networkState !== 'online' || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => void audit()} className="xmt-btn xmt-btn-primary min-h-11 w-full text-sm font-semibold text-white disabled:opacity-50">{submittingAudit ? '正在提交审核…' : auditStatus === 'approved' ? '确认通过选题' : '确认驳回选题'}</button></div></section> : null}
+      {topic.status === 'pending' && canAudit ? <section className="space-y-3 rounded-2xl border border-studio-border-soft bg-studio-surface p-4"><div className="flex items-center justify-between gap-3"><div><h2 id="mobile-topic-audit-title" className="text-sm font-semibold">选题审核</h2><p className="mt-1 text-xs text-studio-text-secondary">审核操作独立于选题内容编辑权限。</p></div><button type="button" aria-expanded={showAudit} aria-controls="mobile-topic-audit-panel" disabled={saving || networkState !== 'online' || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => setShowAudit((current) => !current)} className="xmt-btn xmt-btn-primary min-h-10 px-3 text-sm font-semibold text-white disabled:opacity-50">{showAudit ? '收起审核' : '开始审核'}</button></div><div id="mobile-topic-audit-panel" role="region" aria-labelledby="mobile-topic-audit-title" hidden={!showAudit} className="space-y-3"><p className="text-sm text-studio-text-secondary">当前负责人：{topic.assignee_name || '未分配'}</p><div role="group" aria-label="审核结果" className="grid grid-cols-2 gap-2"><button type="button" aria-pressed={auditStatus === 'approved'} disabled={submittingAudit || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => setAuditStatus('approved')} className={`min-h-10 rounded-xl border text-sm font-semibold disabled:opacity-60 ${auditStatus === 'approved' ? 'border-studio-success bg-studio-success/15 text-studio-success-contrast' : 'border-studio-border-soft text-studio-text-secondary'}`}>通过</button><button type="button" aria-pressed={auditStatus === 'rejected'} disabled={submittingAudit || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => setAuditStatus('rejected')} className={`min-h-10 rounded-xl border text-sm font-semibold disabled:opacity-60 ${auditStatus === 'rejected' ? 'border-studio-coral bg-studio-coral/10 text-studio-coral-contrast' : 'border-studio-border-soft text-studio-text-secondary'}`}>驳回</button></div>{auditStatus === 'approved' ? <label className="block"><span className="mb-2 block text-sm font-medium">指派负责人（选填）</span><select id="mobile-topic-audit-assignee" name="mobile-topic-audit-assignee" value={auditAssigneeId} disabled={submittingAudit || userDirectoryLoadState === 'loading' || (userDirectoryLoadState === 'error' && users.length === 0) || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onChange={(event) => setAuditAssigneeId(event.target.value)} className="xmt-field min-h-11 w-full"><option value="">保持当前负责人</option>{users.filter((candidate) => candidate.enabled && candidate.role !== 'admin').map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}</select>{userDirectoryLoadState === 'error' ? <div role="alert" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-studio-amber/25 bg-studio-amber/10 p-3 text-sm text-studio-amber-contrast"><span>负责人名单暂不可用，当前负责人仍可保留。</span><ActionButton type="button" variant="ghost" onClick={() => void loadUserDirectory(userDirectoryScope)}>重新加载负责人名单</ActionButton></div> : null}</label> : null}<label className="block"><span className="mb-2 block text-sm font-medium">审核意见（选填）</span><textarea value={auditComment} onChange={(event) => setAuditComment(event.target.value)} disabled={submittingAudit || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} className="min-h-24 w-full rounded-xl border border-studio-border-soft bg-studio-bg p-3 text-sm disabled:opacity-60" placeholder="填写通过说明或需要修改的内容" /></label><button type="button" disabled={saving || networkState !== 'online' || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => void audit()} className="xmt-btn xmt-btn-primary min-h-11 w-full text-sm font-semibold text-white disabled:opacity-50">{submittingAudit ? '正在提交审核…' : auditStatus === 'approved' ? '确认通过选题' : '确认驳回选题'}</button></div></section> : null}
       {notice ? <p role="status" className="px-1 text-sm text-studio-text-secondary">{notice}</p> : null}
       {canStartProduction && !handoffRecoveryLoaded ? (
         <p role="status" className="px-1 text-sm text-studio-text-secondary">正在检查本选题的创作恢复状态…</p>
@@ -821,7 +865,12 @@ export default function MobileTopicDetail() {
         {canEditTopic ? <button type="button" disabled={saving || startingProduction || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => void save()} className="xmt-btn xmt-btn-secondary min-h-12 w-full text-sm font-semibold disabled:opacity-50"><Save className="h-4 w-4" />{saving ? '保存中…' : '保存修改'}</button> : null}
         {canStartProduction ? <button type="button" disabled={saving || startingProduction || networkState !== 'online' || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict) || !handoffRecoveryLoaded || handoffRecovery !== null} onClick={() => void startProduction()} className="xmt-btn xmt-btn-primary min-h-12 w-full text-sm font-semibold text-white disabled:opacity-50"><Send className="h-4 w-4" />{startingProduction ? '正在准备…' : topic.status === 'approved' ? '开始创作' : '进入创作'}</button> : canAdvanceWorkflow ? <button type="button" disabled={saving || networkState !== 'online' || Boolean(uncertainStatusWrite) || Boolean(uncertainEditWrite) || Boolean(editConflict)} onClick={() => void advance()} className="xmt-btn xmt-btn-primary min-h-12 w-full text-sm font-semibold text-white disabled:opacity-50"><Send className="h-4 w-4" />{advancing ? '正在推进阶段…' : statusLabel[topic.status] ?? '推进阶段'}</button> : null}
       </div> : null}
-    </> : topicLoadFailure === 'not-found' ? <p role="status" className="text-sm text-studio-text-secondary">未找到该选题，或记录当前不可访问。</p>
+    </> : topicLoadFailure === 'forbidden' ? <section role="alert" className="space-y-3 rounded-2xl border border-studio-border-soft bg-studio-surface p-4 text-sm">
+        <p className="font-semibold text-studio-text-primary">你没有权限查看此选题</p>
+        <p className="text-studio-text-secondary">当前账号无法访问这条记录。之前保存在本机的未提交修改不会因权限拒绝而自动删除；恢复访问后请重新加载并核对。</p>
+        <ActionButton type="button" variant="primary" disabled={loading} onClick={() => { void load('initial'); }} className="min-h-11 w-full justify-center">{loading ? '正在检查权限…' : '重新检查访问权限'}</ActionButton>
+      </section>
+      : topicLoadFailure === 'not-found' ? <p role="status" className="text-sm text-studio-text-secondary">未找到该选题，或记录当前不可访问。</p>
       : topicLoadFailure === 'unavailable' ? <section role="alert" className="space-y-3 rounded-2xl border border-studio-coral/30 bg-studio-coral/10 p-4 text-sm text-studio-coral-contrast">
         <p>选题详情暂时无法读取；当前无法确认记录是否存在，读取失败不代表选题已删除。</p>
         <ActionButton type="button" variant="primary" disabled={loading} onClick={() => { void load('initial'); }} className="min-h-11 w-full justify-center">{loading ? '正在重新加载…' : '重新加载选题详情'}</ActionButton>

@@ -15,35 +15,7 @@ const VITE_HOST = '127.0.0.1';
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 type ApiResult = { status: number; body: unknown };
-type CapturedUserMutation = { pathname: string; method: string; body: string | null };
-
-async function installUserMutationCapture(page: Page) {
-  await page.addInitScript(() => {
-    const captured: CapturedUserMutation[] = [];
-    Object.defineProperty(window, '__xmtCapturedUserMutations', { value: captured, configurable: true });
-    const originalFetch = window.fetch.bind(window);
-    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-      const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
-      const pathname = new URL(requestUrl, window.location.href).pathname;
-      if (method === 'PUT' && /^\/api\/users\/\d+$/.test(pathname)) {
-        captured.push({ pathname, method, body: typeof init?.body === 'string' ? init.body : null });
-      }
-      return originalFetch(input, init);
-    }) as typeof window.fetch;
-  });
-}
-
-async function readCapturedUserMutationBody(page: Page, pathname: string) {
-  const rawBody = await page.evaluate((expectedPath) => {
-    const captured = (window as Window & { __xmtCapturedUserMutations?: CapturedUserMutation[] }).__xmtCapturedUserMutations ?? [];
-    return [...captured].reverse().find((request) => request.pathname === expectedPath && request.method === 'PUT')?.body ?? null;
-  }, pathname);
-  assert.equal(typeof rawBody, 'string', `Browser fetch must include a JSON body for PUT ${pathname}`);
-  const body: unknown = JSON.parse(rawBody);
-  assert(body && typeof body === 'object' && !Array.isArray(body), `Browser fetch body for PUT ${pathname} must be a JSON object`);
-  return body as Record<string, unknown>;
-}
+type UserMutationDatabase = Awaited<ReturnType<typeof seedTemporaryDatabase>>['db'];
 
 function assertNeverSecretPath(databasePath: string) {
   const normalized = path.resolve(databasePath);
@@ -192,6 +164,32 @@ function responseData<T>(result: ApiResult, operation: string): T {
     return envelope.data as T;
   }
   return envelope as T;
+}
+
+async function assertUserUpdateRequestShape(
+  db: UserMutationDatabase,
+  targetUserId: number,
+  expectedFields: Record<string, unknown>,
+  identityChanged: boolean,
+  description: string,
+) {
+  const fields = ['password', 'email', 'role', 'name', 'enabled'];
+  const canonicalPayload = fields.map((field) => [
+    field,
+    Object.prototype.hasOwnProperty.call(expectedFields, field),
+    expectedFields[field] ?? null,
+  ]);
+  const secret = process.env.JWT_SECRET;
+  assert(secret, 'Temporary API must expose its test-only request fingerprint secret to the smoke harness');
+  const expectedFingerprint = crypto.createHmac('sha256', secret)
+    .update(JSON.stringify([targetUserId, canonicalPayload]))
+    .digest('hex');
+  const storedRequest = await db.execute({
+    sql: `SELECT request_fingerprint FROM user_update_request_keys
+          WHERE target_user_id = ? AND identity_changed = ? ORDER BY rowid DESC LIMIT 1`,
+    args: [targetUserId, identityChanged ? 1 : 0],
+  });
+  assert.equal(storedRequest.rows[0]?.request_fingerprint, expectedFingerprint, description);
 }
 
 async function seedTemporaryDatabase(databasePath: string) {
@@ -618,7 +616,6 @@ async function main() {
     adminContext = await browser.newContext({ baseURL: appBaseUrl, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 1000 } });
     memberContext = await browser.newContext({ baseURL: appBaseUrl, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 1000 } });
     const adminPage = await adminContext.newPage();
-    await installUserMutationCapture(adminPage);
     let memberPage = await memberContext.newPage();
     scopeContext = await browser.newContext({ baseURL: appBaseUrl, ignoreHTTPSErrors: true, viewport: { width: 1_440, height: 1_000 } });
     const scopePage = await scopeContext.newPage();
@@ -658,9 +655,10 @@ async function main() {
     await adminPage.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
     const memberUpdateResponse = await memberUpdateResponsePromise;
     assert.equal(memberUpdateResponse.status(), 200, 'Changing only an enabled member name must succeed through the real user API');
-    const memberUpdateBody = await readCapturedUserMutationBody(adminPage, memberUpdatePath);
-    assert.deepEqual(Object.keys(memberUpdateBody).sort(), ['client_request_id', 'name'], 'Name-only profile edits must not submit role, activation, email, or password fields');
-    assert.equal(memberUpdateBody.name, updatedName, 'The real browser request must submit the changed name');
+    await assertUserUpdateRequestShape(
+      seeds.db, seeds.memberId, { name: updatedName }, false,
+      'Server-recorded name-only request fingerprint must exclude role, activation, email, and password fields',
+    );
     const storedMember = await seeds.db.execute({
       sql: 'SELECT name, role, enabled FROM users WHERE id = ?',
       args: [seeds.memberId],
@@ -713,9 +711,10 @@ async function main() {
     await adminPage.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
     const enabledRoleResponse = await enabledRoleResponsePromise;
     assert.equal(enabledRoleResponse.status(), 200, 'Role-only edits must succeed for an enabled account');
-    const enabledRoleBody = await readCapturedUserMutationBody(adminPage, enabledRoleUpdatePath);
-    assert.deepEqual(Object.keys(enabledRoleBody).sort(), ['client_request_id', 'role'], 'Enabled role edits must omit name and activation fields');
-    assert.equal(enabledRoleBody.role, 'camera');
+    await assertUserUpdateRequestShape(
+      seeds.db, seeds.roleOnlyUserId, { role: 'camera' }, true,
+      'Server-recorded enabled role-only request fingerprint must exclude name, activation, email, and password fields',
+    );
     assert.deepEqual(await seeds.db.execute({
       sql: 'SELECT name, role, enabled FROM users WHERE id = ?',
       args: [seeds.roleOnlyUserId],
@@ -750,9 +749,10 @@ async function main() {
     await adminPage.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
     const disabledNameResponse = await disabledNameResponsePromise;
     assert.equal(disabledNameResponse.status(), 200, 'Name-only edits must succeed for a disabled account');
-    const disabledNameBody = await readCapturedUserMutationBody(adminPage, disabledUpdatePath);
-    assert.deepEqual(Object.keys(disabledNameBody).sort(), ['client_request_id', 'name'], 'Disabled name edits must omit role and activation fields');
-    assert.equal(disabledNameBody.name, updatedDisabledName);
+    await assertUserUpdateRequestShape(
+      seeds.db, seeds.disabledUserId, { name: updatedDisabledName }, false,
+      'Server-recorded disabled name-only request fingerprint must exclude role, activation, email, and password fields',
+    );
     assert.deepEqual(await seeds.db.execute({
       sql: 'SELECT name, role, enabled FROM users WHERE id = ?',
       args: [seeds.disabledUserId],
@@ -773,9 +773,10 @@ async function main() {
     await adminPage.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
     const disabledRoleResponse = await disabledRoleResponsePromise;
     assert.equal(disabledRoleResponse.status(), 200, 'Role-only edits must succeed for a disabled account');
-    const disabledRoleBody = await readCapturedUserMutationBody(adminPage, disabledUpdatePath);
-    assert.deepEqual(Object.keys(disabledRoleBody).sort(), ['client_request_id', 'role'], 'Disabled role edits must omit name and activation fields');
-    assert.equal(disabledRoleBody.role, 'camera');
+    await assertUserUpdateRequestShape(
+      seeds.db, seeds.disabledUserId, { role: 'camera' }, true,
+      'Server-recorded disabled role-only request fingerprint must exclude name, activation, email, and password fields',
+    );
     assert.deepEqual(await seeds.db.execute({
       sql: 'SELECT name, role, enabled FROM users WHERE id = ?',
       args: [seeds.disabledUserId],

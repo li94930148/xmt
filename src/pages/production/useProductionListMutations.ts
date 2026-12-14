@@ -4,6 +4,7 @@ import { createProduction, getProductionByIdForRecovery, getProductionCreateStat
 import type { Production as ProductionType, Topic } from '../../types';
 import { useAppStore } from '../../store';
 import { getUserFacingErrorMessage } from '../../lib/userFacingError';
+import { getTopicAssociationPermissionMessage } from '../../lib/topicAssociation';
 import type { ProductionFormData } from './ProductionFormModal';
 import {
   isDefinitiveProductionCreateRejection,
@@ -269,7 +270,12 @@ export default function useProductionListMutations({
             status: pending.payload.status,
           });
           setShowCreateModal(true);
-          addNotification({ title: '创建失败', message: getUserFacingErrorMessage(error, '创作创建失败，请检查权限或选题状态后重试。'), type: 'error' });
+          const associationMessage = getTopicAssociationPermissionMessage(error);
+          addNotification({
+            title: associationMessage ? '无权关联此选题' : '创建失败',
+            message: associationMessage ?? getUserFacingErrorMessage(error, '创作创建失败，请检查权限或选题状态后重试。'),
+            type: 'error',
+          });
         } else {
           await resolvePendingProductionCreate(checking);
         }
@@ -539,6 +545,7 @@ export default function useProductionListMutations({
     showCreateModal,
     setShowCreateModal,
     showEditModal,
+    editingProduction,
     formData,
     setFormData,
     pendingCreateVerification,

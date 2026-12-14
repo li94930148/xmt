@@ -59,6 +59,18 @@ const targetId = await executeInsert(
   ['user-audit-target', 'unused', 'target@example.invalid', 'member', '原用户名称'],
 );
 await execute('INSERT INTO user_roles (user_id,role_id) SELECT ?,id FROM roles WHERE code=?', [targetId, 'member']);
+const profileTargetId = await executeInsert(
+  'INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,1,0)',
+  ['user-profile-target', 'unused', 'profile-target@example.invalid', 'member', '双角色原姓名'],
+);
+await execute('INSERT INTO user_roles (user_id,role_id) SELECT ?,id FROM roles WHERE code IN (?,?)', [profileTargetId, 'member', 'director']);
+await execute(`INSERT INTO auth_sessions(id,user_id,client_type,created_at,last_seen_at,idle_expires_at,absolute_expires_at)
+  VALUES('user-profile-edit-session',?,'web','2026-10-22 10:00:00','2026-10-22 10:00:00','2026-10-23 10:00:00','2026-11-22 10:00:00')`, [profileTargetId]);
+const disabledProfileTargetId = await executeInsert(
+  'INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,0,0)',
+  ['user-disabled-profile-target', 'unused', 'disabled-profile@example.invalid', 'member', '停用成员原姓名'],
+);
+await execute('INSERT INTO user_roles (user_id,role_id) SELECT ?,id FROM roles WHERE code=?', [disabledProfileTargetId, 'member']);
 const otherAdminId = await executeInsert(
   'INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,1,0)',
   ['user-audit-other-admin', 'unused', 'other-admin@example.invalid', 'admin', '另一隔离管理员'],
@@ -152,10 +164,87 @@ function assertNoStore(response: Response, context: string) {
 try {
   const memberRole = await queryOne<{ id: number }>(`SELECT id FROM roles WHERE code='member'`);
   const directorRole = await queryOne<{ id: number }>(`SELECT id FROM roles WHERE code='director'`);
+  const cameraRole = await queryOne<{ id: number }>(`SELECT id FROM roles WHERE code='camera'`);
   const userLogsPermission = await queryOne<{ id: number }>(`SELECT id FROM permissions WHERE code='user:logs'`);
   const roleUserCreatePermission = await queryOne<{ id: number }>(`SELECT id FROM permissions WHERE code='user:create'`);
   const systemPermission = await queryOne<{ id: number }>(`SELECT id FROM permissions WHERE code='system:permission'`);
-  assert.ok(memberRole?.id && directorRole?.id && userLogsPermission?.id && roleUserCreatePermission?.id && systemPermission?.id);
+  assert.ok(memberRole?.id && directorRole?.id && cameraRole?.id && userLogsPermission?.id && roleUserCreatePermission?.id && systemPermission?.id);
+
+  const profileBefore = await queryOne<{ auth_version: number }>('SELECT auth_version FROM users WHERE id=?', [profileTargetId]);
+  const profileEditRequestId = 'c01a2c3d-4e5f-4678-8a9b-0c1d2e3f4a51';
+  const nameOnlyEdit = await fetch(`${base}/${profileTargetId}`, {
+    method: 'PUT', headers,
+    body: JSON.stringify({ name: '双角色新姓名', client_request_id: profileEditRequestId }),
+  });
+  assert.equal(nameOnlyEdit.status, 200, 'a profile edit can update a user without resending unchanged enabled/role fields');
+  assert.deepEqual(await queryOne<{ role: string; name: string }>('SELECT role,name FROM users WHERE id=?', [profileTargetId]), {
+    role: 'member', name: '双角色新姓名',
+  });
+  assert.deepEqual(
+    (await queryAll<{ role_id: number }>('SELECT role_id FROM user_roles WHERE user_id=? ORDER BY role_id', [profileTargetId])).map((row) => row.role_id),
+    [memberRole.id, directorRole.id].sort((left, right) => left - right),
+    'changing a name preserves every attached role',
+  );
+  assert.equal(Number((await queryOne<{ auth_version: number }>('SELECT auth_version FROM users WHERE id=?', [profileTargetId]))?.auth_version), Number(profileBefore?.auth_version),
+    'a name-only edit does not invalidate account identity');
+  assert.equal(Number((await queryOne<{ identity_changed: number }>(
+    'SELECT identity_changed FROM user_update_request_keys WHERE client_request_id=?', [profileEditRequestId],
+  ))?.identity_changed), 0, 'a profile-only request records that authentication state did not change');
+  assert.equal((await queryOne<{ revoked_at: string | null }>("SELECT revoked_at FROM auth_sessions WHERE id='user-profile-edit-session'"))?.revoked_at, null,
+    'a name-only edit preserves the existing login session');
+  assert.equal(await countActivity('update', '%user-profile-target%'), 1);
+  const replayedNameOnlyEdit = await fetch(`${base}/${profileTargetId}`, {
+    method: 'PUT', headers,
+    body: JSON.stringify({ name: '双角色新姓名', client_request_id: profileEditRequestId }),
+  });
+  assert.deepEqual(await replayedNameOnlyEdit.json(), { success: true, data: { idempotent_replay: true }, message: '用户更新成功' });
+  assert.equal(await countActivity('update', '%user-profile-target%'), 1, 'retrying the same committed profile edit does not duplicate its audit');
+
+  const invalidEnabledEdit = await fetch(`${base}/${profileTargetId}`, {
+    method: 'PUT', headers, body: JSON.stringify({ enabled: 1 }),
+  });
+  assert.equal(invalidEnabledEdit.status, 400, 'the server continues to require a strict boolean for status writes');
+  assert.deepEqual(await invalidEnabledEdit.json(), { success: false, error: '启用状态必须为布尔值' });
+
+  const explicitRoleRequestId = 'c01a2c3d-4e5f-4678-8a9b-0c1d2e3f4a52';
+  const roleOnlyEdit = await fetch(`${base}/${profileTargetId}`, {
+    method: 'PUT', headers,
+    body: JSON.stringify({ role: 'camera', client_request_id: explicitRoleRequestId }),
+  });
+  assert.equal(roleOnlyEdit.status, 200, 'an enabled user can change only the role without touching the checkbox');
+  assert.deepEqual(await queryOne<{ role: string; enabled: number; auth_version: number }>(
+    'SELECT role,enabled,auth_version FROM users WHERE id=?', [profileTargetId],
+  ), { role: 'camera', enabled: 1, auth_version: Number(profileBefore?.auth_version) + 1 });
+  assert.deepEqual(
+    (await queryAll<{ role_id: number }>('SELECT role_id FROM user_roles WHERE user_id=? ORDER BY role_id', [profileTargetId])).map((row) => row.role_id),
+    [cameraRole.id, directorRole.id].sort((left, right) => left - right),
+    'changing the primary role preserves an unrelated attached role',
+  );
+  assert.equal(Number((await queryOne<{ identity_changed: number }>(
+    'SELECT identity_changed FROM user_update_request_keys WHERE client_request_id=?', [explicitRoleRequestId],
+  ))?.identity_changed), 1, 'an actual role change records that authorization must be invalidated on replay');
+  assert.equal(await countActivity('update', '%user-profile-target%'), 2);
+  const replayedRoleOnlyEdit = await fetch(`${base}/${profileTargetId}`, {
+    method: 'PUT', headers,
+    body: JSON.stringify({ role: 'camera', client_request_id: explicitRoleRequestId }),
+  });
+  assert.deepEqual(await replayedRoleOnlyEdit.json(), { success: true, data: { idempotent_replay: true }, message: '用户更新成功' });
+  assert.equal(await countActivity('update', '%user-profile-target%'), 2, 'role-change retry does not repeat the identity mutation');
+
+  const disabledNameEdit = await fetch(`${base}/${disabledProfileTargetId}`, {
+    method: 'PUT', headers, body: JSON.stringify({ name: '停用成员新姓名' }),
+  });
+  assert.equal(disabledNameEdit.status, 200, 'a disabled account can receive a name-only edit');
+  const disabledRoleEdit = await fetch(`${base}/${disabledProfileTargetId}`, {
+    method: 'PUT', headers, body: JSON.stringify({ role: 'camera' }),
+  });
+  assert.equal(disabledRoleEdit.status, 200, 'a disabled account can receive a role-only edit');
+  assert.deepEqual(await queryOne<{ name: string; role: string; enabled: number }>(
+    'SELECT name,role,enabled FROM users WHERE id=?', [disabledProfileTargetId],
+  ), { name: '停用成员新姓名', role: 'camera', enabled: 0 }, 'editing either profile field preserves the disabled state');
+  const disabledProfileDetail = await fetch(`${base}/${disabledProfileTargetId}`, { headers });
+  assert.equal((await disabledProfileDetail.json() as { data: { enabled: unknown } }).data.enabled, false,
+    'the disabled user detail remains a strict boolean read after the edits');
 
   const permissionListResponse = await fetch(permissionsBase, { headers });
   assert.equal(permissionListResponse.status, 200);
@@ -568,8 +657,11 @@ try {
     'SELECT request_fingerprint FROM user_update_request_keys WHERE client_request_id=?',
     [replayRequestId],
   );
-  assert.match(storedFingerprint?.request_fingerprint || '', /^i:[0-9a-f]{64}$/);
+  assert.match(storedFingerprint?.request_fingerprint || '', /^[0-9a-f]{64}$/);
   assert.equal(storedFingerprint?.request_fingerprint.includes(replayBody.password), false, 'the request ledger stores an HMAC fingerprint rather than the raw password');
+  assert.equal(Number((await queryOne<{ identity_changed: number }>(
+    'SELECT identity_changed FROM user_update_request_keys WHERE client_request_id=?', [replayRequestId],
+  ))?.identity_changed), 1, 'a committed password, role, or status change stores the replay invalidation outcome');
 
   const replayedUpdate = await fetch(`${base}/${targetId}`, {
     method: 'PUT', headers, body: JSON.stringify(replayBody),

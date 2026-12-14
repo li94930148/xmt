@@ -20,14 +20,11 @@ function asRecord(value: unknown): JsonRecord {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : {};
 }
 
-export function normalizeUserRecord(value: unknown): User {
+function normalizeUserRead(value: unknown): User {
   const record = asRecord(value);
-  if (!Object.keys(record).length) throw new Error('成员信息格式不正确');
-  const enabledValue = record.enabled;
-  if (enabledValue !== true && enabledValue !== false && enabledValue !== 1 && enabledValue !== 0) {
-    throw new Error('成员启用状态格式不正确');
-  }
-  return { ...record, enabled: enabledValue === true || enabledValue === 1 } as unknown as User;
+  if (typeof record.enabled === 'boolean') return { ...record, enabled: record.enabled } as User;
+  if (record.enabled === 0 || record.enabled === 1) return { ...record, enabled: record.enabled === 1 } as User;
+  throw new Error('成员状态数据无效，无法安全读取。');
 }
 
 async function readJsonPayload(response: Response, fallback: string): Promise<unknown> {
@@ -91,7 +88,7 @@ export async function getUsers(params?: { page?: number; limit?: number; search?
   });
   if (!response.ok) throw new Error(await getErrorMessage(response, '成员列表加载失败'));
   const result = normalizePaginatedResponse<unknown>(await readJsonPayload(response, '成员列表加载失败'), '成员列表加载失败');
-  return { ...result, data: result.data.map(normalizeUserRecord) };
+  return { ...result, data: result.data.map(normalizeUserRead) };
 }
 
 export async function getUser(id: number): Promise<User | null> {
@@ -101,7 +98,7 @@ export async function getUser(id: number): Promise<User | null> {
   });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error(await getErrorMessage(response, '成员信息加载失败'));
-  return normalizeUserRecord(await readResponseData<unknown>(response, '成员信息加载失败'));
+  return normalizeUserRead(await readResponseData<unknown>(response, '成员信息加载失败'));
 }
 
 export type UserCreateRequestStatus =

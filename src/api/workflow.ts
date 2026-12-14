@@ -516,10 +516,15 @@ export async function deleteComment(id: number): Promise<{ message: string }> {
 
 export type PaginatedWorkflowResult<T> = { data: T[]; total: number; page: number; limit: number };
 export type PublishingSummary = { today: number; pending: number; published: number; failed: number };
+export type ShootingSummary = { today: number; active: number; handoff: number; done: number };
 
 // Shooting
-export async function getShooting(params?: { topic_id?: number; page?: number; limit?: number }): Promise<PaginatedWorkflowResult<Shooting>> {
-  const query = new URLSearchParams(params as Record<string, string>);
+export async function getShooting(params?: { topic_id?: number; page?: number; limit?: number; search?: string }): Promise<PaginatedWorkflowResult<Shooting> & { summary: ShootingSummary | null }> {
+  const query = new URLSearchParams();
+  if (params?.topic_id !== undefined) query.set('topic_id', String(params.topic_id));
+  if (params?.page !== undefined) query.set('page', String(params.page));
+  if (params?.limit !== undefined) query.set('limit', String(params.limit));
+  if (params?.search !== undefined) query.set('search', params.search);
   const response = await fetch(`${BASE_URL}/workflow/shooting?${query}`, {
     headers: getAuthHeader(),
     cache: 'no-store',
@@ -536,7 +541,15 @@ export async function getShooting(params?: { topic_id?: number; page?: number; l
       const page = typeof pagination?.page === 'number' ? pagination.page : record.page;
       const limit = typeof pagination?.limit === 'number' ? pagination.limit : record.limit;
       if (data && typeof total === 'number' && typeof page === 'number' && typeof limit === 'number') {
-        return { data, total, page, limit };
+        let summary: ShootingSummary | null = null;
+        if (record.summary !== undefined) {
+          if (!record.summary || typeof record.summary !== 'object' || Array.isArray(record.summary)) throw new Error('获取成片制作列表失败');
+          const rawSummary = record.summary as Record<string, unknown>;
+          const values = [rawSummary.today, rawSummary.active, rawSummary.handoff, rawSummary.done];
+          if (!values.every((value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0)) throw new Error('获取成片制作列表失败');
+          summary = { today: values[0] as number, active: values[1] as number, handoff: values[2] as number, done: values[3] as number };
+        }
+        return { data, total, page, limit, summary };
       }
     }
     throw new Error('获取成片制作列表失败');
@@ -602,7 +615,7 @@ export async function deleteShooting(id: number): Promise<{ message: string }> {
   return readWorkflowMutation(response, '删除成片制作记录失败');
 }
 
-export async function updateShooting(id: number, data: { topic_id?: number; plan_date?: string; location?: string; equipment?: string; status?: string; script_content?: string; script_source_production_id?: number; script_source_version?: string; version_action?: 'minor' | 'major' | 'none'; expected_content?: string }): Promise<{ message: string; archiveSync?: PublishedArchiveSyncState }> {
+export async function updateShooting(id: number, data: { topic_id?: number; plan_date?: string; location?: string; equipment?: string; status?: string; script_content?: string; script_source_production_id?: number; script_source_version?: string; expected_content?: string; expected_source_production_id?: number | null; expected_source_version?: string | null; version_action?: 'minor' | 'major' | 'none' }): Promise<{ message: string; archiveSync?: PublishedArchiveSyncState }> {
   const response = await fetch(`${BASE_URL}/workflow/shooting/${id}`, {
     method: 'PUT',
     headers: { ...getAuthHeader(), 'Content-Type': 'application/json' },
@@ -838,6 +851,8 @@ export async function updatePublishing(id: number, data: PublishingUpdatePayload
   script_source_version?: string;
   version_action?: 'minor' | 'major' | 'none';
   expected_content?: string;
+  expected_source_production_id?: number | null;
+  expected_source_version?: string | null;
 }): Promise<{ message: string; archiveSync?: PublishedArchiveSyncState }> {
   const response = await fetch(`${BASE_URL}/workflow/publishing/${id}`, {
     method: 'PUT',

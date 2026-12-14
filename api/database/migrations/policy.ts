@@ -100,4 +100,10 @@ export const migrationPolicies: Readonly<Record<string, MigrationPolicy>> = {
   '069': 'SAFE_EXPAND',
   // Records the role-seed policy without rewriting existing role bindings.
   '070': 'SAFE_EXPAND',
+  // Drama project tables are isolated from legacy topic/workflow rows; foreign keys and triggers guard referenced data.
+  '071': 'SAFE_EXPAND',
+  // Storyboard rows are additive and isolated; stable IDs and assignment triggers preserve project scope.
+  '072': 'SAFE_EXPAND',
+  // Nullable auth outcome metadata preserves old replay rows while new updates record invalidation intent.
+  '073': 'SAFE_EXPAND',
 };

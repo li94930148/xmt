@@ -46,7 +46,8 @@ export default function TopicMetadataCards({
   const styles = useThemeStyles();
   const enabledUsers = users.filter((user) => user.enabled);
   const currentAssigneeUnavailable = assigneeId && !users.some((user) => user.id === assigneeId);
-  const assigneeDisabled = saveRecoveryActive
+  const assigneeDisabled = !canEditTopic
+    || saveRecoveryActive
     || userDirectoryLoadState === 'loading'
     || (userDirectoryLoadState === 'error' && users.length === 0);
 
@@ -106,7 +107,7 @@ export default function TopicMetadataCards({
             aria-labelledby="topic-deadline-label"
             type="date"
             value={deadline}
-            disabled={saveRecoveryActive}
+            disabled={!canEditTopic || saveRecoveryActive}
             onChange={(event) => onDeadlineChange(event.target.value)}
             className={`w-full px-3 py-2 ${styles.bgInput} ${styles.borderInput} rounded-lg ${styles.textPrimary} focus:outline-none focus:ring-2 focus:ring-studio-primary`}
           />
@@ -136,7 +137,7 @@ export default function TopicMetadataCards({
             aria-labelledby="topic-platform-label"
             type="text"
             value={platform}
-            disabled={saveRecoveryActive}
+            readOnly={!canEditTopic || saveRecoveryActive}
             onChange={(event) => onPlatformChange(event.target.value)}
             className={`w-full px-3 py-2 ${styles.bgInput} ${styles.borderInput} rounded-lg ${styles.textPrimary} focus:outline-none focus:ring-2 focus:ring-studio-primary ${styles.textPlaceholder}`}
             placeholder="输入发布平台"

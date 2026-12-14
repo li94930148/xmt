@@ -54,7 +54,7 @@ export default function useTopicDetailData({
   const detailRequestSequenceRef = useRef(0);
   const applyDraftRef = useRef(applyDraft);
   applyDraftRef.current = applyDraft;
-  const [topicLoadFailure, setTopicLoadFailure] = useState<'not-found' | 'unavailable' | null>(null);
+  const [topicLoadFailure, setTopicLoadFailure] = useState<'forbidden' | 'not-found' | 'unavailable' | null>(null);
   const [topicDetailReload, setTopicDetailReload] = useState(0);
   const [loading, setLoading] = useState(true);
   const [outlineVersions, setOutlineVersions] = useState<WorkflowDocumentVersion[]>([]);
@@ -111,7 +111,11 @@ export default function useTopicDetailData({
         }
       } catch (error) {
         if (requestId === detailRequestSequenceRef.current && Number(currentTopicIdRef.current) === Number(id)) {
-          setTopicLoadFailure(error instanceof TopicApiError && error.status === 404 ? 'not-found' : 'unavailable');
+          setTopicLoadFailure(error instanceof TopicApiError && error.status === 403
+            ? 'forbidden'
+            : error instanceof TopicApiError && error.status === 404
+              ? 'not-found'
+              : 'unavailable');
         }
       } finally {
         if (requestId === detailRequestSequenceRef.current && Number(currentTopicIdRef.current) === Number(id)) setLoading(false);

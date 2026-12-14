@@ -48,9 +48,9 @@ test('all test and smoke commands have exactly one verified execution classifica
   });
 
   expect(result.errors).toEqual([]);
-  expect(result.summary.testScripts).toBe(344);
+  expect(result.summary.testScripts).toBe(348);
   expect(result.summary.smokeScripts).toBe(30);
-  expect(result.summary.categoryCounts['vitest-core']).toBe(264);
+  expect(result.summary.categoryCounts['vitest-core']).toBe(265);
   expect(result.summary.categoryCounts.browser).toBe(65);
   expect(result.summary.categoryCounts.smoke).toBe(30);
 });

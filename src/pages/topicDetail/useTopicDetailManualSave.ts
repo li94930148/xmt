@@ -60,6 +60,12 @@ export default function useTopicDetailManualSave({
   }, []);
 
   const performTopicManualSave = useCallback((): Promise<void> => {
+    if (!canEditTopic) {
+      const message = '当前编辑权限未确认或已变更。本次没有提交，当前修改仍保留。';
+      setTopicSaveRecoveryNotice(message);
+      setTopicSaveFeedback(`保存未完成，当前修改仍保留：${message}`);
+      return Promise.reject(new Error(message));
+    }
     if (topicSaveRecoveryModeRef.current !== 'none') {
       setTopicSaveRecoveryNotice('请先核实上一次选题内容保存结果；核实前不会再次提交。');
       return Promise.reject(new Error('请先核实上一次选题内容保存结果。'));
@@ -97,6 +103,7 @@ export default function useTopicDetailManualSave({
     });
   }, [
     aggregateRevisionRef,
+    canEditTopic,
     draftRef,
     editOutline,
     notify,

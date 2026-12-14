@@ -25,6 +25,14 @@ type Scope = {
   actorGeneration: number;
 };
 
+type PublishingScriptEditBaseline = {
+  publishingId: number;
+  scopeKey: string;
+  content: string;
+  sourceProductionId: number | null;
+  sourceVersion: string | null;
+};
+
 type UsePublishingDetailScriptSaveWorkflowOptions = {
   authUserId: number | undefined;
   publishingId: string | undefined;
@@ -99,6 +107,7 @@ export function usePublishingDetailScriptSaveWorkflow({
   );
   const [pendingScriptSaveAccessRevoked, setPendingScriptSaveAccessRevoked] = useState(false);
   const [savingRecordIds, setSavingRecordIds] = useState<number[]>([]);
+  const scriptEditBaselineRef = useRef<PublishingScriptEditBaseline | null>(null);
   const saveInFlightRecordIdsRef = useRef(new Set<number>());
   const verificationInFlightScopesRef = useRef(new Set<string>());
   const autoVerificationScopeRef = useRef<string | null>(null);
@@ -115,6 +124,27 @@ export function usePublishingDetailScriptSaveWorkflow({
     && pendingScriptSaveVerification.publishingId === numericPublishingId,
   );
   const saving = savingRecordIds.includes(numericPublishingId);
+
+  useEffect(() => {
+    if (!data || data.id !== numericPublishingId) {
+      scriptEditBaselineRef.current = null;
+      return;
+    }
+    const current = scriptEditBaselineRef.current;
+    if (current?.publishingId === data.id && current.scopeKey === currentKey) return;
+    const source = workflowScriptSourceReference(
+      data.script_content,
+      { id: data.script_source_production_id, version: data.script_source_version },
+      data.production,
+    );
+    scriptEditBaselineRef.current = {
+      publishingId: data.id,
+      scopeKey: currentKey,
+      content: data.script_content ?? data.production?.content ?? data.production?.content_markdown ?? '',
+      sourceProductionId: source.script_source_production_id ?? null,
+      sourceVersion: source.script_source_version ?? null,
+    };
+  }, [currentKey, data, numericPublishingId]);
 
   const captureScope = useCallback((userId: number, recordId: number): Scope => ({
     userId,
@@ -313,14 +343,32 @@ export function usePublishingDetailScriptSaveWorkflow({
     let serverConfirmed = false;
     let pending: PublishingScriptSaveVerification | null = null;
     try {
-      const source = workflowScriptSourceReference(
-        data.script_content,
-        { id: data.script_source_production_id, version: data.script_source_version },
-        data.production,
-      );
+      let baseline = scriptEditBaselineRef.current;
+      if (!baseline || baseline.publishingId !== data.id || baseline.scopeKey !== currentKey) {
+        const sourceAtRead = workflowScriptSourceReference(
+          data.script_content,
+          { id: data.script_source_production_id, version: data.script_source_version },
+          data.production,
+        );
+        baseline = {
+          publishingId: data.id,
+          scopeKey: currentKey,
+          content: data.script_content ?? data.production?.content ?? data.production?.content_markdown ?? '',
+          sourceProductionId: sourceAtRead.script_source_production_id ?? null,
+          sourceVersion: sourceAtRead.script_source_version ?? null,
+        };
+        scriptEditBaselineRef.current = baseline;
+      }
+      const source = baseline.sourceProductionId && baseline.sourceVersion
+        ? { script_source_production_id: baseline.sourceProductionId, script_source_version: baseline.sourceVersion }
+        : {};
+      const expectedSource = {
+        script_source_production_id: baseline.sourceProductionId,
+        script_source_version: baseline.sourceVersion,
+      };
       const baselineVersions = versionAction ? await getPublishingScriptVersions(requestedPublishingId) : [];
       if (!isCurrentScope(scope)) return false;
-      const expectedContent = data.script_content ?? data.production?.content ?? data.production?.content_markdown ?? '';
+      const expectedContent = baseline.content;
       pending = {
         requestId: createPublishingScriptSaveRequestId(),
         publishingId: requestedPublishingId,
@@ -353,7 +401,10 @@ export function usePublishingDetailScriptSaveWorkflow({
         const result = await updatePublishing(requestedPublishingId, {
           script_content: scriptContent,
           ...source,
-          ...(versionAction ? { version_action: versionAction, expected_content: expectedContent } : {}),
+          expected_source_production_id: expectedSource.script_source_production_id ?? null,
+          expected_source_version: expectedSource.script_source_version ?? null,
+          ...(versionAction ? { version_action: versionAction } : {}),
+          expected_content: expectedContent,
         });
         serverConfirmed = true;
         if (!isCurrentScope(scope)) {
@@ -364,6 +415,13 @@ export function usePublishingDetailScriptSaveWorkflow({
         setPendingForScope(scope, null);
         setPendingScriptSaveAccessRevoked(false);
         setArchiveSyncPending(result.archiveSync === 'pending');
+        scriptEditBaselineRef.current = {
+          publishingId: requestedPublishingId,
+          scopeKey: currentKey,
+          content: scriptContent,
+          sourceProductionId: source.script_source_production_id ?? baseline.sourceProductionId,
+          sourceVersion: source.script_source_version ?? baseline.sourceVersion,
+        };
         setData((current) => current && current.id === requestedPublishingId ? {
           ...current,
           script_content: scriptContent,
@@ -409,7 +467,10 @@ export function usePublishingDetailScriptSaveWorkflow({
           removePublishingScriptSaveVerification(authUserId, requestedPublishingId, pending);
           if (!isCurrentScope(scope)) return false;
           setPendingForScope(scope, null);
-          addNotification({ title: '保存失败', message: getUserFacingErrorMessage(error, '发布剧本保存失败，请检查后重试。'), type: 'error' });
+          const status = (error as { status?: unknown } | null)?.status;
+          addNotification(status === 409
+            ? { title: '剧本基线冲突', message: '服务器中的剧本或来源已变化。本机草稿仍保留，未自动重发；请核对最新记录后再手动提交。', type: 'warning' }
+            : { title: '保存失败', message: getUserFacingErrorMessage(error, '发布剧本保存失败，请检查后重试。'), type: 'error' });
           return false;
         }
         if (!isCurrentScope(scope)) return false;
@@ -438,6 +499,7 @@ export function usePublishingDetailScriptSaveWorkflow({
     addNotification,
     authUserId,
     captureScope,
+    currentKey,
     data,
     hasPendingScriptSaveForCurrentRecord,
     isCurrentScope,

@@ -20,6 +20,7 @@ import type {
   TopicTransaction,
 } from './topics.repository';
 import type { TopicContentPatch, TopicPage, TopicPersistencePatch, TopicRecord } from './topics.types';
+import { TopicServiceError } from './topics.types';
 
 type DatabaseTransaction = Parameters<Parameters<typeof runInTransaction>[0]>[0];
 
@@ -48,6 +49,18 @@ function buildListFilter(filter: TopicListFilter) {
     where += " AND t.status IN ('approved', 'production', 'shooting', 'publishing')";
   }
 
+  const associationStatuses = filter.association_stage === 'production'
+    ? ['approved', 'production']
+    : filter.association_stage === 'shooting'
+      ? ['approved', 'production', 'shooting']
+      : filter.association_stage === 'publishing'
+        ? ['shooting', 'publishing']
+        : null;
+  if (associationStatuses) {
+    where += ` AND t.status IN (${associationStatuses.map(() => '?').join(', ')})`;
+    params.push(...associationStatuses);
+  }
+
   if (filter.search) {
     where += ' AND (t.title LIKE ? OR t.description LIKE ?)';
     params.push(`%${filter.search}%`, `%${filter.search}%`);
@@ -55,7 +68,8 @@ function buildListFilter(filter: TopicListFilter) {
 
   // `mine` is a per-topic creator/assignee filter, even for roles whose default
   // list scope can view all topics. It does not change the authorization policy.
-  if (filter.topic_filter === 'mine' || !filter.viewAll) {
+  const associationNeedsEditScope = Boolean(filter.association_stage && !filter.associationEditAll);
+  if (filter.topic_filter === 'mine' || associationNeedsEditScope || !filter.viewAll) {
     where += ' AND (t.creator_id = ? OR t.assignee_id = ?)';
     params.push(filter.actorId, filter.actorId);
   }
@@ -313,6 +327,15 @@ export class SqliteTopicRepository implements TopicRepository {
 
   async deleteTopic(topicId: number | string) {
     await runInTransaction(async (tx) => {
+      const dramaReferences = await tx.queryOne<{ episode_count: number; snapshot_count: number }>(
+        `SELECT
+           (SELECT COUNT(*) FROM drama_episodes WHERE topic_id=?) AS episode_count,
+           (SELECT COUNT(*) FROM drama_script_snapshots WHERE source_topic_id=?) AS snapshot_count`,
+        [topicId, topicId],
+      );
+      if (Number(dramaReferences?.episode_count || 0) > 0 || Number(dramaReferences?.snapshot_count || 0) > 0) {
+        throw new TopicServiceError('TOPIC_DRAMA_REFERENCED', '该选题已被短剧剧集或定稿引用，暂不能删除。');
+      }
       await deleteWorkflowDocumentVersionsForTopic(tx, topicId);
       await tx.execute("DELETE FROM comments WHERE target_type = 'topic' AND target_id = ?", [topicId]);
       await tx.execute('DELETE FROM shooting WHERE topic_id = ?', [topicId]);

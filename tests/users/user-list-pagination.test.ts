@@ -32,7 +32,11 @@ test('user list pagination, search, and authorization contracts', async () => wi
       `INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,1,0)`,
       ['user-pagination-member', 'unused', 'user-pagination-member@example.invalid', 'member', 'Member'],
     );
-    const expectedTotal = seededUserCount + 58;
+    const disabledId = await executeInsert(
+      `INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,0,0)`,
+      ['user-pagination-disabled', 'unused', 'disabled@example.invalid', 'member', 'Disabled Member'],
+    );
+    const expectedTotal = seededUserCount + 59;
 
     for (let index = 1; index <= 55; index += 1) {
       await executeInsert(
@@ -90,7 +94,7 @@ test('user list pagination, search, and authorization contracts', async () => wi
       const response = await fetch(`${base}${query ? `?${query}` : ''}`, { headers });
       return { response, body: await response.json() as {
         success: boolean;
-        data: Array<{ id: number; username: string; password?: string }>;
+        data: Array<{ id: number; username: string; enabled: unknown; password?: string }>;
         pagination: { total: number; page: number; limit: number };
       } };
     }
@@ -108,6 +112,7 @@ test('user list pagination, search, and authorization contracts', async () => wi
     assert.equal(secondPage.body.pagination.total, expectedTotal);
     assert.equal(secondPage.body.data.length, expectedTotal - 50);
     assert.equal(new Set([...firstPage.body.data, ...secondPage.body.data].map((item) => item.id)).size, expectedTotal, 'stable pages contain no duplicates');
+    assert.ok([...firstPage.body.data, ...secondPage.body.data].every((item) => typeof item.enabled === 'boolean'), 'list responses serialize SQLite status values as booleans');
 
     const search = await getUsers('page=1&limit=50&search=%E5%91%98%E5%B7%A5-054');
     assert.equal(search.body.pagination.total, 1, 'search includes users beyond the first page');
@@ -129,6 +134,11 @@ test('user list pagination, search, and authorization contracts', async () => wi
     assert.equal(detailResponse.status, 200);
     assert.equal(detail.success, true);
     assert.equal(Number(detail.data.id), Number(ownerId));
+    assert.equal((detail.data as { enabled?: unknown }).enabled, true, 'enabled user details serialize status as boolean');
+    const disabledDetailResponse = await fetch(`${base}/${disabledId}`, { headers: adminHeaders });
+    const disabledDetail = await disabledDetailResponse.json() as { success: boolean; data: { enabled: unknown } };
+    assert.equal(disabledDetailResponse.status, 200);
+    assert.equal(disabledDetail.data.enabled, false, 'disabled user details serialize status as boolean false');
     const missingDetailResponse = await fetch(`${base}/999999`, { headers: adminHeaders });
     assert.equal(missingDetailResponse.status, 404);
     assertNoStore(missingDetailResponse, 'missing user detail response');

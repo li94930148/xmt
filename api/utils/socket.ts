@@ -24,7 +24,7 @@ export function getSocketIO(): Server | null {
 /** Disconnects only a user's live connections after a security-relevant identity change. */
 export function disconnectUserSockets(userId: number) {
   if (!ioInstance) return;
-  ioInstance.in(`user_${userId}`).disconnectSockets(true);
+  ioInstance.in(`user_${userId}`).disconnectSockets();
 }
 
 /**

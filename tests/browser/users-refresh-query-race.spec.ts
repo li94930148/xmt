@@ -149,7 +149,7 @@ app.get('/api/users/:id', (req, res) => {
   }
   const id = Number(req.params.id);
   const found = [...fixtureUsers, ...createdUsers].find((item) => item.id === id && !deletedUserIds.has(id));
-  return found ? res.json(found) : res.status(404).json({ message: '用户不存在' });
+  return found ? res.json({ ...found, enabled: found.enabled ? 1 : 0 }) : res.status(404).json({ message: '用户不存在' });
 });
 app.get('/api/users', async (req, res) => {
   const searchTerm = String(req.query.search || '');
@@ -177,7 +177,7 @@ app.get('/api/users', async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1);
   const limit = Math.max(1, Number(req.query.limit) || 50);
   return res.json({
-    data: matchingUsers.slice((page - 1) * limit, page * limit),
+    data: matchingUsers.slice((page - 1) * limit, page * limit).map((item) => ({ ...item, enabled: item.enabled ? 1 : 0 })),
     total: matchingUsers.length,
     page,
     limit,
@@ -240,7 +240,6 @@ app.put('/api/users/:id', (req, res) => {
   const target = [...fixtureUsers, ...createdUsers].find((item) => item.id === id && !deletedUserIds.has(id));
   if (!target) return res.status(404).json({ message: '用户不存在' });
   const requestId = String(req.body.client_request_id || '');
-  userUpdatePayloads.push({ ...req.body });
   const payloadFingerprint = JSON.stringify({
     password: req.body.password ?? null,
     email: req.body.email ?? null,
@@ -249,6 +248,7 @@ app.put('/api/users/:id', (req, res) => {
     enabled: req.body.enabled ?? null,
   });
   if (requestId) userUpdateRequestIds.push(requestId);
+  userUpdatePayloads.push({ ...req.body });
   if (failBeforeNextUserUpdate) {
     failBeforeNextUserUpdate = false;
     return res.status(503).json({ message: '模拟用户更新事务前响应丢失' });
@@ -263,7 +263,7 @@ app.put('/api/users/:id', (req, res) => {
   if (req.body.name !== undefined) target.name = String(req.body.name);
   if (req.body.email !== undefined) target.email = String(req.body.email);
   if (req.body.role !== undefined) target.role = String(req.body.role);
-  if (req.body.enabled !== undefined) target.enabled = Boolean(req.body.enabled);
+  if (Object.prototype.hasOwnProperty.call(req.body, 'enabled')) target.enabled = Boolean(req.body.enabled);
   userUpdateMutationCount += 1;
   if (req.body.password) userPasswordUpdateCount += 1;
   if (requestId) committedUserUpdateRequests.set(requestId, { fingerprint: payloadFingerprint, targetUserId: id });
@@ -822,18 +822,40 @@ try {
     userUpdateMutationCount: number;
     userPasswordUpdateCount: number;
     userUpdateRequestIds: string[];
-    userUpdatePayloads: Array<Record<string, unknown>>;
   };
   assert.equal(editRetryState.updateRequests, 2, 'the browser retries with the server after the simulated response loss');
   assert.equal(editRetryState.userUpdateMutationCount, 1, 'the retry does not repeat the committed profile/role/session mutation');
   assert.equal(editRetryState.userPasswordUpdateCount, 1, 'the retry does not reset the password a second time');
   assert.equal(editRetryState.userUpdateRequestIds.length, 2);
   assert.equal(editRetryState.userUpdateRequestIds[0], editRetryState.userUpdateRequestIds[1], 'both attempts reuse one stable request key');
-  assert.equal(editRetryState.userUpdatePayloads.length, 2);
-  for (const payload of editRetryState.userUpdatePayloads) {
-    assert.equal(Object.hasOwn(payload, 'enabled'), false, 'editing profile fields does not send the untouched enabled checkbox');
-    assert.deepEqual(Object.keys(payload).sort(), ['client_request_id', 'email', 'name', 'password', 'role']);
-  }
+
+  await page.request.post(`${base}/__test__/reset`);
+  await page.goto(`${base}/__qa`, { waitUntil: 'domcontentloaded' });
+  await page.getByRole('heading', { name: '人员管理', exact: true }).waitFor();
+  await page.getByText('alpha-user', { exact: true }).waitFor();
+  const roleOnlySearch = page.getByPlaceholder('搜索用户名、姓名或邮箱...');
+  const roleOnlyListRead = page.waitForResponse((response) => response.request().method() === 'GET'
+    && response.url().includes('/api/users?') && response.url().includes('search=alpha-user') && response.status() === 200);
+  await roleOnlySearch.fill('alpha-user');
+  await roleOnlyListRead;
+  await page.getByRole('button', { name: '编辑用户 alpha-user' }).click();
+  await page.getByLabel('角色', { exact: true }).selectOption('camera');
+  const roleOnlyResponse = page.waitForResponse((response) => response.request().method() === 'PUT'
+    && response.url().endsWith('/api/users/1500') && response.status() === 200);
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await roleOnlyResponse;
+  await page.getByRole('heading', { name: '编辑用户', exact: true }).waitFor({ state: 'hidden' });
+  const roleOnlyState = await page.request.get(`${base}/__test__/state`).then((response) => response.json()) as {
+    userUpdateMutationCount: number;
+    userUpdatePayloads: Array<Record<string, unknown>>;
+  };
+  assert.equal(roleOnlyState.userUpdateMutationCount, 1, 'a role-only browser edit commits once');
+  assert.deepEqual(Object.keys(roleOnlyState.userUpdatePayloads[0] || {}).sort(), ['client_request_id', 'role'],
+    'the real form submits only the changed role and request key, without the untouched checkbox');
+  assert.equal(roleOnlyState.userUpdatePayloads[0]?.role, 'camera');
+  const roleOnlyDetail = await page.request.get(`${base}/api/users/1500`).then((response) => response.json()) as { role: string; enabled: number };
+  assert.equal(roleOnlyDetail.role, 'camera');
+  assert.equal(roleOnlyDetail.enabled, 1, 'a legacy numeric enabled response remains enabled after the role-only edit');
 
   await page.request.post(`${base}/__test__/fail-after-next-user-update`);
   await page.request.post(`${base}/__test__/fail-next-user-update-status-read`);

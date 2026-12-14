@@ -104,6 +104,8 @@ const TopicDetail = lazyWithRetry(() => import('@/pages/TopicDetail'), 'TopicDet
 const AddTopic = lazyWithRetry(() => import('@/pages/AddTopic'), 'AddTopic');
 const Production = lazyWithRetry(() => import('@/pages/Production'), 'Production');
 const ProductionDetail = lazyWithRetry(() => import('@/pages/ProductionDetail'), 'ProductionDetail');
+const DramaProjects = lazyWithRetry(() => import('@/pages/DramaProjects'), 'DramaProjects');
+const DramaStoryboard = lazyWithRetry(() => import('@/pages/DramaStoryboard'), 'DramaStoryboard');
 const ProductionSourceSnapshot = lazyWithRetry(() => import('@/pages/ProductionSourceSnapshot'), 'ProductionSourceSnapshot');
 const Shooting = lazyWithRetry(() => import('@/pages/Shooting'), 'Shooting');
 const ShootingDetail = lazyWithRetry(() => import('@/pages/ShootingDetail'), 'ShootingDetail');
@@ -217,6 +219,11 @@ function AppRoutes() {
                 <Route path="/production/:id/source-snapshot" element={<ProductionSourceSnapshot />} />
                 <Route path="/production/content/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
                 <Route path="/production/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
+                <Route element={<RoleGuard permissions={['production:view']} />}>
+                  <Route path="/drama/:projectId/episodes/:episodeId/storyboard" element={<DramaStoryboard />} />
+                  <Route path="/drama" element={<DramaProjects />} />
+                  <Route path="/drama/:projectId" element={<DramaProjects />} />
+                </Route>
                 <Route path="/shooting/:id" element={<ShootingDetail />} />
                 <Route path="/publishing/:id" element={<PublishingDetail />} />
                 <Route path="/resources" element={<Navigate replace to="/asset-center" />} />

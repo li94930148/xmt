@@ -371,7 +371,9 @@ app.post('/__qa/fail-next-alternate-review-thread-read', (_req, res) => {
 });
 app.post('/__qa/set-readonly-mode/:mode', (req, res) => {
   user.role = 'director';
-  fixturePermissions = req.params.mode === 'missing-update' ? ['production:view'] : ['production:view', 'production:update'];
+  fixturePermissions = req.params.mode === 'missing-update'
+    ? ['production:view']
+    : ['production:view', 'production:update', ...(req.params.mode === 'with-shooting' ? ['workflow:shooting'] : [])];
   productionCanEdit = req.params.mode !== 'outside-scope';
   exposeHistoryFixture = req.params.mode === 'history';
   if (exposeHistoryFixture) productionVersion = 'v2.0';
@@ -939,7 +941,45 @@ if (process.env.XMT_PRODUCTION_REVIEW_QA_SERVE === '1') {
 const browser = await chromium.launch({ headless: true });
 const reviewRefreshRecoveryOnlyComplete = Symbol('review-refresh-recovery-only-complete');
 const statusRefreshRecoveryOnlyComplete = Symbol('status-refresh-recovery-only-complete');
+const topicHandoffOnlyComplete = Symbol('topic-handoff-only-complete');
 try {
+  if (process.env.XMT_TOPIC_HANDOFF_QA_ONLY === '1') {
+    const handoffContext = await browser.newContext({ viewport: { width: 1440, height: 960 } });
+    const handoffPage = await handoffContext.newPage();
+    handoffPage.setDefaultTimeout(10000);
+    const handoffErrors: string[] = [];
+    handoffPage.on('pageerror', (error) => handoffErrors.push(error.message));
+    await handoffPage.request.post(`${base}/__qa/reset-review-fixture`);
+    await handoffPage.request.post(`${base}/__qa/set-production-approved-state`);
+    await handoffPage.request.post(`${base}/__qa/set-readonly-mode/with-shooting`);
+    await handoffPage.goto(`${base}/__qa?theme=light`);
+    await handoffPage.getByRole('heading', { name: '协作审阅稿件' }).waitFor();
+    await handoffPage.getByRole('main').getByRole('button', { name: '成片制作', exact: true }).click();
+    await handoffPage.waitForURL((url) => url.pathname === '/shooting' && url.searchParams.get('topicId') === String(topicId));
+    const createDialog = handoffPage.getByRole('dialog');
+    await createDialog.waitFor();
+    const associationPicker = createDialog.getByRole('combobox', { name: '关联选题' });
+    await handoffPage.waitForFunction((expectedTopicId) => {
+      const selectedTopicId = document.querySelector('[role="dialog"] input[type="hidden"][name="topic_id"]') as HTMLInputElement | null;
+      return selectedTopicId?.value === String(expectedTopicId);
+    }, topicId);
+    assert.equal(await associationPicker.inputValue(), '协作审阅稿件', 'the handoff displays the fetched topic title in the searchable picker');
+    assert.equal(await createDialog.locator('input[type="hidden"][name="topic_id"]').inputValue(), String(topicId));
+    await handoffPage.waitForFunction(() => location.pathname === '/shooting' && !location.search.includes('topicId='));
+    await associationPicker.focus();
+    await createDialog.getByText('没有符合当前环节、可见范围和搜索条件的选题。', { exact: true }).waitFor();
+    assert.equal(await createDialog.getByText('当前已选：协作审阅稿件', { exact: true }).count(), 1, 'an empty directory result does not clear the deep-linked selection');
+    assert.equal(await createDialog.locator('input[type="hidden"][name="topic_id"]').inputValue(), String(topicId));
+    const handoffState = await handoffPage.request.get(`${base}/__qa/state`).then((response) => response.json());
+    assert.ok(handoffState.shootingListReadAttempts > 0);
+    assert.ok(handoffState.topicListReadAttempts > 0);
+    assert.ok(handoffState.topicDetailReadAttempts >= 2, 'a topic outside the first page is fetched directly before prefill');
+    assert.equal(handoffState.apiMutationAttempts, 0, 'opening the prefilled form sends no business write');
+    assert.deepEqual(handoffErrors, []);
+    await handoffContext.close();
+    throw topicHandoffOnlyComplete;
+  }
+
   let context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
   if (process.env.XMT_MATERIAL_PROTECTION_QA_ONLY !== '1') {
   const errors: string[] = [];
@@ -3754,6 +3794,7 @@ try {
     'refresh recovery displays the saved thread exactly once');
   await threadRecoveryPage.request.post(`${base}/__qa/reset-review-fixture`);
   await threadRecoveryPage.request.post(`${base}/__qa/set-production-approved-state`);
+  await threadRecoveryPage.request.post(`${base}/__qa/set-readonly-mode/with-shooting`);
   await threadRecoveryContext.close();
 
   const shootingHandoffContext = await browser.newContext({ viewport: { width: 1440, height: 960 } });
@@ -3771,12 +3812,13 @@ try {
   await shootingHandoffNavigation;
   const shootingCreateDialog = shootingHandoffPage.getByRole('dialog');
   await shootingCreateDialog.waitFor();
-  const handoffTopicSelect = shootingCreateDialog.locator('select').first();
+  const handoffTopicPicker = shootingCreateDialog.getByRole('combobox', { name: '关联选题' });
   await shootingHandoffPage.waitForFunction((expectedTopicId) => {
-    const select = document.querySelector('[role="dialog"] select') as HTMLSelectElement | null;
-    return select?.value === String(expectedTopicId);
+    const selectedTopicId = document.querySelector('[role="dialog"] input[type="hidden"][name="topic_id"]') as HTMLInputElement | null;
+    return selectedTopicId?.value === String(expectedTopicId);
   }, topicId);
-  assert.equal(await handoffTopicSelect.inputValue(), String(topicId), 'the production topic is selected in the shooting creation form');
+  assert.equal(await handoffTopicPicker.inputValue(), '协作审阅稿件', 'the handoff displays the fetched topic title in the searchable picker');
+  assert.equal(await shootingCreateDialog.locator('input[type="hidden"][name="topic_id"]').inputValue(), String(topicId), 'the production topic ID remains selected in the shooting creation form');
   await shootingHandoffPage.waitForFunction(() => location.pathname === '/shooting' && !location.search.includes('topicId='));
   const shootingHandoffState = await shootingHandoffPage.request.get(`${base}/__qa/state`).then((response) => response.json());
   assert.ok(shootingHandoffState.shootingListReadAttempts > 0, 'the handoff only reads the current shooting list');
@@ -4148,6 +4190,8 @@ try {
     console.log('Production review refresh recovery browser test passed: both detail and history GET failures preserve the confirmed review and recover with GET requests only.');
   } else if (error === statusRefreshRecoveryOnlyComplete) {
     console.log('Production status refresh recovery browser test passed: confirmed status remains visible after GET failure, mutation controls stay locked, and successful retry performs GET only.');
+  } else if (error === topicHandoffOnlyComplete) {
+    console.log('Topic association handoff browser test passed: the approved production topic is prefilled in the searchable shooting form without a business write.');
   } else {
     throw error;
   }

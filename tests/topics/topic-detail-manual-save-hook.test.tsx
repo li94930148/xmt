@@ -24,7 +24,11 @@ type Topic = import('../../src/types').Topic;
 type TopicDetailSaveRecoveryMode = import('../../src/pages/topicDetail/useTopicDetailSaveRecovery').TopicDetailSaveRecoveryMode;
 type Hook = ReturnType<typeof useTopicDetailManualSave>;
 type SaveCall = { snapshot: TopicDetailAggregateDraft; revision: number; versionAction?: 'minor' | 'major' };
-type Props = { manualSaveStatus: 'saved' | 'failed' | 'cancelled' | 'already_destroyed'; recoveryMode: TopicDetailSaveRecoveryMode };
+type Props = {
+  manualSaveStatus: 'saved' | 'failed' | 'cancelled' | 'already_destroyed';
+  recoveryMode: TopicDetailSaveRecoveryMode;
+  canEditTopic?: boolean;
+};
 type State = Hook & {
   feedback: string | null;
   recoveryNotice: string;
@@ -43,7 +47,7 @@ function mount(initial: Props) {
   document.body.innerHTML = '<div id="root"></div>';
   let current: State | null = null;
   const root = createRoot(document.getElementById('root')!);
-  function Harness({ recoveryMode }: Props) {
+  function Harness({ recoveryMode, canEditTopic = true }: Props) {
     const [feedback, setFeedback] = useState<string | null>(null);
     const [recoveryNotice, setRecoveryNotice] = useState('');
     const [notifications, setNotifications] = useState<State['notifications']>([]);
@@ -67,7 +71,7 @@ function mount(initial: Props) {
     const hook = useTopicDetailManualSave({
       topicEditorBranch: resolveTopicDetailEditorBranch(934, true, { defaultMode: 'runtime' }),
       editOutline: true,
-      canEditTopic: true,
+      canEditTopic,
       isAggregateSaving: false,
       topicSaveRecoveryModeRef,
       pendingTopicVersionActionRef,
@@ -111,6 +115,9 @@ function mount(initial: Props) {
       };
       act(() => current?.handleTopicRuntimeHandleChange(runtime));
       state = current;
+    },
+    rerender(next: Props) {
+      act(() => root.render(createElement(Harness, next)));
     },
   };
 }
@@ -169,6 +176,22 @@ test('save recovery lock prevents manual writes and asks for read-only verificat
     });
     assert.equal(mounted.state.saveCalls.length, 0);
     assert.match(mounted.state.recoveryNotice, /核实/);
+  } finally {
+    await act(async () => mounted.root.unmount());
+  }
+});
+
+test('revoked edit permission blocks a save from an already-open editor and retains the local draft', async () => {
+  const mounted = mount({ manualSaveStatus: 'saved', recoveryMode: 'none' });
+  try {
+    mounted.installManualRuntime();
+    mounted.rerender({ manualSaveStatus: 'saved', recoveryMode: 'none', canEditTopic: false });
+    await act(async () => {
+      await assert.rejects(mounted.state.performTopicManualSave(), /编辑权限未确认或已变更/);
+    });
+    assert.equal(mounted.state.saveCalls.length, 0, 'permission revoke must stop before the aggregate write bridge');
+    assert.match(mounted.state.feedback || '', /当前修改仍保留/);
+    assert.match(mounted.state.recoveryNotice, /当前修改仍保留/);
   } finally {
     await act(async () => mounted.root.unmount());
   }

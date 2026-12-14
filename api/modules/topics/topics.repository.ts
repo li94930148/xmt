@@ -52,11 +52,13 @@ export type TopicCreateRequestRecord = {
 export type TopicListFilter = {
   status?: unknown;
   topic_filter?: 'mine' | 'active';
+  association_stage?: 'production' | 'shooting' | 'publishing';
   search?: unknown;
   page: number;
   limit: number;
   actorId: number;
   viewAll: boolean;
+  associationEditAll: boolean;
 };
 
 export type CreateTopicRecord = {

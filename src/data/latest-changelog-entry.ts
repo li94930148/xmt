@@ -1,13 +1,12 @@
 import type { ChangelogEntry } from './changelog-types';
 
 export const latestChangelogEntry: ChangelogEntry = {
-  version: '10.1.272',
-  date: '2026-12-09',
-  title: '内置角色授权会保留管理员调整',
-  impactScope: ['角色权限', '数据库初始化', '重启持久性'],
+  version: '10.1.273',
+  date: '2026-12-14',
+  title: '角色操作权限与内容范围分开显示',
+  impactScope: ['角色管理', '内容权限范围'],
   changes: [
-    { type: 'fix', description: '默认权限只在新库初始化或系统角色首次创建时写入，重启不会恢复已撤销的授权。' },
-    { type: 'fix', description: '升级保留现有角色权限关联；无法从历史状态判断来源的配置留待人工核对。' },
-    { type: 'improvement', description: '权限定义仍会兼容补齐，但目录更新不会改写角色授权。' },
+    { type: 'improvement', description: '角色列表分别显示查看和编辑能访问的内容记录范围，便于区分操作权限与记录范围。' },
+    { type: 'improvement', description: '角色管理说明记录范围按账号主角色确定；附加角色权限不会扩大内容范围，实际操作仍由服务端逐条核验。' },
   ],
 };

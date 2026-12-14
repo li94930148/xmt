@@ -537,6 +537,81 @@ async function apiTests() {
     });
     assert.equal(invalidTopicFilterResponse.status, 400, 'unknown topic filters are rejected by the strict query schema');
 
+    const associationViewerId = await executeInsert(
+      `INSERT INTO users (username, password, email, role, name, enabled, force_change_password)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ['topic-association-viewer', 'unused', 'topic-association-viewer@example.invalid', 'member', '关联选题查看成员', 1, 0],
+    );
+    await execute('INSERT INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE code = ?', [associationViewerId, 'member']);
+    const associationForeignId = await executeInsert(
+      `INSERT INTO users (username, password, email, role, name, enabled, force_change_password)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ['topic-association-foreign', 'unused', 'topic-association-foreign@example.invalid', 'member', '其他范围成员', 1, 0],
+    );
+    await execute('INSERT INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE code = ?', [associationForeignId, 'member']);
+    const associationHeaders = { authorization: `Bearer ${signToken({ userId: associationViewerId })}` };
+    const productionAssociationIds: number[] = [];
+    for (let index = 1; index <= 101; index += 1) {
+      const minute = 101 - index;
+      const createdAt = `2026-10-30 ${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}:00`;
+      productionAssociationIds.push(await executeInsert(
+        `INSERT INTO topics (title, description, platform, creator_id, status, created_at)
+         VALUES (?, ?, 'douyin', ?, ?, ?)`,
+        [`picker-production-${index}`, `production association search row ${index}`, associationViewerId, index % 2 ? 'approved' : 'production', createdAt],
+      ));
+    }
+    const shootingAssociationIds: number[] = [];
+    for (let index = 1; index <= 11; index += 1) {
+      shootingAssociationIds.push(await executeInsert(
+        `INSERT INTO topics (title, description, platform, creator_id, status, created_at)
+         VALUES (?, '', 'douyin', ?, ?, ?)`,
+        [`picker-shooting-${index}`, associationViewerId, ['approved', 'production', 'shooting'][(index - 1) % 3], `2026-10-29 00:${String(11 - index).padStart(2, '0')}:00`],
+      ));
+    }
+    const publishingAssociationIds: number[] = [];
+    for (let index = 1; index <= 11; index += 1) {
+      publishingAssociationIds.push(await executeInsert(
+        `INSERT INTO topics (title, description, platform, creator_id, status, created_at)
+         VALUES (?, '', 'douyin', ?, ?, ?)`,
+        [`picker-publishing-${index}`, associationViewerId, index % 2 ? 'shooting' : 'publishing', `2026-10-28 00:${String(11 - index).padStart(2, '0')}:00`],
+      ));
+    }
+    await executeInsert(
+      `INSERT INTO topics (title, description, platform, creator_id, status, created_at)
+       VALUES ('picker-scope-hidden', '', 'douyin', ?, 'production', '2026-10-27 00:00:00')`,
+      [associationForeignId],
+    );
+    const associationScopes = await Promise.all([
+      fetch(`http://127.0.0.1:${address.port}/api/topics?association_stage=production&limit=10&page=2`, { headers: associationHeaders }),
+      fetch(`http://127.0.0.1:${address.port}/api/topics?association_stage=production&limit=10&page=11`, { headers: associationHeaders }),
+    ]);
+    const pageTwo = await associationScopes[0].json() as { data: Array<{ id: number; title: string }>; pagination: { total: number } };
+    const pageEleven = await associationScopes[1].json() as { data: Array<{ id: number; title: string }>; pagination: { total: number } };
+    assert.equal(pageTwo.pagination.total, 109, 'production association stage filters by eligible status and object scope before pagination, including eight eligible cross-stage fixture topics');
+    assert.ok(pageTwo.data.some((topic) => topic.id === productionAssociationIds[10]), 'the eligible 11th creation topic remains reachable on page two');
+    assert.ok(pageEleven.data.some((topic) => topic.id === productionAssociationIds[100]), 'the eligible 101st creation topic remains reachable on page eleven');
+
+    const searchableAssociationCases = [
+      { stage: 'production', title: 'picker-production-101', expectedId: productionAssociationIds[100] },
+      { stage: 'shooting', title: 'picker-shooting-11', expectedId: shootingAssociationIds[10] },
+      { stage: 'publishing', title: 'picker-publishing-11', expectedId: publishingAssociationIds[10] },
+    ] as const;
+    for (const scenario of searchableAssociationCases) {
+      const response = await fetch(`http://127.0.0.1:${address.port}/api/topics?association_stage=${scenario.stage}&search=${scenario.title}&limit=10&page=1`, { headers: associationHeaders });
+      assert.equal(response.status, 200, `${scenario.stage} association search returns a successful page`);
+      const page = await response.json() as { data: Array<{ id: number; title: string; status: string }>; pagination: { total: number; page: number } };
+      assert.equal(page.pagination.total, 1, `${scenario.stage} applies search before calculating the result count`);
+      assert.equal(page.pagination.page, 1);
+      assert.equal(page.data[0]?.id, scenario.expectedId, `${scenario.title} can be searched even when its unfiltered row was after the first page`);
+    }
+    const hiddenAssociationResponse = await fetch(`http://127.0.0.1:${address.port}/api/topics?association_stage=production&search=picker-scope-hidden`, { headers: associationHeaders });
+    assert.equal(hiddenAssociationResponse.status, 200);
+    const hiddenAssociation = await hiddenAssociationResponse.json() as { data: unknown[]; pagination: { total: number } };
+    assert.equal(hiddenAssociation.pagination.total, 0, 'association search does not reveal a topic outside the actor object scope');
+
+    const invalidAssociationStageResponse = await fetch(`http://127.0.0.1:${address.port}/api/topics?association_stage=unknown`, { headers: associationHeaders });
+    assert.equal(invalidAssociationStageResponse.status, 400, 'association-stage filters are constrained by the query schema');
+
     const outsiderId = await executeInsert(
       `INSERT INTO users (username, password, email, role, name, enabled, force_change_password)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,

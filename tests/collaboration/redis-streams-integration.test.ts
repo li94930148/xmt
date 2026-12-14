@@ -380,6 +380,35 @@ function waitForSocketEvent<T>(socket: Socket, event: string) {
   });
 }
 
+function waitForSocketEventMatching<T>(socket: Socket, event: string, predicate: (payload: T) => boolean) {
+  return new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.off(event, listener);
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(`Timed out waiting for matching Socket.IO event ${event}`));
+    }, 5_000);
+    const listener = (payload: T) => {
+      if (!predicate(payload)) return;
+      cleanup();
+      resolve(payload);
+    };
+    socket.on(event, listener);
+  });
+}
+
+function observeSocketEventPayloads<T>(socket: Socket, event: string) {
+  const payloads: T[] = [];
+  const listener = (payload: T) => payloads.push(payload);
+  socket.on(event, listener);
+  return {
+    payloads,
+    stop: () => socket.off(event, listener),
+  };
+}
+
 function assertSocketEventNotReceived(socket: Socket, event: string, waitMs = 500) {
   return new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => {
@@ -490,25 +519,74 @@ try {
   assert.equal(recoveredUnread.success, true, 'unread counts use the standardized response envelope');
   assert.equal(Number(recoveredUnread.data.unreadCount), 1, 'the unread counter can be restored from persisted messages after reconnect');
 
+  type PresencePayload = { roomId: string; users: Array<{ id: number; name: string }> };
+  const firstJoinEventOrder: string[] = [];
+  const recordFirstJoinEvent = (event: string) => () => firstJoinEventOrder.push(event);
+  const recordFirstJoinSync = recordFirstJoinEvent('sync');
+  const recordFirstJoinPresence = recordFirstJoinEvent('users');
+  clientA.on(COLLABORATION_EVENTS.SYNC, recordFirstJoinSync);
+  clientA.on(COLLABORATION_EVENTS.USERS, recordFirstJoinPresence);
   const syncAEvent = waitForSocketEvent<{ roomId?: string; update?: number[] }>(clientA, COLLABORATION_EVENTS.SYNC);
+  const initialPresenceAEvent = waitForSocketEventMatching<PresencePayload>(clientA, COLLABORATION_EVENTS.USERS, (presence) => (
+    presence.roomId === roomId
+    && presence.users.length === 1
+    && presence.users[0]?.id === ownerAId
+  ));
   clientA.emit(COLLABORATION_EVENTS.JOIN, {
     roomId,
     user: { id: ownerBId, name: '伪造身份', role: 'member', color: '#123456' },
   });
-  assert.equal((await syncAEvent).roomId, roomId, 'the production API authenticates and joins the first instance');
+  const [syncA, initialPresenceA] = await Promise.all([syncAEvent, initialPresenceAEvent]);
+  assert.equal(syncA.roomId, roomId, 'the production API authenticates and joins the first instance');
+  assert.deepEqual(initialPresenceA.users.map(({ id, name }) => ({ id, name })), [
+    { id: ownerAId, name: 'Redis 管理员 A' },
+  ], 'the first join publishes its authenticated initial presence');
+  assert.deepEqual(firstJoinEventOrder.slice(0, 2), ['sync', 'users'], 'the first client receives synchronization before its first presence snapshot');
+  clientA.off(COLLABORATION_EVENTS.SYNC, recordFirstJoinSync);
+  clientA.off(COLLABORATION_EVENTS.USERS, recordFirstJoinPresence);
 
   const syncBEvent = waitForSocketEvent<{ roomId?: string; update?: number[] }>(clientB, COLLABORATION_EVENTS.SYNC);
-  const presenceEvent = waitForSocketEvent<{ roomId: string; users: Array<{ id: number; name: string }> }>(clientA, COLLABORATION_EVENTS.USERS);
-  clientB.emit(COLLABORATION_EVENTS.JOIN, {
-    roomId,
-    user: { id: ownerAId, name: '伪造身份', role: 'member', color: '#654321' },
-  });
-  assert.equal((await syncBEvent).roomId, roomId, 'the production API authenticates and joins the second instance');
-  const presence = await presenceEvent;
-  assert.deepEqual(presence.users.map(({ id, name }) => ({ id, name })).sort((left, right) => left.id - right.id), [
+  const expectedPresence = [
     { id: ownerAId, name: 'Redis 管理员 A' },
     { id: ownerBId, name: 'Redis 管理员 B' },
-  ], 'the production room presence includes authenticated sockets on both API processes');
+  ].sort((left, right) => left.id - right.id);
+  const hasExpectedPresence = (presence: PresencePayload) => presence.roomId === roomId
+    && presence.users.length === expectedPresence.length
+    && JSON.stringify(presence.users.map(({ id, name }) => ({ id, name })).sort((left, right) => left.id - right.id)) === JSON.stringify(expectedPresence);
+  const presenceSnapshotsA = observeSocketEventPayloads<PresencePayload>(clientA, COLLABORATION_EVENTS.USERS);
+  const presenceSnapshotsB = observeSocketEventPayloads<PresencePayload>(clientB, COLLABORATION_EVENTS.USERS);
+  const presenceAEvent = waitForSocketEventMatching<PresencePayload>(clientA, COLLABORATION_EVENTS.USERS, hasExpectedPresence);
+  const presenceBEvent = waitForSocketEventMatching<PresencePayload>(clientB, COLLABORATION_EVENTS.USERS, hasExpectedPresence);
+  try {
+    // Drain the first join's asynchronous presence broadcast before the second
+    // join, so its single-member snapshot cannot be mistaken for convergence.
+    clientB.emit(COLLABORATION_EVENTS.JOIN, {
+      roomId,
+      user: { id: ownerAId, name: '伪造身份', role: 'member', color: '#654321' },
+    });
+    assert.equal((await syncBEvent).roomId, roomId, 'the production API authenticates and joins the second instance');
+    const [presenceOnA, presenceOnB] = await Promise.all([presenceAEvent, presenceBEvent]);
+    assert.deepEqual(presenceOnA.users.map(({ id, name }) => ({ id, name })).sort((left, right) => left.id - right.id), expectedPresence,
+      'API instance A eventually receives the exact authenticated member set');
+    assert.deepEqual(presenceOnB.users.map(({ id, name }) => ({ id, name })).sort((left, right) => left.id - right.id), expectedPresence,
+      'API instance B eventually receives the exact authenticated member set');
+
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const assertPresenceDoesNotRegress = (snapshots: PresencePayload[], instance: string) => {
+      const firstConvergedIndex = snapshots.findIndex(hasExpectedPresence);
+      assert.notEqual(firstConvergedIndex, -1, `API instance ${instance} recorded its converged presence snapshot`);
+      for (const snapshot of snapshots.slice(firstConvergedIndex)) {
+        assert.ok(hasExpectedPresence(snapshot), `API instance ${instance} did not apply a stale one-member snapshot after convergence: ${JSON.stringify(snapshot.users)}`);
+      }
+    };
+    assertPresenceDoesNotRegress(presenceSnapshotsA.payloads, 'A');
+    assertPresenceDoesNotRegress(presenceSnapshotsB.payloads, 'B');
+  } finally {
+    presenceSnapshotsA.stop();
+    presenceSnapshotsB.stop();
+    clientA.off(COLLABORATION_EVENTS.SYNC, recordFirstJoinSync);
+    clientA.off(COLLABORATION_EVENTS.USERS, recordFirstJoinPresence);
+  }
 
   const lockEvent = waitForSocketEvent<{ docId: string; reason: string }>(clientB, COLLABORATION_EVENTS.DOC_LOCKED);
   clientA.emit(COLLABORATION_EVENTS.DOC_LOCKED, { roomId, reason: '隔离集成测试锁' });

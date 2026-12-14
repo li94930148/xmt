@@ -55,17 +55,9 @@ test('drama projects keep episode scope and approved script snapshots isolated o
       `INSERT INTO topics(title,description,platform,creator_id,assignee_id,status)
        VALUES(?,?,?,?,?,'approved')`, ['短剧第一集来源', '', 'other', director.id, director.id],
     );
-    const topicTwo = await executeInsert(
-      `INSERT INTO topics(title,description,platform,creator_id,assignee_id,status)
-       VALUES(?,?,?,?,?,'approved')`, ['短剧第二集来源', '', 'other', director.id, director.id],
-    );
     const productionOne = await executeInsert(
       `INSERT INTO production(topic_id,version,content,content_markdown,content_json,status,operator_id)
        VALUES(?,?,?,?,?,'approved',?)`, [topicOne, 'v1.0', '第一集原稿', '# 第一集原稿', '{"type":"doc"}', director.id],
-    );
-    const productionTwo = await executeInsert(
-      `INSERT INTO production(topic_id,version,content,content_markdown,content_json,status,operator_id)
-       VALUES(?,?,?,?,?,'approved',?)`, [topicTwo, 'v1.0', '第二集原稿', '# 第二集原稿', '{"type":"doc"}', director.id],
     );
 
     const app = express();
@@ -118,6 +110,19 @@ test('drama projects keep episode scope and approved script snapshots isolated o
     const projectPayload = await json(createProjectResponse);
     const projectId = Number(objectData(projectPayload).id);
     assert.ok(Number.isSafeInteger(projectId) && projectId > 0);
+
+    const newEpisodeTopicResponse = await fetch(`${apiBase}/topics`, {
+      method: 'POST', headers: headers(director.id),
+      body: JSON.stringify({ title: '短剧第二集新选题', description: '剧目创建后通过普通选题流程新增', platform: 'other' }),
+    });
+    assert.equal(newEpisodeTopicResponse.status, 200, 'a new topic can still be created through the existing workflow after project setup');
+    const topicTwo = Number(objectData(await json(newEpisodeTopicResponse)).topicId);
+    assert.ok(Number.isSafeInteger(topicTwo) && topicTwo > 0);
+    await execute("UPDATE topics SET status='approved' WHERE id=?", [topicTwo]);
+    const productionTwo = await executeInsert(
+      `INSERT INTO production(topic_id,version,content,content_markdown,content_json,status,operator_id)
+       VALUES(?,?,?,?,?,'approved',?)`, [topicTwo, 'v1.0', '第二集原稿', '# 第二集原稿', '{"type":"doc"}', director.id],
+    );
 
     const memberResponse = await fetch(`${base}/projects/${projectId}/members`, {
       method: 'PUT', headers: headers(director.id), body: JSON.stringify({ user_id: writerId, project_role: 'writer' }),
@@ -359,18 +364,19 @@ test('drama projects keep episode scope and approved script snapshots isolated o
     assert.deepEqual(objectData(await json(batchAssign)).shot_ids, [insertedShotId, Number(shots[12]?.id)]);
 
     const racingShotId = Number(shots[1]?.id);
+    assert.notEqual(writerId, director.id, 'the concurrent editors must be different people');
     const racingUpdates = await Promise.all([
       fetch(`${base}/shots/${racingShotId}`, {
         method: 'PATCH', headers: headers(writerId),
         body: JSON.stringify({ expected_revision: 1, action: '并发编辑甲' }),
       }),
       fetch(`${base}/shots/${racingShotId}`, {
-        method: 'PATCH', headers: headers(writerId),
+        method: 'PATCH', headers: headers(director.id),
         body: JSON.stringify({ expected_revision: 1, action: '并发编辑乙' }),
       }),
     ]);
     assert.deepEqual(racingUpdates.map((response) => response.status).sort(), [200, 409],
-      'two simultaneous edits using the same revision allow exactly one writer');
+      'two different project members using the same revision allow exactly one writer');
     const raceWinnerResponse = racingUpdates.find((response) => response.status === 200);
     assert.ok(raceWinnerResponse);
     const raceWinner = objectData(await json(raceWinnerResponse));

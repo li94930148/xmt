@@ -162,7 +162,7 @@ export async function seedDefaultRolesAndPermissions() {
     });
   }
 
-  // 兼容已有数据库：补齐内容生产角色及名称，避免人员管理角色下拉缺项。
+  // 兼容已有数据库：仅新增缺失的内置角色，不覆盖已有角色元数据。
   const requiredRoles: Array<[string, string, string]> = [
     ['admin', '管理员', '拥有所有权限'],
     ['director', '管理层', '管理级权限'],
@@ -177,10 +177,6 @@ export async function seedDefaultRolesAndPermissions() {
     const inserted = await db.execute({
       sql: `INSERT OR IGNORE INTO roles (code, name, description, is_system) VALUES (?, ?, ?, 1)`,
       args: [code, name, description],
-    });
-    await db.execute({
-      sql: `UPDATE roles SET name = ?, description = ?, is_system = 1 WHERE code = ?`,
-      args: [name, description, code],
     });
     if (Number(inserted.rowsAffected) > 0) {
       const role = await db.execute({ sql: `SELECT id FROM roles WHERE code = ?`, args: [code] });

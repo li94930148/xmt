@@ -64,7 +64,11 @@ async function prepareLegacyDatabase(dbPath: string) {
 
     const roles = ['admin', 'director', 'member', 'editor', 'copywriter', 'post_production', 'camera'];
     for (const code of roles) {
-      await client.execute({ sql: `INSERT INTO roles (code, name) VALUES (?, ?)`, args: [code, code] });
+      const isEditor = code === 'editor';
+      await client.execute({
+        sql: `INSERT INTO roles (code, name, description, is_system) VALUES (?, ?, ?, ?)`,
+        args: [code, isEditor ? '团队自定义编辑' : code, isEditor ? '管理员维护的角色说明' : null, isEditor ? 0 : 1],
+      });
     }
 
     const permissions: Array<[string, string]> = [
@@ -113,6 +117,12 @@ async function initializeLegacyDatabase(dbPath: string) {
     await assertBinding(db, 'member', 'douyin:view', true);
     await assertBinding(db, 'editor', 'topic:create', true);
     await assertBinding(db, 'director', 'report:create', false);
+    const editor = await db.execute({
+      sql: `SELECT name, description, is_system FROM roles WHERE code = 'editor'`,
+    });
+    assert.equal(editor.rows[0]?.name, '团队自定义编辑', `existing role name survives initialization ${cycle + 1}`);
+    assert.equal(editor.rows[0]?.description, '管理员维护的角色说明', `existing role description survives initialization ${cycle + 1}`);
+    assert.equal(Number(editor.rows[0]?.is_system), 0, `existing role metadata survives initialization ${cycle + 1}`);
   }
 
   const migration = await db.execute({

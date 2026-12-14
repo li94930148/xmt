@@ -88,6 +88,8 @@ describe('user API error copy', () => {
       updateUser,
     } = await import('../../src/api/users.js');
     const user = { id: 7, username: 'member-7', name: '成员七', email: 'member7@example.invalid', role: 'member', enabled: 1 };
+    const enabledUser = { ...user, enabled: true };
+    const disabledUser = { ...user, id: 8, username: 'member-8', enabled: false };
     const log = { id: 1, user_id: 7, action: 'update', target: 'user', detail: '成员更新' };
 
     try {
@@ -95,7 +97,7 @@ describe('user API error copy', () => {
         const path = String(input);
         const method = init?.method ?? 'GET';
         if (path.includes('/users?')) {
-          return new Response(JSON.stringify({ success: true, data: [user], pagination: { page: 2, limit: 10, total: 21 } }));
+          return new Response(JSON.stringify({ success: true, data: [user, { ...user, id: 8, username: 'member-8', enabled: 0 }], pagination: { page: 2, limit: 10, total: 21 } }));
         }
         if (path.includes('/users/logs?')) {
           return new Response(JSON.stringify({ success: true, data: [log], pagination: { page: 1, limit: 20, total: 1 } }));
@@ -127,8 +129,8 @@ describe('user API error copy', () => {
         return new Response(JSON.stringify({ success: true, data: user }));
       };
 
-      assert.deepEqual(await getUsers({ page: 2, limit: 10 }), { data: [user], total: 21, page: 2, limit: 10 });
-      assert.deepEqual(await getUser(7), user);
+      assert.deepEqual(await getUsers({ page: 2, limit: 10 }), { data: [enabledUser, disabledUser], total: 21, page: 2, limit: 10 });
+      assert.deepEqual(await getUser(7), enabledUser);
       assert.deepEqual(await getUserCreateRequestStatus('request'), { state: 'created', userId: 8 });
       assert.deepEqual(await getUserUpdateRequestStatus('request', 7), { state: 'updated' });
       assert.deepEqual(await getUserDeleteRequestStatus('request', 7), { state: 'deleted' });
@@ -142,7 +144,12 @@ describe('user API error copy', () => {
       assert.deepEqual(await getActivityLogs(), { data: [log], total: 1 });
 
       globalThis.fetch = async () => new Response(JSON.stringify({ data: [user], total: 1, page: 1, limit: 200 }));
-      assert.deepEqual(await getUsers(), { data: [user], total: 1, page: 1, limit: 200 }, 'legacy paginated reads remain supported during rollout');
+      assert.deepEqual(await getUsers(), { data: [enabledUser], total: 1, page: 1, limit: 200 }, 'legacy numeric enabled values are normalized during rollout');
+
+      globalThis.fetch = async () => new Response(JSON.stringify({ success: true, data: [{ ...user, enabled: 2 }], pagination: { page: 1, limit: 10, total: 1 } }));
+      await assert.rejects(() => getUsers(), /成员启用状态格式不正确/, 'unknown enabled values fail the list read instead of becoming enabled or disabled');
+      globalThis.fetch = async () => new Response(JSON.stringify({ success: true, data: { ...user, enabled: null } }));
+      await assert.rejects(() => getUser(7), /成员启用状态格式不正确/, 'unknown enabled values fail the detail read as well');
     } finally {
       globalThis.fetch = originalFetch;
     }

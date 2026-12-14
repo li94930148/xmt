@@ -228,7 +228,7 @@ test('Recovery status cache client contracts', async () => {
       });
     }
     if (/^\/api\/users\/\d+$/.test(pathname)) {
-      return new Response(JSON.stringify({ success: true, data: { id: Number(pathname.split('/').at(-1)), username: 'cache-test' } }), {
+      return new Response(JSON.stringify({ success: true, data: { id: Number(pathname.split('/').at(-1)), username: 'cache-test', enabled: true } }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
       });

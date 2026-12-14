@@ -23,7 +23,7 @@ process.env.XMT_DB_PATH = path.join(directory, 'security.test.db');
 process.env.JWT_SECRET = 'user-revocation-test-secret';
 process.env.NODE_ENV = 'test';
 const { initDatabase, closeDatabase } = await import('../../api/database/db.js');
-const { execute, executeInsert, queryOne } = await import('../../api/database/utils.js');
+const { execute, executeInsert, queryAll, queryOne } = await import('../../api/database/utils.js');
 const { signToken } = await import('../../api/utils/jwt.js');
 const { SessionService } = await import('../../api/modules/auth/session/session.service.js');
 const { SqliteSessionRepository } = await import('../../api/modules/auth/session/session.sqlite-repository.js');
@@ -56,12 +56,98 @@ const adminRole = await queryOne<{ id: number }>('SELECT id FROM roles WHERE cod
 assert(adminRole);
 const adminId = await executeInsert(`INSERT INTO users(username,password,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,?)`, ['revocation-admin', 'unused', 'admin', 'Admin', 1, 0]);
 await execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [adminId, adminRole.id]);
+const memberRole = await queryOne<{ id: number }>('SELECT id FROM roles WHERE code=?', ['member']);
+const directorRole = await queryOne<{ id: number }>('SELECT id FROM roles WHERE code=?', ['director']);
+const cameraRole = await queryOne<{ id: number }>('SELECT id FROM roles WHERE code=?', ['camera']);
+assert(memberRole && directorRole && cameraRole);
 const targetId = await executeInsert(`INSERT INTO users(username,password,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,?)`, ['revocation-target', 'unused', 'member', 'Target', 1, 0]);
 const sessions = new SessionService({ repository: new SqliteSessionRepository() });
 const sessionId = await sessions.createSession({ userId: targetId, clientType: 'web' });
 await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 const address = server.address(); assert(address && typeof address !== 'string'); const base = `http://127.0.0.1:${address.port}`;
 const waitFor = (socket: Socket, event: string) => new Promise<void>((resolve, reject) => { const timer = setTimeout(() => reject(new Error(`timeout ${event}`)), 1_000); socket.once(event, () => { clearTimeout(timer); resolve(); }); });
+
+  const enabledProfileId = await executeInsert(
+    'INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,?,0)',
+    ['role-edit-enabled-profile', 'unused', 'profile@example.invalid', 'member', 'Before profile edit', 1],
+  );
+  await execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [enabledProfileId, memberRole.id]);
+  await execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [enabledProfileId, cameraRole.id]);
+  const enabledProfileAuthVersion = await queryOne<{ auth_version: number }>('SELECT auth_version FROM users WHERE id=?', [enabledProfileId]);
+  const enabledProfileSessionId = await sessions.createSession({ userId: enabledProfileId, clientType: 'web' });
+
+  const enabledRoleId = await executeInsert(
+    'INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,?,0)',
+    ['role-edit-enabled-role', 'unused', 'role@example.invalid', 'member', 'Enabled role edit', 1],
+  );
+  await execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [enabledRoleId, memberRole.id]);
+  await execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [enabledRoleId, directorRole.id]);
+  const disabledRoleId = await executeInsert(
+    'INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,?,0)',
+    ['role-edit-disabled-role', 'unused', 'disabled@example.invalid', 'member', 'Disabled role edit', 0],
+  );
+  await execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [disabledRoleId, memberRole.id]);
+  await execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [disabledRoleId, directorRole.id]);
+
+  const authHeaders = { authorization: `Bearer ${signToken({ userId: adminId })}`, 'content-type': 'application/json' };
+  const listResponse = await fetch(`${base}/api/users?page=1&limit=200`, { headers: authHeaders });
+  assert.equal(listResponse.status, 200);
+  const listData = await listResponse.json() as { data: Array<{ id: number; enabled: boolean | number }> };
+  assert.equal(listData.data.find((item) => item.id === enabledProfileId)?.enabled, true, 'the user list serializes SQLite 1 as boolean true');
+  assert.equal(listData.data.find((item) => item.id === disabledRoleId)?.enabled, false, 'the user list serializes SQLite 0 as boolean false');
+  const detailResponse = await fetch(`${base}/api/users/${disabledRoleId}`, { headers: authHeaders });
+  assert.equal(detailResponse.status, 200);
+  assert.equal((await detailResponse.json() as { data: { enabled: boolean } }).data.enabled, false, 'the detail route uses the same enabled boolean contract');
+
+  const profileRequestId = 'b01a2c3d-4e5f-4678-8a9b-0c1d2e3f4a61';
+  const enabledProfilePayload = { name: 'Profile changed without touching enabled', client_request_id: profileRequestId };
+  const profileResponse = await fetch(`${base}/api/users/${enabledProfileId}`, { method: 'PUT', headers: authHeaders, body: JSON.stringify(enabledProfilePayload) });
+  assert.equal(profileResponse.status, 200, 'an enabled member can change only their name without sending enabled');
+  assert.deepEqual(await profileResponse.json(), { success: true, data: { idempotent_replay: false }, message: '用户更新成功' });
+  const profileRetry = await fetch(`${base}/api/users/${enabledProfileId}`, { method: 'PUT', headers: authHeaders, body: JSON.stringify(enabledProfilePayload) });
+  assert.equal(profileRetry.status, 200, 'the same profile request can be safely retried');
+  assert.deepEqual(await profileRetry.json(), { success: true, data: { idempotent_replay: true }, message: '用户更新成功' });
+  assert.deepEqual(await queryAll<{ code: string }>(
+    'SELECT r.code FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? ORDER BY r.code', [enabledProfileId],
+  ), [{ code: 'camera' }, { code: 'member' }], 'a profile-only update and retry preserve both role assignments');
+  assert.deepEqual(await queryOne<{ enabled: number; auth_version: number; name: string }>(
+    'SELECT enabled,auth_version,name FROM users WHERE id=?', [enabledProfileId],
+  ), { enabled: 1, auth_version: enabledProfileAuthVersion?.auth_version, name: enabledProfilePayload.name });
+  assert.equal((await sessions.getSession(enabledProfileSessionId)).state, 'ACTIVE', 'a profile-only update and retry keep the session valid');
+  assert.equal(Number((await queryOne<{ count: number }>(
+    "SELECT COUNT(*) AS count FROM activity_log WHERE user_id=? AND action='update' AND target='user' AND detail LIKE '%role-edit-enabled-profile%'", [adminId],
+  ))?.count || 0), 1, 'retrying the profile request does not duplicate the audit entry');
+
+  const enabledRoleRequestId = 'b01a2c3d-4e5f-4678-8a9b-0c1d2e3f4a62';
+  const enabledRoleResponse = await fetch(`${base}/api/users/${enabledRoleId}`, {
+    method: 'PUT', headers: authHeaders, body: JSON.stringify({ role: 'camera', client_request_id: enabledRoleRequestId }),
+  });
+  assert.equal(enabledRoleResponse.status, 200, 'an enabled member can change only their primary role without sending enabled');
+  assert.deepEqual(await queryOne<{ role: string; enabled: number; auth_version: number }>(
+    'SELECT role,enabled,auth_version FROM users WHERE id=?', [enabledRoleId],
+  ), { role: 'camera', enabled: 1, auth_version: 2 });
+  assert.deepEqual(await queryAll<{ code: string }>(
+    'SELECT r.code FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? ORDER BY r.code', [enabledRoleId],
+  ), [{ code: 'camera' }, { code: 'director' }], 'changing the primary role preserves unrelated additional roles');
+
+  const disabledNameResponse = await fetch(`${base}/api/users/${disabledRoleId}`, {
+    method: 'PUT', headers: authHeaders, body: JSON.stringify({ name: 'Disabled member renamed without checkbox' }),
+  });
+  assert.equal(disabledNameResponse.status, 200, 'a disabled member can change only their name without sending enabled');
+  assert.deepEqual(await queryOne<{ name: string; enabled: number; auth_version: number }>(
+    'SELECT name,enabled,auth_version FROM users WHERE id=?', [disabledRoleId],
+  ), { name: 'Disabled member renamed without checkbox', enabled: 0, auth_version: 1 });
+  const disabledRoleResponse = await fetch(`${base}/api/users/${disabledRoleId}`, {
+    method: 'PUT', headers: authHeaders, body: JSON.stringify({ role: 'camera' }),
+  });
+  assert.equal(disabledRoleResponse.status, 200, 'a disabled member can change only their primary role without sending enabled');
+  assert.deepEqual(await queryOne<{ role: string; enabled: number; auth_version: number }>(
+    'SELECT role,enabled,auth_version FROM users WHERE id=?', [disabledRoleId],
+  ), { role: 'camera', enabled: 0, auth_version: 2 });
+  assert.deepEqual(await queryAll<{ code: string }>(
+    'SELECT r.code FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=? ORDER BY r.code', [disabledRoleId],
+  ), [{ code: 'camera' }, { code: 'director' }]);
+
   const adminBeforeSelfDisableChecks = await queryOne<{ enabled: number; auth_version: number }>(
     'SELECT enabled,auth_version FROM users WHERE id=?',
     [adminId],

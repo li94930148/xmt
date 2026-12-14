@@ -7,6 +7,8 @@ export const USER_EDIT_RECOVERY_VERSION = 1;
 export const USER_DELETE_RECOVERY_VERSION = 1;
 export const USER_TOGGLE_RECOVERY_VERSION = 1;
 export const USER_CREATE_REQUEST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const USER_EDIT_REQUEST_FIELDS = ['password', 'email', 'role', 'name', 'enabled'] as const;
+export type UserEditRequestField = (typeof USER_EDIT_REQUEST_FIELDS)[number];
 
 export interface StoredUserCreateRecovery {
   version: 1;
@@ -30,6 +32,8 @@ export interface StoredUserEditRecovery {
   name: string;
   enabled: boolean;
   hasPassword: boolean;
+  /** Absent only on recovery markers written by the previous all-fields form. */
+  changedFields?: UserEditRequestField[];
 }
 
 export type UserEditRecoveryCheck = 'checking' | 'not_found' | 'unavailable';
@@ -139,12 +143,20 @@ export function readUserEditRecovery(actorId: number): StoredUserEditRecovery | 
     const raw = window.sessionStorage.getItem(userEditRecoveryStorageKey(actorId));
     if (!raw || raw.length > 8_192) return null;
     const value = JSON.parse(raw) as Partial<StoredUserEditRecovery> | null;
+    const enabledValue: unknown = (value as Record<string, unknown> | null)?.enabled;
+    const enabled = enabledValue === true || enabledValue === 1
+      ? true
+      : enabledValue === false || enabledValue === 0 ? false : null;
+    const changedFields = value?.changedFields;
     if (!value || value.version !== USER_EDIT_RECOVERY_VERSION || value.actorId !== actorId
       || typeof value.requestId !== 'string' || !USER_CREATE_REQUEST_ID_PATTERN.test(value.requestId)
       || !Number.isSafeInteger(value.targetUserId) || Number(value.targetUserId) <= 0
       || typeof value.username !== 'string' || typeof value.email !== 'string'
       || typeof value.role !== 'string' || typeof value.name !== 'string'
-      || typeof value.enabled !== 'boolean' || typeof value.hasPassword !== 'boolean') return null;
+      || enabled === null || typeof value.hasPassword !== 'boolean'
+      || (changedFields !== undefined && (!Array.isArray(changedFields)
+        || changedFields.some((field) => !USER_EDIT_REQUEST_FIELDS.includes(field as UserEditRequestField))
+        || new Set(changedFields).size !== changedFields.length))) return null;
     return {
       version: USER_EDIT_RECOVERY_VERSION,
       actorId,
@@ -154,15 +166,22 @@ export function readUserEditRecovery(actorId: number): StoredUserEditRecovery | 
       email: value.email,
       role: value.role,
       name: value.name,
-      enabled: value.enabled,
+      enabled,
       hasPassword: value.hasPassword,
+      ...(changedFields ? { changedFields: [...changedFields] as UserEditRequestField[] } : {}),
     };
   } catch {
     return null;
   }
 }
 
-export function persistUserEditRecovery(actorId: number, targetUser: User, requestId: string, formData: UserFormData) {
+export function persistUserEditRecovery(
+  actorId: number,
+  targetUser: User,
+  requestId: string,
+  formData: UserFormData,
+  changedFields: UserEditRequestField[],
+) {
   if (typeof window === 'undefined') throw new Error('当前环境无法安全保存更新请求');
   const recovery: StoredUserEditRecovery = {
     version: USER_EDIT_RECOVERY_VERSION,
@@ -175,6 +194,7 @@ export function persistUserEditRecovery(actorId: number, targetUser: User, reque
     name: formData.name,
     enabled: formData.enabled,
     hasPassword: Boolean(formData.password),
+    changedFields: [...changedFields],
   };
   persistVerifiedUserRecovery(window.sessionStorage, userEditRecoveryStorageKey(actorId), recovery);
 }

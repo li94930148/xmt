@@ -64,6 +64,9 @@ assert.equal(assessMigrationReadiness([calendarEventCreateIdempotencyMigration],
 const userUpdateIdempotencyMigration = databaseMigrations.find((migration) => migration.version === '039')!;
 assert.equal(migrationPolicies['039'], 'SAFE_EXPAND', 'user update replay keys are additive and do not change existing account rows');
 assert.equal(assessMigrationReadiness([userUpdateIdempotencyMigration], migrationPolicies, []).decision, 'GO', 'user update idempotency may proceed after compatibility regression passes');
+const userUpdateIdentityOutcomeMigration = databaseMigrations.find((migration) => migration.version === '073')!;
+assert.equal(migrationPolicies['073'], 'SAFE_EXPAND', 'nullable replay outcome metadata preserves legacy user update receipts');
+assert.equal(assessMigrationReadiness([userUpdateIdentityOutcomeMigration], migrationPolicies, []).decision, 'GO', 'user update identity outcome metadata may proceed after compatibility regression passes');
 const userCreateIdempotencyMigration = databaseMigrations.find((migration) => migration.version === '040')!;
 assert.equal(migrationPolicies['040'], 'SAFE_EXPAND', 'user create replay keys are additive and do not change existing account rows');
 assert.equal(assessMigrationReadiness([userCreateIdempotencyMigration], migrationPolicies, []).decision, 'GO', 'user create idempotency may proceed after compatibility regression passes');
@@ -106,6 +109,9 @@ assert.equal(assessMigrationReadiness([inspirationVoteIdempotencyMigration], mig
 const retrospectiveUpdateIdempotencyMigration = databaseMigrations.find((migration) => migration.version === '057')!;
 assert.equal(migrationPolicies['057'], 'SAFE_EXPAND', 'retrospective update receipts are additive and preserve legacy unkeyed PUT clients');
 assert.equal(assessMigrationReadiness([retrospectiveUpdateIdempotencyMigration], migrationPolicies, []).decision, 'GO', 'retrospective update recovery may proceed after replay, actor-scope, CAS conflict, and audit rollback regressions pass');
+const rolePermissionSeedPersistenceMigration = databaseMigrations.find((migration) => migration.version === '070')!;
+assert.equal(migrationPolicies['070'], 'SAFE_EXPAND', 'role permission policy marker is additive and preserves existing role bindings');
+assert.equal(assessMigrationReadiness([rolePermissionSeedPersistenceMigration], migrationPolicies, []).decision, 'GO', 'role permission persistence records the seed policy without changing existing grants or revocations');
   } finally {
     client?.close();
     fs.rmSync(directory, { recursive: true, force: true });

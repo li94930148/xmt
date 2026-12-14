@@ -111,6 +111,16 @@ export default function TopicDetail() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const appStore = useAppStore();
+  const { hasPermission, loading: permissionsLoading, error: permissionsError } = usePermission();
+  const requestedOutlineVersion = searchParams.get('outlineVersion')?.trim() || '';
+  const contentEditRoles = new Set(['admin', 'editor', 'copywriter', 'post_production', 'camera']);
+  const canEditTopicPermission = hasPermission('topic:update');
+  const canEditTopic = Boolean(
+    !requestedOutlineVersion && topic && canEditTopicPermission
+      && (contentEditRoles.has(currentUserRole || '')
+        || Number(topic.creator_id) === currentUserId
+        || Number(topic.assignee_id) === currentUserId),
+  );
   const applyDraft = useCallback((draft: TopicDetailAggregateDraft) => {
     draftRef.current = cloneTopicDetailDraft(draft);
     setTitle(draft.title);
@@ -181,6 +191,7 @@ export default function TopicDetail() {
   const { persistTopicAggregate } = useTopicDetailAggregateSave({
     id,
     currentUserId,
+    canEditTopic,
     currentTopicIdRef,
     topic,
     draftRef,
@@ -207,6 +218,9 @@ export default function TopicDetail() {
   const userDirectoryScope = `${id ?? ''}:${currentUserId ?? ''}:${currentUserRole ?? ''}:${currentAuthToken ?? ''}`;
   const { users, userDirectoryLoadState, loadUserDirectory } = useTopicAssigneeDirectory({
     id, scope: userDirectoryScope, currentTopicIdRef,
+    enabled: !requestedOutlineVersion && Boolean(topic && (
+      canEditTopic || (topic.status === 'pending' && hasPermission('topic:audit'))
+    )),
   });
   const topicStatusRecoveryScope = `${Number(currentUserId) || 0}:${Number(id) || 0}`;
   const topicAuditRecoveryScope = topicStatusRecoveryScope;
@@ -230,18 +244,8 @@ export default function TopicDetail() {
     setTopicSaveRecoveryNotice,
   });
   const styles = useThemeStyles();
-  const { hasPermission, loading: permissionsLoading } = usePermission();
-  const requestedOutlineVersion = searchParams.get('outlineVersion')?.trim() || '';
   const canAudit = !requestedOutlineVersion && hasPermission('topic:audit');
   const auditRequested = searchParams.get('action') === 'audit';
-  const contentEditRoles = new Set(['admin', 'editor', 'copywriter', 'post_production', 'camera']);
-  const canEditTopicPermission = hasPermission('topic:update');
-  const canEditTopic = Boolean(
-    !requestedOutlineVersion && topic && canEditTopicPermission
-      && (contentEditRoles.has(currentUserRole || '')
-        || Number(topic.creator_id) === currentUserId
-        || Number(topic.assignee_id) === currentUserId),
-  );
   const {
     hasTopicManualRuntimeHandle,
     persistTopicManualBridge,
@@ -549,6 +553,19 @@ export default function TopicDetail() {
   }
 
   if (!topic) {
+    if (topicLoadFailure === 'forbidden') {
+      return (
+        <section role="alert" className="mx-auto flex max-w-xl flex-col items-center gap-4 rounded-card border border-studio-border-soft bg-studio-surface p-6 text-center">
+          <p className="text-base font-semibold text-studio-text-primary">你没有权限查看此选题</p>
+          <p className="text-sm text-studio-text-secondary">当前账号无法访问这条记录。你可以返回选题列表查看自己有权限的内容，或联系负责人确认分工。</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <ActionButton type="button" variant="primary" className="min-h-11" onClick={reloadTopicDetail}>重新检查访问权限</ActionButton>
+            <ActionButton type="button" variant="secondary" className="min-h-11" onClick={() => navigate('/topics')}>返回选题列表</ActionButton>
+          </div>
+        </section>
+      );
+    }
+
     if (topicLoadFailure === 'not-found') {
       return (
         <section role="status" className="mx-auto flex max-w-xl flex-col items-center gap-4 rounded-card border border-studio-border-soft bg-studio-surface p-6 text-center">
@@ -576,6 +593,13 @@ export default function TopicDetail() {
   }
 
   const isEditing = editTitle || editDetails || editDescription || editOutline;
+  const topicEditBlockedNotice = !isEditing || canEditTopic
+    ? null
+    : permissionsLoading
+      ? '正在重新确认编辑权限。确认前保存已暂停，当前草稿会保留。'
+      : permissionsError
+        ? '暂时无法确认当前编辑权限；保存已锁定，当前草稿会保留。请重新连接后再试，或联系管理员。'
+        : '编辑权限已被收回；当前草稿已保留，编辑和保存已锁定。请先复制要保留的内容，再取消编辑或联系管理员恢复权限。';
   const canPersistTopicDraft = canSaveTopicDetailDraft(
     topicEditorBranch,
     editOutline,
@@ -625,7 +649,7 @@ export default function TopicDetail() {
                     name="topic-title"
                     type="text"
                     value={title}
-                    disabled={topicSaveRecoveryMode !== 'none'}
+                    readOnly={topicSaveRecoveryMode !== 'none' || !canEditTopic}
                     onChange={(e) => changeTitle(e.target.value)}
                     className={`text-2xl font-bold ${styles.textPrimary} ${styles.bgInput} border border-studio-primary rounded-lg px-3 py-1 focus:outline-none focus:ring-2 focus:ring-studio-primary w-96`}
                     autoFocus
@@ -714,8 +738,9 @@ export default function TopicDetail() {
         <TopicDetailSaveSection
           isEditing={isEditing}
           isAggregateSaving={isAggregateSaving}
-          saveDisabled={isAggregateSaving || topicSaveRecoveryMode !== 'none' || !canPersistTopicDraft}
+          saveDisabled={isAggregateSaving || topicSaveRecoveryMode !== 'none' || !canPersistTopicDraft || !canEditTopic}
           cancelDisabled={topicSaveRecoveryMode !== 'none'}
+          permissionWriteBlockedNotice={topicEditBlockedNotice}
           cancelClassName={`px-4 py-2 ${styles.bgTertiary} ${styles.hoverBg} ${styles.textPrimary} rounded-lg transition-colors flex items-center gap-2`}
           onSave={handleSave}
           onCancel={handleCancel}

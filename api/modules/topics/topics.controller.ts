@@ -67,6 +67,7 @@ function legacyError(res: Response, error: unknown, action: TopicAction) {
   if (error instanceof TopicServiceError) {
     if (error.code === 'TOPIC_NOT_FOUND') return sendNotFound(res, error.message);
     if (error.code === 'TOPIC_FORBIDDEN') return sendError(res, error.message, 403);
+    if (error.code === 'TOPIC_DRAMA_REFERENCED') return sendError(res, error.message, 409);
     if (error.code === 'TOPIC_SUGGESTION_STALE' || error.code === 'TOPIC_STAGE_CONFLICT' || error.code === 'TOPIC_STAGE_NOT_REPAIRABLE') {
       return sendError(res, error.message, 409);
     }
@@ -103,6 +104,13 @@ function v1Error(req: Request, res: Response, error: unknown) {
     if (error.code === 'TOPIC_INVALID_TRANSITION') {
       return sendV1Error(req, res, {
         code: 'INVALID_STATUS',
+        message: error.message,
+        details: { domainCode: error.code },
+      }, 409);
+    }
+    if (error.code === 'TOPIC_DRAMA_REFERENCED') {
+      return sendV1Error(req, res, {
+        code: 'CONFLICT',
         message: error.message,
         details: { domainCode: error.code },
       }, 409);

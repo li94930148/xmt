@@ -216,6 +216,71 @@ test('loads the production, related topic, and exact linked version through read
   assert.deepEqual(modules.notifications, []);
 });
 
+test('keeps a production detail readable when its optional topic association is invalid', async () => {
+  useAuthStore.setState({ user: { id: 74 } as never, token: 'actor-74' });
+  const modules = makeModules();
+  const production = { ...makeProduction(411), topic_id: null } as unknown as Production;
+  modules.workflow.getProductionById.mockResolvedValue(production);
+  modules.workflow.getProductionHistory.mockResolvedValue({ data: [], total: 0, page: 1, limit: 20 });
+  const mounted = mount({ userId: 74, productionId: '411' }, modules);
+
+  let outcome: string | undefined;
+  await act(async () => { outcome = await mounted.state.readData.fetchData(); });
+
+  assert.equal(outcome, 'success');
+  assert.equal(mounted.state.production?.id, 411);
+  assert.equal(mounted.state.topic, null);
+  assert.equal(mounted.state.detailLoadError, '');
+  assert.equal(modules.topics.getTopic.mock.calls.length, 0, 'do not request /topics/null');
+  assert.deepEqual(modules.notifications, [{
+    title: '关联选题编号无效',
+    message: '创作记录已读取，但没有有效的关联选题编号。请检查该记录的选题关联后再执行后续流转。',
+    type: 'warning',
+  }]);
+});
+
+test('skips a non-positive linked topic id that the topic API rejects as an invalid request', async () => {
+  useAuthStore.setState({ user: { id: 76 } as never, token: 'actor-76' });
+  const modules = makeModules();
+  const production = { ...makeProduction(413), topic_id: -1 } as unknown as Production;
+  modules.workflow.getProductionById.mockResolvedValue(production);
+  modules.workflow.getProductionHistory.mockResolvedValue({ data: [], total: 0, page: 1, limit: 20 });
+  const mounted = mount({ userId: 76, productionId: '413' }, modules);
+
+  let outcome: string | undefined;
+  await act(async () => { outcome = await mounted.state.readData.fetchData(); });
+
+  assert.equal(outcome, 'success');
+  assert.equal(mounted.state.production?.id, 413);
+  assert.equal(mounted.state.topic, null);
+  assert.equal(mounted.state.detailLoadError, '');
+  assert.equal(modules.topics.getTopic.mock.calls.length, 0, 'do not request /topics/-1');
+  assert.equal(modules.notifications[0]?.title, '关联选题编号无效');
+  assert.equal(modules.workflow.getProductionHistory.mock.calls.length, 1);
+});
+
+test('keeps a production detail readable when the linked topic lookup fails', async () => {
+  useAuthStore.setState({ user: { id: 75 } as never, token: 'actor-75' });
+  const modules = makeModules();
+  const production = makeProduction(412);
+  modules.workflow.getProductionById.mockResolvedValue(production);
+  modules.workflow.getProductionHistory.mockResolvedValue({ data: [], total: 0, page: 1, limit: 20 });
+  modules.topics.getTopic.mockRejectedValue(new Error('请求参数不合法'));
+  const mounted = mount({ userId: 75, productionId: '412' }, modules);
+
+  let outcome: string | undefined;
+  await act(async () => { outcome = await mounted.state.readData.fetchData(); });
+
+  assert.equal(outcome, 'success');
+  assert.equal(mounted.state.production?.id, 412);
+  assert.equal(mounted.state.topic, null);
+  assert.equal(mounted.state.detailLoadError, '');
+  assert.equal(modules.topics.getTopic.mock.calls[0]?.[0], 910);
+  assert.equal(modules.notifications.length, 1);
+  assert.equal(modules.notifications[0]?.title, '关联选题暂不可用');
+  assert.equal(modules.notifications[0]?.type, 'warning');
+});
+
 test('A to B to A account switches invalidate an old detail read and its recovery finalizer', async () => {
   useAuthStore.setState({ user: { id: 72 } as never, token: 'actor-72' });
   const modules = makeModules();

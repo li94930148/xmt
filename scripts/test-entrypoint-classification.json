@@ -7,14 +7,14 @@
         "namePrefix": "test:",
         "commandPrefix": "vitest run --config vitest.config.ts"
       },
-      "expectedCount": 264,
+      "expectedCount": 265,
       "category": "vitest-core",
       "execution": {
         "mode": "workflow",
         "job": "core-security-contract",
         "via": "test:coverage"
       },
-      "expectedNameSetSha256": "4c604e5a3c371eabb6c63f5a20518340ec09dbae0ee42b6240f42c3d63d501fe"
+      "expectedNameSetSha256": "c9c8b35306e86fede225578dd4c303ac4b2fd73070bb5c25251833ccc1e9a8d9"
     },
     {
       "id": "browser-specs",
@@ -256,6 +256,45 @@
         "requires": [
           "Node TSX runtime",
           "Loopback binding and writable temporary directory"
+        ]
+      }
+    },
+    {
+      "name": "test:drama-foundation-migration",
+      "category": "integration",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Standalone migration contract uses an in-memory SQLite database and is not included in the shared Vitest runner.",
+        "requires": [
+          "Node TSX runtime",
+          "SQLite-compatible libsql client"
+        ]
+      }
+    },
+    {
+      "name": "test:drama-projects-http",
+      "category": "integration",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Real HTTP contract uses a temporary SQLite database and a 127.0.0.1 server; it is isolated from production services.",
+        "requires": [
+          "Node TSX runtime",
+          "Loopback binding and writable temporary directory"
+        ]
+      }
+    },
+    {
+      "name": "test:drama-storyboard-migration",
+      "category": "integration",
+      "execution": {
+        "mode": "manual",
+        "owner": "developer",
+        "reason": "Standalone migration contract uses an in-memory SQLite-compatible database and is not included in the shared Vitest runner.",
+        "requires": [
+          "Node TSX runtime",
+          "SQLite-compatible libsql client"
         ]
       }
     },

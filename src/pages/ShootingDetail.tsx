@@ -25,11 +25,19 @@ import { usePermission } from '../hooks/usePermission';
 import LoadingState from '../components/common/LoadingState';
 import { useShootingDetailStatusWorkflow, type ShootingDetailData } from './useShootingDetailStatusWorkflow';
 import { useShootingDetailScriptSaveWorkflow } from './useShootingDetailScriptSaveWorkflow';
+import { classifyShootingDetailReadFailure } from './shootingDetailReadState';
 
 const ContentEditor = lazy(() => import('../components/ContentEditor'));
 const EditorLeaveFailureDialog = lazy(() => import('../components/editor/EditorLeaveFailureDialog'));
 const SanitizedTopicHtml = lazy(() => import('../components/topic/SanitizedTopicHtml'));
 const loadShootingWorkflowApi = () => import('../api/workflow');
+
+type ShootingScriptEditBaseline = {
+  shootingId: number;
+  content: string;
+  sourceProductionId: number | null;
+  sourceVersion: string | null;
+};
 
 const WORKFLOW_STEPS = [
   { key: 'topic', label: '选题提交', icon: FileText },
@@ -52,6 +60,11 @@ export default function ShootingDetail() {
 
   const [shooting, setShooting] = useState<ShootingDetailData | null>(null);
   const [loading, setLoading] = useState(true);
+  const [detailReadFailure, setDetailReadFailure] = useState<{
+    recordId: string;
+    failure: ReturnType<typeof classifyShootingDetailReadFailure>;
+  } | null>(null);
+  const [detailReadRetrySequence, setDetailReadRetrySequence] = useState(0);
   const detailRequestSequenceRef = useRef(0);
   const scriptVersionRequestSequenceRef = useRef(0);
   const hasLocalScript = shooting?.script_content !== null && shooting?.script_content !== undefined;
@@ -69,6 +82,9 @@ export default function ShootingDetail() {
 
   // 剧本编辑状态
   const [scriptContent, setScriptContent] = useState('');
+  const [scriptBaselineConflict, setScriptBaselineConflict] = useState(false);
+  const scriptEditBaselineRef = useRef<ShootingScriptEditBaseline | null>(null);
+  const scriptBaselineConflictRef = useRef(false);
   const [scriptVersions, setScriptVersions] = useState<WorkflowDocumentVersion[]>([]);
   const [openScriptPreviewIds, setOpenScriptPreviewIds] = useState<Set<number>>(() => new Set());
   const [scriptVersionsLoading, setScriptVersionsLoading] = useState(false);
@@ -229,12 +245,18 @@ export default function ShootingDetail() {
     navigate(to, { state: { mobileReturnTo: `/shooting/${id}` } });
   }, [id, navigate]);
 
+  const retryShootingDetailRead = useCallback(() => {
+    setDetailReadFailure((current) => current?.recordId === id ? null : current);
+    setDetailReadRetrySequence((current) => current + 1);
+  }, [id]);
+
   useEffect(() => {
     const requestId = ++detailRequestSequenceRef.current;
     scriptVersionRequestSequenceRef.current += 1;
     const fetchData = async () => {
       setLoading(true);
       setShooting(null);
+      setDetailReadFailure((current) => current?.recordId === id ? null : current);
       setScriptVersions([]);
       setOpenScriptPreviewIds(new Set());
       setScriptVersionsLoading(false);
@@ -257,14 +279,27 @@ export default function ShootingDetail() {
 
         // 初始化剧本内容：优先使用本地编辑版，其次使用创作管理审核通过的内容
         const content = result.script_content ?? result.production?.content ?? result.production?.content_markdown ?? '';
+        const source = workflowScriptSourceReference(
+          result.script_content,
+          { id: result.script_source_production_id, version: result.script_source_version },
+          result.production,
+        );
+        scriptEditBaselineRef.current = {
+          shootingId: result.id,
+          content,
+          sourceProductionId: source.script_source_production_id ?? null,
+          sourceVersion: source.script_source_version ?? null,
+        };
+        scriptBaselineConflictRef.current = false;
+        setScriptBaselineConflict(false);
         if (scriptRecovery.kind === 'missing') setScriptContent(content);
       } catch (error) {
         if (requestId === detailRequestSequenceRef.current && Number(currentShootingIdRef.current) === Number(id)) {
-          const hasStatusRecovery = restoreStatusAfterDetailFailure(error, Number(id));
-          const scriptRecovery = restoreForLoadedDetail(Number(id));
-          if (!hasStatusRecovery && scriptRecovery.kind !== 'ready') {
-            addNotification({ title: '获取数据失败', message: getUserFacingErrorMessage(error, '暂时无法读取成片详情，请稍后重试。'), type: 'error' });
-          }
+          setDetailReadFailure({ recordId: id!, failure: classifyShootingDetailReadFailure(error) });
+          restoreStatusAfterDetailFailure(error, Number(id));
+          restoreForLoadedDetail(Number(id));
+          // The in-page read state is the accessible error announcement. Recovery receipts
+          // remain the first screen shown when an uncertain write must be reconciled.
         }
       } finally {
         if (requestId === detailRequestSequenceRef.current && Number(currentShootingIdRef.current) === Number(id)) setLoading(false);
@@ -276,7 +311,7 @@ export default function ShootingDetail() {
       detailRequestSequenceRef.current += 1;
       scriptVersionRequestSequenceRef.current += 1;
     };
-  }, [addNotification, id, loadScriptVersions, restoreForLoadedDetail, restoreStatusAfterDetailFailure, restoreStatusForLoadedDetail]);
+  }, [detailReadRetrySequence, id, loadScriptVersions, restoreForLoadedDetail, restoreStatusAfterDetailFailure, restoreStatusForLoadedDetail]);
 
   const shootingEditorAdapter = useMemo(() => {
     if (!shooting) return undefined;
@@ -296,6 +331,11 @@ export default function ShootingDetail() {
         if (recoveryStorageReadBlocked) throw new Error('成片恢复记录暂时无法读取，请重新核对后再保存剧本。');
         if (pendingStatusVerification) throw new Error('成片状态仍待核实，确认服务器状态前不能保存剧本。');
         if (hasPendingScriptSaveForCurrentRecord) throw new Error('剧本版本结果仍待核实，确认服务器状态前不能保存剧本。');
+        if (scriptBaselineConflictRef.current) throw new Error('成片剧本基线冲突尚未处理，自动保存已暂停。');
+        const baseline = scriptEditBaselineRef.current;
+        if (!baseline || baseline.shootingId !== shooting.id || Number(currentShootingIdRef.current) !== shooting.id) {
+          throw new Error('成片详情基线与当前记录不一致；本次没有提交剧本。');
+        }
         const saveSequence = ++archiveSyncSaveSequenceRef.current;
         const source = workflowScriptSourceReference(
           shooting.script_content,
@@ -303,7 +343,34 @@ export default function ShootingDetail() {
           shooting.production,
         );
         const { updateShooting } = await loadShootingWorkflowApi();
-        const result = await updateShooting(shooting.id, { script_content: content, ...source });
+        let result: Awaited<ReturnType<typeof updateShooting>>;
+        try {
+          result = await updateShooting(shooting.id, {
+            script_content: content,
+            expected_content: baseline.content,
+            expected_source_production_id: baseline.sourceProductionId,
+            expected_source_version: baseline.sourceVersion,
+            ...source,
+          });
+        } catch (error) {
+          const status = (error as { status?: unknown } | null)?.status;
+          if (status === 409) {
+            scriptBaselineConflictRef.current = true;
+            setScriptBaselineConflict(true);
+            addNotification({
+              title: '成片剧本基线冲突',
+              message: '服务器中的剧本或来源已变化。本机草稿仍保留，自动保存已暂停；请先复制草稿，再刷新核对最新记录。',
+              type: 'warning',
+            });
+          }
+          throw error;
+        }
+        scriptEditBaselineRef.current = {
+          shootingId: shooting.id,
+          content,
+          sourceProductionId: source.script_source_production_id ?? null,
+          sourceVersion: source.script_source_version ?? null,
+        };
         if (saveSequence === archiveSyncSaveSequenceRef.current) {
           setArchiveSyncPending(result.archiveSync === 'pending');
         }
@@ -431,10 +498,38 @@ export default function ShootingDetail() {
         </section>
       );
     }
+    const readFailure = detailReadFailure && detailReadFailure.recordId === id ? detailReadFailure.failure : null;
+    if (!readFailure) {
+      return <LoadingState type="inline" text="正在加载拍摄计划…" className="flex h-64 w-full justify-center" />;
+    }
+    if (readFailure.kind === 'not_found') {
+      return (
+        <div role="alert" className="flex h-64 items-center justify-center">
+          <p className="text-studio-text-muted">成片制作记录不存在。{readFailure.message}</p>
+        </div>
+      );
+    }
+    if (readFailure.kind === 'forbidden') {
+      return (
+        <section role="alert" className="mx-auto flex min-h-64 max-w-2xl flex-col items-center justify-center gap-2 p-6 text-center">
+          <h1 className="text-lg font-semibold text-studio-text-primary">无权查看成片详情</h1>
+          <p className="text-sm text-studio-text-muted">{readFailure.message}</p>
+        </section>
+      );
+    }
+    const isTemporary = readFailure.kind === 'temporary';
     return (
-      <div className="flex items-center justify-center h-64">
-        <p className="text-studio-text-muted">成片制作记录不存在</p>
-      </div>
+      <section role="alert" aria-live="polite" className="mx-auto flex min-h-64 max-w-2xl flex-col items-center justify-center gap-3 p-6 text-center">
+        <h1 className="text-lg font-semibold text-studio-text-primary">
+          {isTemporary ? '暂时无法读取成片详情' : '成片详情读取失败'}
+        </h1>
+        <p className="text-sm text-studio-text-muted">{readFailure.message}</p>
+        {isTemporary && (
+          <ActionButton type="button" variant="primary" onClick={retryShootingDetailRead}>
+            重新读取成片详情
+          </ActionButton>
+        )}
+      </section>
     );
   }
 
@@ -449,6 +544,12 @@ export default function ShootingDetail() {
             <p className="mt-1">为避免重复提交，剧本编辑、版本保存、状态更新和归档同步已暂停。重新读取恢复记录后再继续。</p>
           </div>
           <ActionButton type="button" variant="secondary" onClick={() => window.location.reload()} className="min-h-10 shrink-0 px-3 py-2 text-xs">重新读取恢复记录</ActionButton>
+        </section>
+      )}
+      {scriptBaselineConflict && (
+        <section role="alert" aria-live="polite" data-testid="shooting-script-baseline-conflict" className="rounded-xl border border-studio-border-soft bg-studio-amber-soft px-4 py-3 text-sm text-studio-amber-contrast">
+          <p className="font-medium">成片剧本已在服务器更新</p>
+          <p className="mt-1">当前编辑器仍保留本机草稿，自动保存和版本提交已暂停。请先复制草稿，再刷新页面核对最新内容。</p>
         </section>
       )}
       <div className={`shrink-0 border-b ${styles.border} px-3 py-2`}>
@@ -497,10 +598,10 @@ export default function ShootingDetail() {
           <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto sm:shrink-0">
             {hasPermission('workflow:shooting') && (
               <>
-                <ActionButton type="button" disabled={recoveryStorageReadBlocked || Boolean(pendingStatusVerification) || hasPendingScriptSaveForCurrentRecord || savingScriptVersion || syncStatus === 'conflicted'} onClick={() => void handleSaveScriptVersion('minor')} className="min-h-10 px-3 py-2 text-xs">
+                <ActionButton type="button" disabled={recoveryStorageReadBlocked || Boolean(pendingStatusVerification) || hasPendingScriptSaveForCurrentRecord || savingScriptVersion || scriptBaselineConflict || syncStatus === 'conflicted'} onClick={() => void handleSaveScriptVersion('minor')} className="min-h-10 px-3 py-2 text-xs">
                   {savingScriptVersion ? '保存中…' : '小版本保存'}
                 </ActionButton>
-                <ActionButton type="button" variant="primary" disabled={recoveryStorageReadBlocked || Boolean(pendingStatusVerification) || hasPendingScriptSaveForCurrentRecord || savingScriptVersion || syncStatus === 'conflicted'} onClick={() => void handleSaveScriptVersion('major')} className="min-h-10 px-3 py-2 text-xs">
+                <ActionButton type="button" variant="primary" disabled={recoveryStorageReadBlocked || Boolean(pendingStatusVerification) || hasPendingScriptSaveForCurrentRecord || savingScriptVersion || scriptBaselineConflict || syncStatus === 'conflicted'} onClick={() => void handleSaveScriptVersion('major')} className="min-h-10 px-3 py-2 text-xs">
                   大版本保存
                 </ActionButton>
               </>

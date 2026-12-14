@@ -8,12 +8,14 @@ type TopicAssigneeDirectoryOptions = {
   id: string | undefined;
   scope: string;
   currentTopicIdRef: MutableRefObject<string | undefined>;
+  enabled?: boolean;
 };
 
 export default function useTopicAssigneeDirectory({
   id,
   scope,
   currentTopicIdRef,
+  enabled = true,
 }: TopicAssigneeDirectoryOptions) {
   const [users, setUsers] = useState<AssignableTopicUser[]>([]);
   const [userDirectoryLoadState, setUserDirectoryLoadState] = useState<TopicAssigneeDirectoryLoadState>('loading');
@@ -22,6 +24,7 @@ export default function useTopicAssigneeDirectory({
   scopeRef.current = scope;
 
   const loadUserDirectory = useCallback(async (requestScope = scope) => {
+    if (!enabled) return;
     const requestId = ++requestSequenceRef.current;
     const requestedTopicId = Number(id);
     setUserDirectoryLoadState('loading');
@@ -38,13 +41,17 @@ export default function useTopicAssigneeDirectory({
         || Number(currentTopicIdRef.current) !== requestedTopicId) return;
       setUserDirectoryLoadState('error');
     }
-  }, [currentTopicIdRef, id, scope]);
+  }, [currentTopicIdRef, enabled, id, scope]);
 
   useEffect(() => {
     setUsers([]);
+    if (!enabled) {
+      setUserDirectoryLoadState('ready');
+      return () => { requestSequenceRef.current += 1; };
+    }
     void loadUserDirectory(scope);
     return () => { requestSequenceRef.current += 1; };
-  }, [loadUserDirectory, scope]);
+  }, [enabled, loadUserDirectory, scope]);
 
   return { users, userDirectoryLoadState, loadUserDirectory };
 }

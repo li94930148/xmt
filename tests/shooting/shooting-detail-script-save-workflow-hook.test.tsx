@@ -215,7 +215,15 @@ test('flushes the collaborative editor, writes a recovery marker before the vers
 
   assert.ok(markerAtWrite, 'the session recovery marker exists before updateShooting begins');
   assert.equal(apiMocks.updateShooting.mock.calls.length, 1);
-  assert.equal(apiMocks.updateShooting.mock.calls[0]?.[1].version_action, 'minor');
+  assert.deepEqual(apiMocks.updateShooting.mock.calls[0]?.[1], {
+    script_content: '待保存的新成片剧本',
+    expected_content: '原始成片剧本',
+    expected_source_production_id: 73,
+    expected_source_version: 'v2.1',
+    version_action: 'minor',
+    script_source_production_id: 73,
+    script_source_version: 'v2.1',
+  });
   assert.equal(sessionStorage.getItem('xmt:shooting-script-save-pending:v1:user:41:shooting:301'), null);
   assert.equal(current!.workflow.savingScriptVersion, false);
   assert.equal(current!.shooting.published_archive_script_sync_pending, undefined);
@@ -291,6 +299,22 @@ test('keeps the draft and unlocks only after read-back confirms no server change
   assert.equal(current!.scriptContent, '待保存的新成片剧本');
   assert.equal(current!.workflow.hasPendingScriptSaveForCurrentRecord, false);
   assert.equal(notifications.mock.calls.at(-1)?.[0].title, '剧本版本尚未保存');
+});
+
+test('retains the draft and does not retry a definitive baseline conflict', async () => {
+  await mount();
+  apiMocks.getShootingById.mockResolvedValue(detail() as never);
+  apiMocks.getShootingScriptVersions.mockResolvedValue([]);
+  apiMocks.updateShooting.mockRejectedValueOnce(Object.assign(new Error('基线冲突'), { status: 409 }));
+
+  const result = await act(async () => current!.workflow.handleSaveScriptVersion('minor'));
+
+  assert.equal(result, false);
+  assert.equal(apiMocks.updateShooting.mock.calls.length, 1);
+  assert.equal(current!.scriptContent, '待保存的新成片剧本');
+  assert.equal(current!.workflow.hasPendingScriptSaveForCurrentRecord, false);
+  assert.equal(sessionStorage.getItem('xmt:shooting-script-save-pending:v1:user:41:shooting:301'), null);
+  assert.equal(notifications.mock.calls.at(-1)?.[0].title, '版本保存未生效');
 });
 
 test('ignores a delayed baseline read after an A to B to A account switch before React renders', async () => {

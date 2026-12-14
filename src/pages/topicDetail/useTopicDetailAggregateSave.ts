@@ -35,6 +35,7 @@ type Notification = {
 type TopicDetailAggregateSaveOptions = {
   id: string | undefined;
   currentUserId: number | undefined;
+  canEditTopic: boolean;
   currentTopicIdRef: MutableRefObject<string | undefined>;
   topic: Topic | null;
   draftRef: MutableRefObject<TopicDetailAggregateDraft>;
@@ -62,6 +63,7 @@ type TopicDetailAggregateSaveOptions = {
 export default function useTopicDetailAggregateSave({
   id,
   currentUserId,
+  canEditTopic,
   currentTopicIdRef,
   topic,
   draftRef,
@@ -95,6 +97,11 @@ export default function useTopicDetailAggregateSave({
     const requestedTopicId = Number(id);
     const retryScopeKey = `${Number(currentUserId) || 0}:${requestedTopicId}`;
     return aggregateSaveGateRef.current.run(async () => {
+      if (!canEditTopic) {
+        const message = '当前编辑权限未确认或已变更。本次没有提交，当前修改仍保留。';
+        setTopicSaveRecoveryNotice(message);
+        throw new Error(message);
+      }
       if (topicSaveRecoveryModeRef.current !== 'none' && !retryingTopicSaveRef.current.has(retryScopeKey)) {
         const message = '请先核实上一次保存结果；核实前不会再次提交。';
         setTopicSaveRecoveryNotice(message);
@@ -275,6 +282,7 @@ export default function useTopicDetailAggregateSave({
     aggregateRevisionRef,
     applyDraft,
     baselineDraftRef,
+    canEditTopic,
     currentTopicIdRef,
     currentUserId,
     draftRef,

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import { createPublishing, getPublishingCreateStatus } from '../../api';
 import { getUserFacingErrorMessage } from '../../lib/userFacingError';
+import { getTopicAssociationPermissionMessage } from '../../lib/topicAssociation';
 import { useAppStore } from '../../store';
 import {
   loadPendingPublishingCreateVerification,
@@ -168,7 +169,12 @@ export function usePublishingCreateRecovery({
             comments: pending.payload.comments == null ? '' : String(pending.payload.comments),
           });
           setShowCreateModal(true);
-          addNotification({ title: '创建失败', message: getUserFacingErrorMessage(error, '发布记录创建失败，请检查后重试。'), type: 'error' });
+          const associationMessage = getTopicAssociationPermissionMessage(error);
+          addNotification({
+            title: associationMessage ? '无权关联此选题' : '创建失败',
+            message: associationMessage ?? getUserFacingErrorMessage(error, '发布记录创建失败，请检查后重试。'),
+            type: 'error',
+          });
         } else {
           await resolvePendingPublishingCreate(checking);
         }

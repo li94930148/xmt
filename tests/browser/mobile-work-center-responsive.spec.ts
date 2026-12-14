@@ -17,6 +17,7 @@ const mcpTopicCreateRecoveryFixtureMode = process.argv.includes('--mcp-topic-cre
 const mcpMobileDailyErrorFixtureMode = process.argv.includes('--mcp-mobile-daily-error-fixture');
 const mcpProfileRecoveryFixtureMode = process.argv.includes('--mcp-profile-recovery-fixture');
 const mcpMobileTopicStatusRecoveryFixtureMode = process.argv.includes('--mcp-mobile-topic-status-recovery-fixture');
+const mobileTopicAuditAssigneeTestMode = process.argv.includes('--mobile-topic-audit-assignee-test');
 const mcpFixtureMode = process.argv.includes('--mcp-fixture') || mcpMessageReadAllFixtureMode || mcpMessageLoadingFixtureMode || mcpMobileLoadingStatusesFixtureMode || mcpTopicLoadingFixtureMode || mcpTouchTargetFixtureMode || mcpContentLabFixtureMode || mcpTopicCreateRecoveryFixtureMode || mcpMobileDailyErrorFixtureMode || mcpProfileRecoveryFixtureMode || mcpMobileTopicStatusRecoveryFixtureMode;
 const mobileViewportFilter = process.env.XMT_MOBILE_WORK_CENTER_WIDTH;
 const mobileResponsiveWidths = mobileViewportFilter ? [Number(mobileViewportFilter)] : [320, 390];
@@ -115,7 +116,8 @@ let auditableTopic = {
   title: '待审核的移动选题',
   status: 'pending',
   creator_id: 1,
-  assignee_id: null,
+  assignee_id: 44,
+  assignee_name: '现任负责人',
 };
 const stageRepairTopic = {
   ...linkedTopic,
@@ -255,6 +257,7 @@ let profileChangeOnNextRead: Partial<typeof user> | null = null;
 let topicUpdateAttempts = 0;
 let topicAuditAttempts = 0;
 const topicAuditComments: string[] = [];
+const topicAuditPayloads: Array<Record<string, unknown>> = [];
 function createDailyReport() {
   return {
     id: 780,
@@ -554,18 +557,33 @@ fixtureApi.use('/api', async (request, response) => {
     editableTopic = { ...editableTopic, ...request.body };
     return response.json({ message: '选题更新成功' });
   }
+  if (request.path === `/topics/${auditableTopic.id}/assignable-users` && request.method === 'GET') {
+    return response.json({ success: true, data: [
+      { id: 77, name: '新指派负责人', role: 'member', enabled: true },
+    ] });
+  }
   if (request.path === `/topics/${auditableTopic.id}/audit` && request.method === 'POST') {
     mobileBoardAuditAttempts += 1;
     topicAuditAttempts += 1;
+    topicAuditPayloads.push({ ...request.body });
     topicAuditComments.push(String(request.body?.comment ?? ''));
+    const applyAudit = () => {
+      const assigneeId = Number(request.body?.assignee_id);
+      const selectedAssignee = assigneeId === 77 ? { id: 77, name: '新指派负责人' } : null;
+      auditableTopic = {
+        ...auditableTopic,
+        status: request.body?.status,
+        ...(selectedAssignee ? { assignee_id: selectedAssignee.id, assignee_name: selectedAssignee.name } : {}),
+      };
+    };
     if (loseNextMobileBoardAuditResponse) {
       loseNextMobileBoardAuditResponse = false;
-      auditableTopic = { ...auditableTopic, status: request.body?.status };
+      applyAudit();
       failNextMobileBoardAuditRead = true;
       return response.status(503).json({ message: '模拟审核已提交但响应丢失' });
     }
     if (topicAuditAttempts === 1) return response.status(503).json({ message: '审核服务暂不可用，请稍后重试' });
-    auditableTopic = { ...auditableTopic, status: request.body?.status };
+    applyAudit();
     return response.json({ message: '选题审核成功' });
   }
   if (request.path === `/topics/${auditableTopic.id}` && request.method === 'GET' && failNextMobileBoardAuditRead) {
@@ -1322,9 +1340,10 @@ if (mcpFixtureMode) {
     mobileTopicStatusRecoveryReads = 0;
     failNextMobileTopicStatusRecoveryRead = false;
     loseNextMobileTopicStatusRecoveryResponse = true;
-    auditableTopic = { ...auditableTopic, status: 'pending' };
+    auditableTopic = { ...auditableTopic, status: 'pending', assignee_id: 44, assignee_name: '现任负责人' };
     topicAuditAttempts = 0;
     topicAuditComments.length = 0;
+    topicAuditPayloads.length = 0;
     mobileBoardAuditAttempts = 0;
     failNextMobileBoardAuditRead = false;
     loseNextMobileBoardAuditResponse = true;
@@ -1427,6 +1446,57 @@ async function assertMobileLayout(page: Page, width: number, screenshotName: str
 }
 
 try {
+  if (mobileTopicAuditAssigneeTestMode) {
+    const topicAuditor = { ...user, id: 6, username: 'mobile-topic-auditor', name: '独立审核验收', role: 'director' };
+    fixtureUser = topicAuditor;
+    fixturePermissions = ['topic:audit'];
+    auditableTopic = { ...auditableTopic, status: 'pending', assignee_id: 44, assignee_name: '现任负责人' };
+    topicAuditAttempts = 1;
+    topicAuditComments.length = 0;
+    topicAuditPayloads.length = 0;
+    mobileBoardAuditAttempts = 0;
+    failNextMobileBoardAuditRead = false;
+    loseNextMobileBoardAuditResponse = false;
+    const { context, page, errors } = await openMobilePage(390, topicAuditor);
+    try {
+      await page.goto(`${baseUrl}/topics/${auditableTopic.id}`, { waitUntil: 'domcontentloaded' });
+      await page.getByRole('textbox', { name: '选题标题' }).waitFor();
+      await page.getByRole('button', { name: '开始审核' }).click();
+      const assigneeSelect = page.locator('#mobile-topic-audit-assignee');
+      await page.waitForFunction(() => {
+        const select = document.querySelector<HTMLSelectElement>('#mobile-topic-audit-assignee');
+        return Boolean(select && !select.disabled && Array.from(select.options).some((option) => option.value === '77'));
+      });
+      assert.equal(await assigneeSelect.inputValue(), '', 'assignment is optional and defaults to keeping the current assignee');
+      await page.getByText('当前负责人：现任负责人', { exact: true }).waitFor();
+      await assertMobileLayout(page, 390, 'mobile-topic-audit-assignee');
+      const approveWithoutReassignment = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/api/topics/${auditableTopic.id}/audit`) && response.status() === 200);
+      await page.getByRole('button', { name: '确认通过选题' }).click();
+      await approveWithoutReassignment;
+      assert.equal(Object.hasOwn(topicAuditPayloads.at(-1) ?? {}, 'assignee_id'), false, 'blank optional assignment omits assignee_id from the audit request');
+      assert.equal(auditableTopic.assignee_name, '现任负责人', 'approving without reassignment preserves the current assignee');
+
+      auditableTopic = { ...auditableTopic, status: 'pending' };
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.getByRole('textbox', { name: '选题标题' }).waitFor();
+      await page.getByRole('button', { name: '开始审核' }).click();
+      await page.waitForFunction(() => {
+        const select = document.querySelector<HTMLSelectElement>('#mobile-topic-audit-assignee');
+        return Boolean(select && !select.disabled && Array.from(select.options).some((option) => option.value === '77'));
+      });
+      await assigneeSelect.selectOption('77');
+      const approveWithReassignment = page.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/api/topics/${auditableTopic.id}/audit`) && response.status() === 200);
+      await page.getByRole('button', { name: '确认通过选题' }).click();
+      await approveWithReassignment;
+      assert.equal(topicAuditPayloads.at(-1)?.assignee_id, 77, 'selected optional assignee is included in the audit request');
+      assert.equal(auditableTopic.assignee_name, '新指派负责人', 'successful reassignment persists the selected assignee');
+      await page.getByText('新指派负责人', { exact: true }).waitFor();
+      assert.deepEqual(errors, [], errors.join('\n'));
+    } finally {
+      await context.close();
+    }
+    console.log('Mobile topic audit assignee browser test passed at 390px: optional assignment, retained current assignee, and persisted assignee echo.');
+  } else {
   for (const theme of ['light', 'dark'] as const) {
     const { context, page, errors } = await openMobilePage(390, user, theme);
     try {
@@ -3449,9 +3519,10 @@ try {
     mobileTopicStatusRecoveryReads = 0;
     failNextMobileTopicStatusRecoveryRead = false;
     loseNextMobileTopicStatusRecoveryResponse = false;
-    auditableTopic = { ...auditableTopic, status: 'pending' };
+    auditableTopic = { ...auditableTopic, status: 'pending', assignee_id: 44, assignee_name: '现任负责人' };
     topicAuditAttempts = 0;
     topicAuditComments.length = 0;
+    topicAuditPayloads.length = 0;
     mobileBoardAuditAttempts = 0;
     failNextMobileBoardAuditRead = false;
     loseNextMobileBoardAuditResponse = false;
@@ -3503,6 +3574,34 @@ try {
     assert.equal(await reloadedTitle.inputValue(), auditableTopic.title, 'reload restores the persisted topic title');
     await auditorPage.getByText('已驳回', { exact: true }).waitFor();
     assert.deepEqual(topicAuditComments, [comment, comment], 'reload does not repeat the committed audit mutation');
+
+    auditableTopic = { ...auditableTopic, status: 'pending', assignee_id: 44, assignee_name: '现任负责人' };
+    await auditorPage.reload({ waitUntil: 'domcontentloaded' });
+    await auditorPage.getByRole('textbox', { name: '选题标题' }).waitFor();
+    await auditorPage.getByRole('button', { name: '开始审核' }).click();
+    await auditorPage.waitForFunction(() => {
+      const select = document.querySelector<HTMLSelectElement>('#mobile-topic-audit-assignee');
+      return Boolean(select && !select.disabled && Array.from(select.options).some((option) => option.value === '77'));
+    });
+    assert.equal(await auditorPage.locator('#mobile-topic-audit-assignee').inputValue(), '', 'assignment is optional and defaults to keeping the current assignee');
+    await auditorPage.getByText('当前负责人：现任负责人', { exact: true }).waitFor();
+    const approveWithoutReassignment = auditorPage.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/api/topics/${auditableTopic.id}/audit`) && response.status() === 200);
+    await auditorPage.getByRole('button', { name: '确认通过选题' }).click();
+    await approveWithoutReassignment;
+    assert.equal(Object.hasOwn(topicAuditPayloads.at(-1) ?? {}, 'assignee_id'), false, 'blank optional assignment omits assignee_id from the audit request');
+    assert.equal(auditableTopic.assignee_name, '现任负责人', 'approving without reassignment preserves the current assignee');
+
+    auditableTopic = { ...auditableTopic, status: 'pending' };
+    await auditorPage.reload({ waitUntil: 'domcontentloaded' });
+    await auditorPage.getByRole('textbox', { name: '选题标题' }).waitFor();
+    await auditorPage.getByRole('button', { name: '开始审核' }).click();
+    await auditorPage.locator('#mobile-topic-audit-assignee').selectOption('77');
+    const approveWithReassignment = auditorPage.waitForResponse((response) => response.request().method() === 'POST' && response.url().endsWith(`/api/topics/${auditableTopic.id}/audit`) && response.status() === 200);
+    await auditorPage.getByRole('button', { name: '确认通过选题' }).click();
+    await approveWithReassignment;
+    assert.equal(topicAuditPayloads.at(-1)?.assignee_id, 77, 'selected optional assignee is included in the audit request');
+    assert.equal(auditableTopic.assignee_name, '新指派负责人', 'successful reassignment persists the selected assignee');
+    await auditorPage.getByText('新指派负责人', { exact: true }).waitFor();
     assert.deepEqual(auditorErrors, [], auditorErrors.join('\n'));
   } finally {
     await auditorContext.close();
@@ -6829,6 +6928,7 @@ try {
     assert.deepEqual(desktopTopicDimensionErrors, [], desktopTopicDimensionErrors.join('\n'));
   } finally {
     await desktopTopicDimensionContext.close();
+  }
   }
 } finally {
   await browser.close();

@@ -3,6 +3,7 @@ import PageHeading from '@/components/common/PageHeading';
 import { createPortal } from 'react-dom';
 import { useThemeStyles } from '../hooks/useThemeStyles';
 import { usePermission } from '../hooks/usePermission';
+import { notifyPermissionDataChanged } from '../hooks/permission-session';
 import { useAppStore, useAuthStore } from '../store';
 import { emitClientLog, safeClientErrorClass } from '../observability/client-logger';
 import {
@@ -25,6 +26,7 @@ import {
 import type { Permission, Role } from './permission-management/roleRecoveryTypes';
 import { useRoleRecoveryActorScope } from './permission-management/useRoleRecoveryActorScope';
 import { getApiErrorMessage, unwrapApiResponse } from '../api/response';
+import RoleContentScopeSummary from './permission-management/RoleContentScopeSummary';
 
 async function getResponseMessage(response: Response, fallback: string) {
   try {
@@ -236,6 +238,7 @@ export default function PermissionManagement() {
       }
 
       clearRoleRecoveryMarker(roleRecoveryStorageKey(authUserId));
+      notifyPermissionDataChanged();
       addNotification({ title: '创建成功', message: '服务器已确认角色创建', type: 'success' });
       setShowCreateForm(false);
       setFormData({ code: '', name: '', description: '', permission_ids: [] });
@@ -291,6 +294,7 @@ export default function PermissionManagement() {
         && observedPermissionIds.every((id, index) => id === expectedPermissionIds[index]);
       if (matches) {
         if (authUserId) clearRoleRecoveryMarker(roleRecoveryStorageKey(authUserId));
+        notifyPermissionDataChanged();
         setPendingRoleCreateVerification(null);
         setShowCreateForm(false);
         setFormData({ code: '', name: '', description: '', permission_ids: [] });
@@ -426,6 +430,7 @@ export default function PermissionManagement() {
       }
 
       clearRoleRecoveryMarker(roleUpdateRecoveryStorageKey(authUserId));
+      notifyPermissionDataChanged();
       addNotification({ title: '更新成功', message: '服务器已确认角色更新', type: 'success' });
       setEditingRole(null);
       setFormData({ code: '', name: '', description: '', permission_ids: [] });
@@ -489,6 +494,7 @@ export default function PermissionManagement() {
       if (matches) {
         setRoles((current) => current.map((role) => role.id === pending.roleId ? { ...role, ...observedRole } : role));
         if (authUserId) clearRoleRecoveryMarker(roleUpdateRecoveryStorageKey(authUserId));
+        notifyPermissionDataChanged();
         setPendingRoleVerification(null);
         setEditingRole(null);
         setFormData({ code: '', name: '', description: '', permission_ids: [] });
@@ -574,6 +580,7 @@ export default function PermissionManagement() {
       }
 
       if (authUserId) clearRoleRecoveryMarker(roleDeleteRecoveryStorageKey(authUserId));
+      notifyPermissionDataChanged();
       setRoles((current) => current.filter((item) => item.id !== role.id));
       addNotification({ title: '删除成功', message: `角色“${role.name}”已删除`, type: 'success' });
       setDeletingRole(null);
@@ -749,6 +756,9 @@ export default function PermissionManagement() {
         <div>
           <PageHeading className={styles.pageTitle}>角色权限管理</PageHeading>
           <p className={styles.subtitle}>管理系统角色和权限分配</p>
+          <p className={`mt-2 max-w-3xl text-xs ${styles.textMuted}`}>
+            操作权限决定可执行的动作；内容记录范围按账号主角色决定，附加角色不会扩大范围。服务器仍会逐条核验记录权限。
+          </p>
         </div>
         {hasPermission('system:role') && (
           <ActionButton
@@ -823,7 +833,8 @@ export default function PermissionManagement() {
 
       {/* 角色列表 */}
       <div className="grid gap-4">
-        {roles.map(role => (
+        {roles.map((role) => {
+          return (
           <div key={role.id} className={`p-4 rounded-2xl ${styles.card}`}>
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 items-start gap-3 sm:items-center">
@@ -847,6 +858,7 @@ export default function PermissionManagement() {
                     )}
                   </div>
                   <p className={`text-sm ${styles.textMuted}`}>{role.description}</p>
+                  <RoleContentScopeSummary roleCode={role.code} className={styles.textMuted} />
                 </div>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4">
@@ -907,7 +919,8 @@ export default function PermissionManagement() {
               </div>
             )}
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* 创建/编辑弹窗 */}

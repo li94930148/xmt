@@ -10,7 +10,6 @@ import {
 } from 'lucide-react';
 import {
   getPublishing,
-  getTopics,
 } from '../api';
 import type { PublishingSummary } from '../api/workflow';
 import LoadingState from '../components/common/LoadingState';
@@ -20,7 +19,7 @@ import PageHeader from '../components/studio/PageHeader';
 import PageShell from '../components/studio/PageShell';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
 import { useAppStore, useAuthStore } from '../store';
-import { Publishing as PublishingType, Topic } from '../types';
+import { Publishing as PublishingType } from '../types';
 import { usePermission } from '../hooks/usePermission';
 
 import {
@@ -48,7 +47,6 @@ const PublishingDouyinLinkDialog = lazy(() => import('./publishing/PublishingDou
 export default function Publishing() {
   const authUserId = useAuthStore((state) => state.user?.id);
   const [publishings, setPublishings] = useState<PublishingType[]>([]);
-  const [topics, setTopics] = useState<Topic[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -73,11 +71,7 @@ export default function Publishing() {
     setLoading(true);
     setListError(null);
     try {
-      const [initialResult, topicList] = await Promise.all([
-        getPublishing({ page: requestedPage }),
-        getTopics(),
-      ]);
-      let result = initialResult;
+      let result = await getPublishing({ page: requestedPage });
       // 删除末页最后一条后当前页会越界变空，回退到上一页避免出现空白列表
       if (result.data.length === 0 && result.page > 1) {
         result = await getPublishing({ page: result.page - 1 });
@@ -87,7 +81,6 @@ export default function Publishing() {
       setTotal(result.total);
       setPageSize(result.limit || 50);
       setSummary(result.summary);
-      setTopics(topicList.data.filter((topic) => topic.status === 'publishing' || topic.status === 'shooting'));
       return true;
     } catch (error) {
       setListError(getUserFacingErrorMessage(error, '暂时无法读取发布列表，请稍后重试。'));
@@ -400,7 +393,8 @@ export default function Publishing() {
               resetForm();
             }}
             onReloadConflictedPublishing={() => { void reloadConflictedPublishing(); }}
-            topics={topics}
+            selectedTopic={editingPublishing ? { id: editingPublishing.topic_id, title: editingPublishing.topic_title || `选题 #${editingPublishing.topic_id}` } : null}
+            onTopicSelected={() => undefined}
             formData={formData}
             setFormData={setFormData}
             savingPublishing={savingPublishing}

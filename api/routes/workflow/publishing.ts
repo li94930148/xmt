@@ -20,6 +20,7 @@ const {
   canViewAllContent,
   createHash,
   deleteWorkflowDocumentVersionsForDocument,
+  getWorkflowScriptBaseline,
   getApprovedWorkflowScriptSource,
   getPublishingDouyinCandidates,
   getTopicScopeById,
@@ -28,10 +29,12 @@ const {
   isApprovedWorkflowScriptSource,
   isTopicAtOrBeyondStage,
   listWorkflowDocumentVersions,
+  matchesWorkflowScriptBaseline,
   noStoreResponse,
   parseListPagination,
   parsePublishingMetric,
   parseWorkflowScriptSourceReference,
+  parseExpectedWorkflowScriptBaselineSource,
   publishingDateKey,
   publishingMetricJoins,
   publishingMetricSelect,
@@ -456,6 +459,13 @@ router.put('/publishing/:id', authenticate, requirePermission('workflow:publishi
       });
     const versionAction = req.body.version_action;
     const expectedContent = req.body.expected_content;
+    const expectedSource = parseExpectedWorkflowScriptBaselineSource(req.body || {});
+    if (script_content !== undefined && typeof script_content !== 'string') {
+      return sendCompatibleApiError(res, '剧本内容格式无效', 400, 'VALIDATION_ERROR');
+    }
+    if (script_content !== undefined && (typeof expectedContent !== 'string' || !expectedSource)) {
+      return sendCompatibleApiError(res, '发布剧本缺少可核对的编辑基线，本次更新未保存。请重新加载记录后再编辑。', 409, 'WORKFLOW_SCRIPT_BASELINE_REQUIRED');
+    }
     if (versionAction !== undefined && versionAction !== 'none' && versionAction !== 'minor' && versionAction !== 'major') {
       return sendCompatibleApiError(res, '剧本版本操作无效', 400, 'VALIDATION_ERROR');
     }
@@ -540,14 +550,6 @@ router.put('/publishing/:id', authenticate, requirePermission('workflow:publishi
 
     if (updateFields.length === 0) return sendCompatibleApiError(res, '没有需要更新的字段', 400, 'VALIDATION_ERROR');
 
-    let versionBaselineContent = existingPublishing.script_content == null ? '' : String(existingPublishing.script_content);
-    if ((versionAction === 'minor' || versionAction === 'major')
-      && existingPublishing.script_content == null && scriptSourceParse.kind === 'valid') {
-      const approvedSource = await getApprovedWorkflowScriptSource(Number(existingPublishing.topic_id), scriptSourceParse.reference);
-      if (!approvedSource) return sendCompatibleApiError(res, '剧本来源版本已不可用，请刷新后重新选择来源', 409, 'WORKFLOW_SCRIPT_SOURCE_CONFLICT');
-      versionBaselineContent = approvedSource.content ?? '';
-    }
-
     const result = await runInTransaction(async (tx) => {
       const currentPublishing = await tx.queryOne<{
         topic_id: number;
@@ -567,6 +569,14 @@ router.put('/publishing/:id', authenticate, requirePermission('workflow:publishi
         [id],
       );
       if (!currentPublishing) return { ok: false as const, reason: 'missing' as const };
+      let currentScriptBaseline = null;
+      if (script_content !== undefined) {
+        currentScriptBaseline = await getWorkflowScriptBaseline(tx, Number(currentPublishing.topic_id), currentPublishing);
+        if (!expectedSource || typeof expectedContent !== 'string'
+          || !matchesWorkflowScriptBaseline(currentScriptBaseline, expectedContent, expectedSource)) {
+          return { ok: false as const, reason: 'script_baseline_conflict' as const };
+        }
+      }
       if (hasPublishingEditFields) {
         const currentBaseline: Record<(typeof PUBLISHING_EDIT_BASELINE_FIELDS)[number], string | number | null> = {
           platform: currentPublishing.platform,
@@ -592,7 +602,7 @@ router.put('/publishing/:id', authenticate, requirePermission('workflow:publishi
         const version = await recordWorkflowDocumentVersion(tx, {
           documentType: 'publishing_script',
           documentId: id,
-          currentContent: currentPublishing.script_content ?? versionBaselineContent,
+          currentContent: currentScriptBaseline?.content,
           nextContent: String(script_content),
           expectedContent: expectedContent as string,
           action: versionAction,
@@ -634,8 +644,11 @@ router.put('/publishing/:id', authenticate, requirePermission('workflow:publishi
       if ('reason' in result && result.reason === 'baseline_conflict') {
         return sendCompatibleApiError(res, '发布记录已被其他协作者修改，本次更新未保存。你的编辑草稿仍保留，请核对最新记录后再手动提交。', 409, 'PUBLISHING_UPDATE_BASELINE_CONFLICT');
       }
+      if ('reason' in result && result.reason === 'script_baseline_conflict') {
+        return sendCompatibleApiError(res, '发布剧本已被其他协作者修改，本次更新未保存。你的草稿仍保留，请核对最新记录后再手动提交。', 409, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+      }
       if ('reason' in result && result.reason === 'stale') {
-        return sendCompatibleApiError(res, '剧本已被其他协作者修改，请刷新后核对再创建版本', 409, 'VERSION_CONFLICT');
+        return sendCompatibleApiError(res, '发布剧本已被其他协作者修改，本次更新未保存。你的草稿仍保留，请核对最新记录后再手动提交。', 409, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
       }
       return sendCompatibleApiError(res, workflowStageConflictMessage(result.status, 'publishing', '登记发布完成'), 409, 'WORKFLOW_STAGE_CONFLICT');
     }

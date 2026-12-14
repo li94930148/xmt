@@ -22,7 +22,7 @@ type TopicStatusWorkflowOptions = {
   topicStatusRecoveryScope: string;
   topic: Topic | null;
   setTopic: Dispatch<SetStateAction<Topic | null>>;
-  setTopicLoadFailure: Dispatch<SetStateAction<'not-found' | 'unavailable' | null>>;
+  setTopicLoadFailure: Dispatch<SetStateAction<'forbidden' | 'not-found' | 'unavailable' | null>>;
   topicSaveRecoveryModeRef: MutableRefObject<'none' | 'unknown' | 'retryable' | 'conflict' | 'invalid'>;
   setTopicSaveRecoveryNotice: Dispatch<SetStateAction<string>>;
 };

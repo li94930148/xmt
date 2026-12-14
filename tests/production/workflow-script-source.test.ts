@@ -112,6 +112,11 @@ const headers = {
 };
 
 try {
+  const baseline = (expected_content: string, expected_source_production_id: number | null, expected_source_version: string | null) => ({
+    expected_content,
+    expected_source_production_id,
+    expected_source_version,
+  });
   const sourcePayload = {
     script_content: '<p>隔离衍生剧本</p>',
     script_source_production_id: sourceProductionId,
@@ -119,10 +124,17 @@ try {
   };
   const fallbackDetail = await fetch(`${base}/shooting/${shootingId}`, { headers }).then(readShootingDetail);
   assert.equal(fallbackDetail.production.version_timestamp, fallbackDetail.production.updated_at, 'the current approved manuscript exposes its latest confirmed update time');
-  const shootingWrite = await fetch(`${base}/shooting/${shootingId}`, {
-    method: 'PUT', headers, body: JSON.stringify(sourcePayload),
+  const missingShootingBaseline = await fetch(`${base}/shooting/${shootingId}`, {
+    method: 'PUT', headers, body: JSON.stringify({ script_content: '<p>缺少基线</p>' }),
   });
-  assert.equal(shootingWrite.status, 200, 'a shooting script can link to an approved historical version');
+  assert.equal(missingShootingBaseline.status, 409);
+  assert.equal((await missingShootingBaseline.json()).code, 'WORKFLOW_SCRIPT_BASELINE_REQUIRED');
+  assert.equal((await queryOne<{ script_content: string | null }>('SELECT script_content FROM shooting WHERE id=?', [shootingId]))?.script_content, null,
+    'a missing baseline rejects without changing the inherited record');
+  const shootingWrite = await fetch(`${base}/shooting/${shootingId}`, {
+    method: 'PUT', headers, body: JSON.stringify({ ...sourcePayload, ...baseline('<p>当前创作稿</p>', sourceProductionId, 'v2.0') }),
+  });
+  assert.equal(shootingWrite.status, 200, 'a shooting script can link to an approved historical version while comparing the edit-start source');
   assert.deepEqual(
     await queryOne('SELECT script_content,script_source_production_id,script_source_version FROM shooting WHERE id=?', [shootingId]),
     { script_content: '<p>隔离衍生剧本</p>', script_source_production_id: sourceProductionId, script_source_version: 'v1.0' },
@@ -130,9 +142,19 @@ try {
   assert.equal(Number((await queryOne<{ total: number }>(
     `SELECT COUNT(*) AS total FROM workflow_document_versions WHERE document_type='shooting_script' AND document_id=?`, [String(shootingId)],
   ))?.total), 0, 'ordinary shooting saves do not create versions');
+  const staleShootingRetry = await fetch(`${base}/shooting/${shootingId}`, {
+    method: 'PUT', headers,
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>响应丢失后的旧稿重试</p>', ...baseline('<p>当前创作稿</p>', sourceProductionId, 'v2.0') }),
+  });
+  assert.equal(staleShootingRetry.status, 409, 'a retry with the edit-start inherited baseline cannot overwrite a confirmed save');
+  assert.equal((await staleShootingRetry.json()).code, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+  assert.equal((await queryOne<{ script_content: string }>('SELECT script_content FROM shooting WHERE id=?', [shootingId]))?.script_content, '<p>隔离衍生剧本</p>');
+  assert.equal(Number((await queryOne<{ total: number }>(
+    `SELECT COUNT(*) AS total FROM workflow_document_versions WHERE document_type='shooting_script' AND document_id=?`, [String(shootingId)],
+  ))?.total), 0, 'a rejected ordinary retry does not create a script version');
   const shootingVersion = await fetch(`${base}/shooting/${shootingId}`, {
     method: 'PUT', headers,
-    body: JSON.stringify({ ...sourcePayload, expected_content: '<p>隔离衍生剧本</p>', version_action: 'minor' }),
+    body: JSON.stringify({ ...sourcePayload, ...baseline('<p>隔离衍生剧本</p>', sourceProductionId, 'v1.0'), version_action: 'minor' }),
   });
   assert.equal(shootingVersion.status, 200, 'explicit shooting version actions create a saved version');
   let shootingVersions = await fetch(`${base}/shooting/${shootingId}/versions`, { headers }).then((response) => response.json());
@@ -142,12 +164,12 @@ try {
   assert.equal(shootingVersions.data[1].source_production_version, 'v1.0', 'the explicit history row returns its own exact source');
   const nextShootingVersion = await fetch(`${base}/shooting/${shootingId}`, {
     method: 'PUT', headers,
-    body: JSON.stringify({ ...sourcePayload, script_content: '<p>成片剧本小修</p>', expected_content: '<p>隔离衍生剧本</p>', version_action: 'minor' }),
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>成片剧本小修</p>', ...baseline('<p>隔离衍生剧本</p>', sourceProductionId, 'v1.0'), version_action: 'minor' }),
   });
   assert.equal(nextShootingVersion.status, 200);
   const staleShootingVersion = await fetch(`${base}/shooting/${shootingId}`, {
     method: 'PUT', headers,
-    body: JSON.stringify({ ...sourcePayload, script_content: '<p>过期成片稿</p>', expected_content: '<p>旧客户端稿件</p>', version_action: 'major' }),
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>过期成片稿</p>', ...baseline('<p>旧客户端稿件</p>', sourceProductionId, 'v1.0'), version_action: 'major' }),
   });
   assert.equal(staleShootingVersion.status, 409, 'a stale collaborator cannot create or replace a shooting version');
   shootingVersions = await fetch(`${base}/shooting/${shootingId}/versions`, { headers }).then((response) => response.json());
@@ -355,10 +377,23 @@ try {
   assert.equal(sourceAfterCleanup.script_source_production.version, 'v1.0');
   assert.equal(sourceAfterCleanup.script_source_production.content, historicalSourceContent, 'the stage source still resolves the same resource-bearing version after cleanup');
 
+  const missingPublishingBaseline = await fetch(`${base}/publishing/${publishingId}`, {
+    method: 'PUT', headers, body: JSON.stringify({ script_content: '' }),
+  });
+  assert.equal(missingPublishingBaseline.status, 409);
+  assert.equal((await missingPublishingBaseline.json()).code, 'WORKFLOW_SCRIPT_BASELINE_REQUIRED');
+  const malformedPublishingBaseline = await fetch(`${base}/publishing/${publishingId}`, {
+    method: 'PUT', headers,
+    body: JSON.stringify({ script_content: '', expected_content: '', expected_source_production_id: sourceProductionId }),
+  });
+  assert.equal(malformedPublishingBaseline.status, 409);
+  assert.equal((await malformedPublishingBaseline.json()).code, 'WORKFLOW_SCRIPT_BASELINE_REQUIRED');
+  assert.equal((await queryOne<{ script_content: string | null }>('SELECT script_content FROM publishing WHERE id=?', [publishingId]))?.script_content, null,
+    'missing or malformed edit baselines leave the inherited publishing body unchanged');
   const publishingWrite = await fetch(`${base}/publishing/${publishingId}`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify({ ...sourcePayload, script_content: '' }),
+    body: JSON.stringify({ ...sourcePayload, script_content: '', ...baseline('<p>新的当前创作稿</p>', sourceProductionId, 'v2.1') }),
   });
   assert.equal(publishingWrite.status, 200);
   const publishingWriteBody = await publishingWrite.json();
@@ -367,9 +402,20 @@ try {
   assert.equal(Number((await queryOne<{ total: number }>(
     `SELECT COUNT(*) AS total FROM workflow_document_versions WHERE document_type='publishing_script' AND document_id=?`, [String(publishingId)],
   ))?.total), 0, 'ordinary publishing saves do not create versions');
+  const stalePublishingRetry = await fetch(`${base}/publishing/${publishingId}`, {
+    method: 'PUT', headers,
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>响应丢失后的发布旧稿</p>', ...baseline('<p>新的当前创作稿</p>', sourceProductionId, 'v2.1') }),
+  });
+  assert.equal(stalePublishingRetry.status, 409);
+  assert.equal((await stalePublishingRetry.json()).code, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+  assert.equal((await queryOne<{ script_content: string }>('SELECT script_content FROM publishing WHERE id=?', [publishingId]))?.script_content, '',
+    'an intentionally blank script remains a valid saved baseline and cannot be overwritten by an old retry');
+  assert.equal(Number((await queryOne<{ total: number }>(
+    `SELECT COUNT(*) AS total FROM workflow_document_versions WHERE document_type='publishing_script' AND document_id=?`, [String(publishingId)],
+  ))?.total), 0, 'a rejected ordinary publishing retry does not create a script version');
   const publishingVersion = await fetch(`${base}/publishing/${publishingId}`, {
     method: 'PUT', headers,
-    body: JSON.stringify({ ...sourcePayload, script_content: '', expected_content: '', version_action: 'minor' }),
+    body: JSON.stringify({ ...sourcePayload, script_content: '', ...baseline('', sourceProductionId, 'v1.0'), version_action: 'minor' }),
   });
   assert.equal(publishingVersion.status, 200, 'explicit publishing version actions create a saved version');
   const publishingVersionBody = await publishingVersion.json();
@@ -390,7 +436,7 @@ try {
   const crossTopicWrite = await fetch(`${base}/shooting/${invalidSourceShootingId}`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify({ script_content: '不应写入', script_source_production_id: otherProductionId, script_source_version: 'v1.0' }),
+    body: JSON.stringify({ script_content: '不应写入', ...baseline('', null, null), script_source_production_id: otherProductionId, script_source_version: 'v1.0' }),
   });
   assert.equal(crossTopicWrite.status, 400, 'a source from another topic cannot be attached');
   assert.deepEqual(
@@ -406,7 +452,7 @@ try {
   assert.equal(invalidStoredSource.script_source_production, null, 'detail reads fail closed when stored lineage points to another topic');
 
   const legacyWrite = await fetch(`${base}/shooting/${legacyShootingId}`, {
-    method: 'PUT', headers, body: JSON.stringify(sourcePayload),
+    method: 'PUT', headers, body: JSON.stringify({ ...sourcePayload, ...baseline('<p>历史独立稿</p>', null, null) }),
   });
   assert.equal(legacyWrite.status, 409, 'legacy local scripts are not retrospectively assigned a guessed source');
   assert.deepEqual(
@@ -417,7 +463,7 @@ try {
   const changedSourceWrite = await fetch(`${base}/shooting/${shootingId}`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify({ script_content: '<p>继续编辑</p>', script_source_production_id: sourceProductionId, script_source_version: 'v2.0' }),
+    body: JSON.stringify({ script_content: '<p>继续编辑</p>', ...baseline('<p>成片剧本小修</p>', sourceProductionId, 'v1.0'), script_source_production_id: sourceProductionId, script_source_version: 'v2.0' }),
   });
   assert.equal(changedSourceWrite.status, 409, 'an established source reference cannot be silently changed');
 
@@ -440,10 +486,20 @@ try {
      WHEN OLD.file_path='${archivePath}'
      BEGIN SELECT RAISE(FAIL, 'injected archive write failure'); END`,
   );
+  const archiveBeforeShootingConflict = await queryOne<{ content: string }>('SELECT content FROM resources WHERE file_path=?', [archivePath]);
+  const failedShootingConflict = await fetch(`${base}/shooting/${shootingId}`, {
+    method: 'PUT', headers,
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>冲突稿不应写入</p>', ...baseline('<p>旧成片稿</p>', sourceProductionId, 'v1.0') }),
+  });
+  assert.equal(failedShootingConflict.status, 409);
+  assert.equal((await failedShootingConflict.json()).code, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+  assert.equal((await queryOne<{ script_content: string }>('SELECT script_content FROM shooting WHERE id=?', [shootingId]))?.script_content, '<p>成片剧本小修</p>');
+  assert.equal((await queryOne<{ content: string }>('SELECT content FROM resources WHERE file_path=?', [archivePath]))?.content, archiveBeforeShootingConflict?.content,
+    'a rejected shooting write does not attempt a published-archive refresh');
   const failedShootingArchiveEdit = await fetch(`${base}/shooting/${shootingId}`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify({ ...sourcePayload, script_content: '<p>归档暂未同步的成片修订</p>' }),
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>归档暂未同步的成片修订</p>', ...baseline('<p>成片剧本小修</p>', sourceProductionId, 'v1.0') }),
   });
   assert.equal(failedShootingArchiveEdit.status, 200, 'a secondary archive failure does not misreport the confirmed shooting write');
   assert.equal((await failedShootingArchiveEdit.json()).archiveSync, 'pending');
@@ -478,7 +534,7 @@ try {
   const shootingEdit = await fetch(`${base}/shooting/${shootingId}`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify({ ...sourcePayload, script_content: '<p>归档后的成片修订</p>' }),
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>归档后的成片修订</p>', ...baseline('<p>归档暂未同步的成片修订</p>', sourceProductionId, 'v1.0') }),
   });
   assert.equal(shootingEdit.status, 200);
   const shootingArchive = await queryOne<{ content: string }>('SELECT content FROM resources WHERE file_path=?', [`archive/topic-${topicId}`]);
@@ -495,10 +551,21 @@ try {
      WHEN OLD.file_path='${archivePath}'
      BEGIN SELECT RAISE(FAIL, 'injected archive write failure'); END`,
   );
+  const archiveBeforePublishingConflict = await queryOne<{ content: string }>('SELECT content FROM resources WHERE file_path=?', [archivePath]);
+  const failedPublishingConflict = await fetch(`${base}/publishing/${publishingId}`, {
+    method: 'PUT', headers,
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>发布冲突稿不应写入</p>', ...baseline('<p>旧发布草稿</p>', sourceProductionId, 'v1.0') }),
+  });
+  assert.equal(failedPublishingConflict.status, 409);
+  assert.equal((await failedPublishingConflict.json()).code, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+  assert.equal((await queryOne<{ script_content: string | null }>('SELECT script_content FROM publishing WHERE id=?', [publishingId]))?.script_content, '',
+    'a stale publishing write is rejected against the saved blank body before archive refresh');
+  assert.equal((await queryOne<{ content: string }>('SELECT content FROM resources WHERE file_path=?', [archivePath]))?.content, archiveBeforePublishingConflict?.content,
+    'a rejected publishing write does not attempt an archive refresh');
   const failedPublishingArchiveEdit = await fetch(`${base}/publishing/${publishingId}`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify({ ...sourcePayload, script_content: '<p>归档暂未同步的发布修订</p>' }),
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>归档暂未同步的发布修订</p>', ...baseline('', sourceProductionId, 'v1.0') }),
   });
   assert.equal(failedPublishingArchiveEdit.status, 200, 'a secondary archive failure does not misreport the confirmed publishing write');
   const failedPublishingArchiveEditBody = await failedPublishingArchiveEdit.json();
@@ -539,7 +606,7 @@ try {
   const publishingEdit = await fetch(`${base}/publishing/${publishingId}`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify({ ...sourcePayload, script_content: '<p>归档后的发布修订</p>' }),
+    body: JSON.stringify({ ...sourcePayload, script_content: '<p>归档后的发布修订</p>', ...baseline('<p>归档暂未同步的发布修订</p>', sourceProductionId, 'v1.0') }),
   });
   assert.equal(publishingEdit.status, 200);
   const publishingArchive = await queryOne<{ content: string }>('SELECT content FROM resources WHERE file_path=?', [`archive/topic-${topicId}`]);
@@ -556,7 +623,7 @@ try {
     headers,
     body: JSON.stringify({
       script_content: '<p>归档中的显式发布小版本</p>',
-      expected_content: '<p>归档后的发布修订</p>',
+      ...baseline('<p>归档后的发布修订</p>', sourceProductionId, 'v1.0'),
       version_action: 'minor',
     }),
   });
@@ -860,6 +927,76 @@ try {
     state: 'unavailable',
   }, 'archive rebuild retains the explicit reference as unavailable when its legacy history has no topic provenance');
   assert.equal(legacyTopicArchivePayload.script_source_snapshots.length, 0, 'archive rebuild does not infer body content from current or unassigned history');
+
+  const collaboratorId = await executeInsert(
+    `INSERT INTO users(username,password,role,name,enabled,force_change_password)
+     VALUES(?,?,?,?,1,0)`,
+    ['script-race-collaborator', 'unused', 'director', '并发编辑协作者'],
+  );
+  await execute('INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code=?', [collaboratorId, 'director']);
+  const raceTopicId = await executeInsert(
+    `INSERT INTO topics(title,description,platform,creator_id,assignee_id,status)
+     VALUES(?,?,?,?,?,'shooting')`,
+    ['双协作者剧本冲突隔离选题', '', 'douyin', director.id, collaboratorId],
+  );
+  const collaboratorHeaders = {
+    authorization: `Bearer ${signToken({ userId: collaboratorId })}`,
+    'content-type': 'application/json',
+  };
+  const raceBaseline = baseline('<p>两人同时看到的旧稿</p>', null, null);
+
+  const raceShootingId = await executeInsert(
+    `INSERT INTO shooting(topic_id,status,script_content,operator_id)
+     VALUES(?,'in_progress',?,?)`,
+    [raceTopicId, raceBaseline.expected_content, director.id],
+  );
+  const shootingDrafts = ['<p>协作者甲的成片稿</p>', '<p>协作者乙的成片稿</p>'];
+  const shootingRaceResponses = await Promise.all(shootingDrafts.map((script_content, index) => fetch(`${base}/shooting/${raceShootingId}`, {
+    method: 'PUT',
+    headers: index === 0 ? headers : collaboratorHeaders,
+    body: JSON.stringify({ script_content, ...raceBaseline }),
+  })));
+  const shootingRaceResults = await Promise.all(shootingRaceResponses.map(async (response) => ({
+    status: response.status,
+    payload: await response.json() as { code?: string },
+  })));
+  assert.equal(shootingRaceResults.filter((result) => result.status === 200).length, 1,
+    'two authorized shooting collaborators cannot both save against the same old baseline');
+  assert.equal(shootingRaceResults.filter((result) => result.status === 409).length, 1);
+  assert.equal(shootingRaceResults.find((result) => result.status === 409)?.payload.code, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+  const persistedShootingRaceDraft = await queryOne<{ script_content: string }>(
+    'SELECT script_content FROM shooting WHERE id=?', [raceShootingId],
+  );
+  const winningShootingIndex = shootingRaceResults.findIndex((result) => result.status === 200);
+  assert.equal(persistedShootingRaceDraft?.script_content, shootingDrafts[winningShootingIndex],
+    'the losing shooting draft never overwrites the transaction winner');
+
+  const racePublishingId = await executeInsert(
+    `INSERT INTO publishing(topic_id,platform,status,script_content,operator_id)
+     VALUES(?,'抖音','scheduled',?,?)`,
+    [raceTopicId, raceBaseline.expected_content, director.id],
+  );
+  const publishingDrafts = ['<p>协作者甲的发布稿</p>', '<p>协作者乙的发布稿</p>'];
+  const publishingRaceResponses = await Promise.all(publishingDrafts.map((script_content, index) => fetch(`${base}/publishing/${racePublishingId}`, {
+    method: 'PUT',
+    headers: index === 0 ? headers : collaboratorHeaders,
+    body: JSON.stringify({ script_content, ...raceBaseline }),
+  })));
+  const publishingRaceResults = await Promise.all(publishingRaceResponses.map(async (response) => ({
+    status: response.status,
+    payload: await response.json() as { code?: string },
+  })));
+  assert.equal(publishingRaceResults.filter((result) => result.status === 200).length, 1,
+    'two authorized publishing collaborators cannot both save against the same old baseline');
+  assert.equal(publishingRaceResults.filter((result) => result.status === 409).length, 1);
+  assert.equal(publishingRaceResults.find((result) => result.status === 409)?.payload.code, 'WORKFLOW_SCRIPT_BASELINE_CONFLICT');
+  const persistedPublishingRaceDraft = await queryOne<{ script_content: string }>(
+    'SELECT script_content FROM publishing WHERE id=?', [racePublishingId],
+  );
+  const winningPublishingIndex = publishingRaceResults.findIndex((result) => result.status === 200);
+  assert.equal(persistedPublishingRaceDraft?.script_content, publishingDrafts[winningPublishingIndex],
+    'the losing publishing draft never overwrites the transaction winner');
+
   console.log('Workflow script source integration test passed.');
 } finally {
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

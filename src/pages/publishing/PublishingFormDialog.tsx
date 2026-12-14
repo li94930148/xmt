@@ -4,6 +4,7 @@ import { BarChart3, Heart, MessageCircle, Play, Share2, RefreshCw } from 'lucide
 import LoadingState from '../../components/common/LoadingState';
 import ActionButton from '../../components/studio/ActionButton';
 import type { Publishing as PublishingType, Topic } from '../../types';
+import TopicAssociationPicker from '../../components/TopicAssociationPicker';
 import type { PublishingFormData } from './presentation';
 
 const FormModal = lazy(() => import('../../components/common/FormModal'));
@@ -20,7 +21,8 @@ type PublishingFormDialogProps = {
   reloadingConflictedPublishing: boolean;
   onDiscardDraft: () => void;
   onReloadConflictedPublishing: () => void;
-  topics: Topic[];
+  selectedTopic: Pick<Topic, 'id' | 'title'> | null;
+  onTopicSelected: (topic: Topic) => void;
   formData: PublishingFormData;
   setFormData: Dispatch<SetStateAction<PublishingFormData>>;
   savingPublishing: boolean;
@@ -39,7 +41,8 @@ export default function PublishingFormDialog({
   reloadingConflictedPublishing,
   onDiscardDraft,
   onReloadConflictedPublishing,
-  topics,
+  selectedTopic,
+  onTopicSelected,
   formData,
   setFormData,
   savingPublishing,
@@ -83,20 +86,17 @@ export default function PublishingFormDialog({
               已关联抖音作品。平台、发布时间和状态由作品关联记录决定；下方数值填写这条作品截至当前的累计表现，官方导出中已有指标仍优先展示。
             </div>
           ) : null}
-          <div>
-            <label htmlFor="publishing-topic-id" className="mb-2 block text-sm font-medium text-studio-text-secondary">关联选题 *</label>
-            <select
-              id="publishing-topic-id"
-              name="topic_id"
-              value={formData.topic_id}
-              onChange={(event) => setFormData({ ...formData, topic_id: event.target.value })}
-              className="w-full rounded-button border border-studio-border-soft bg-studio-surface-soft px-4 py-2 text-studio-text-primary outline-none focus:border-studio-border-active focus:ring-2 focus:ring-studio-primary/20"
-              disabled={Boolean(editingPublishing) || savingPublishing || publishingWritesLocked}
-            >
-              <option value="">请选择选题</option>
-              {topics.map((topic) => <option key={topic.id} value={topic.id}>{topic.title}</option>)}
-            </select>
-          </div>
+          <TopicAssociationPicker
+            id="publishing-topic-id"
+            name="topic_id"
+            value={formData.topic_id}
+            stage="publishing"
+            selectedTopic={selectedTopic}
+            disabled={Boolean(editingPublishing) || savingPublishing || publishingWritesLocked}
+            required
+            onChange={(value) => setFormData({ ...formData, topic_id: value })}
+            onTopicSelected={onTopicSelected}
+          />
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>

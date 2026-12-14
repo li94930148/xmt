@@ -31,6 +31,7 @@ import topicsRoutes from './routes/topics.js'
 import topicResourcesRoutes from './routes/topic-resources.js'
 import productionResourcesRoutes from './routes/production-resources.js'
 import { v1TopicsRouter } from './modules/topics/index.js'
+import dramaRoutes from './modules/drama/drama.routes.js'
 import { createAuthV1Module } from './modules/auth/v1/index.js'
 import { authRolloutGovernanceRouter } from './modules/auth/rollout/auth-rollout.routes.js'
 import { authMetricsPrometheusExporter } from './modules/auth/events/index.js'
@@ -351,6 +352,7 @@ app.use('/api/auth', authRoutes)
 app.use('/api/topics', topicResourcesRoutes)
 app.use('/api/topics', topicsRoutes)
 app.use('/api/productions', productionResourcesRoutes)
+app.use('/api/drama', dramaRoutes)
 app.use('/api/docs', openApiRouter)
 app.use('/api/v1/auth-rollout', authRolloutGovernanceRouter)
 if (appRuntimeConfig.topicsV1Enabled) {

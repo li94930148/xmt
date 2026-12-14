@@ -1,0 +1,456 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, Download, MessageSquare, Plus, RefreshCw, Save, Send, Video } from 'lucide-react';
+import {
+  addDramaShotComment,
+  batchAssignDramaShots,
+  createDramaScene,
+  createDramaShot,
+  getDramaProject,
+  getDramaStoryboard,
+  getEligibleDramaMembers,
+  getDramaShotComments,
+  updateDramaShot,
+  downloadDramaStoryboardCsv,
+  type DramaProjectDetail,
+  type DramaShot,
+  type DramaShotComment,
+  type DramaShotStatus,
+  type DramaStoryboard,
+  type DramaStoryboardScene,
+  type EligibleDramaMember,
+} from '@/api/drama';
+import ActionButton from '@/components/studio/ActionButton';
+import AnimatedPage from '@/components/studio/AnimatedPage';
+import EmptyState from '@/components/studio/EmptyState';
+import GlassPanel from '@/components/studio/GlassPanel';
+import PageHeader from '@/components/studio/PageHeader';
+import PageShell from '@/components/studio/PageShell';
+import { usePermission } from '@/hooks/usePermission';
+import { formatBeijingTime } from '@/lib/utils';
+import { useAuthStore } from '@/store';
+
+const STATUS_LABELS: Record<DramaShotStatus, string> = {
+  todo: '待处理',
+  in_progress: '进行中',
+  blocked: '有阻塞',
+  completed: '已完成',
+};
+
+function isProjectManager(project: DramaProjectDetail, userId: number | undefined) {
+  return Boolean(userId && (project.created_by === userId || project.members.some((member) => member.user_id === userId && ['producer', 'director'].includes(member.project_role))));
+}
+
+export default function DramaStoryboard() {
+  const { projectId: projectIdValue, episodeId: episodeIdValue } = useParams<{ projectId: string; episodeId: string }>();
+  const projectId = Number(projectIdValue);
+  const episodeId = Number(episodeIdValue);
+  const navigate = useNavigate();
+  const actorId = useAuthStore((state) => state.user?.id);
+  const { hasPermission } = usePermission();
+  const canWrite = hasPermission('production:update');
+  const [project, setProject] = useState<DramaProjectDetail | null>(null);
+  const [storyboard, setStoryboard] = useState<DramaStoryboard | null>(null);
+  const [eligibleMembers, setEligibleMembers] = useState<EligibleDramaMember[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [mineOnly, setMineOnly] = useState(false);
+  const [sceneFilter, setSceneFilter] = useState('');
+  const [ownerFilter, setOwnerFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const canManage = Boolean(project && isProjectManager(project, actorId) && canWrite);
+
+  const filters = useMemo(() => ({
+    ...(mineOnly ? { mine: true } : {}),
+    ...(sceneFilter ? { scene_id: Number(sceneFilter) } : {}),
+    ...(!mineOnly && ownerFilter ? { owner_user_id: Number(ownerFilter) } : {}),
+    ...(statusFilter ? { status: statusFilter as DramaShotStatus } : {}),
+  }), [mineOnly, ownerFilter, sceneFilter, statusFilter]);
+
+  const reload = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      if (!Number.isSafeInteger(projectId) || projectId <= 0 || !Number.isSafeInteger(episodeId) || episodeId <= 0) {
+        throw new Error('项目或剧集编号无效');
+      }
+      const [nextProject, nextBoard] = await Promise.all([
+        getDramaProject(projectId),
+        getDramaStoryboard(episodeId, filters),
+      ]);
+      if (Number(nextBoard.episode.project_id) !== projectId) throw new Error('剧集不属于当前剧目');
+      setProject(nextProject);
+      setStoryboard(nextBoard);
+      const manager = isProjectManager(nextProject, actorId);
+      setEligibleMembers(manager && canWrite && nextProject.status === 'active'
+        ? await getEligibleDramaMembers(projectId)
+        : []);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '读取分镜表失败');
+      setProject(null);
+      setStoryboard(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [actorId, canWrite, episodeId, filters, projectId]);
+
+  useEffect(() => { void reload(); }, [reload]);
+
+  const uniqueMembers = useMemo(() => {
+    const seen = new Set<number>();
+    return project?.members.filter((member) => {
+      if (seen.has(member.user_id)) return false;
+      seen.add(member.user_id);
+      return true;
+    }) ?? [];
+  }, [project?.members]);
+
+  const totalSeconds = storyboard?.scenes.flatMap((scene) => scene.shots)
+    .reduce((total, shot) => total + (Number(shot.target_seconds) || 0), 0) ?? 0;
+
+  const handleAddScene = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!storyboard || !canManage || saving) return;
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    setSaving(true);
+    setActionError('');
+    setNotice('');
+    try {
+      await createDramaScene(episodeId, {
+        scene_no: Number(form.get('scene_no')),
+        title: String(form.get('title') ?? ''),
+        location: String(form.get('location') ?? ''),
+        time_of_day: String(form.get('time_of_day') ?? 'unspecified') as DramaStoryboardScene['time_of_day'],
+        notes: String(form.get('notes') ?? ''),
+      });
+      formElement.reset();
+      setNotice('场次已创建。');
+      await reload();
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : '创建场次失败');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddShot = async (scene: DramaStoryboardScene, input: {
+    beforeShotId?: number | null; action: string; shotSize: string; cameraMove: string;
+    dialogueSound: string; targetSeconds: number | null; ownerUserId: number | null;
+  }): Promise<boolean> => {
+    if (!canManage || saving) return false;
+    setSaving(true);
+    setActionError('');
+    setNotice('');
+    try {
+      await createDramaShot(scene.id, {
+        expected_layout_revision: scene.layout_revision,
+        before_shot_id: input.beforeShotId ?? null,
+        action: input.action,
+        shot_size: input.shotSize,
+        camera_move: input.cameraMove,
+        dialogue_sound: input.dialogueSound,
+        target_seconds: input.targetSeconds,
+        owner_user_id: input.ownerUserId,
+      });
+      setNotice(input.beforeShotId ? '新镜头已插入，原镜头编号和批注保持关联。' : '镜头已添加。');
+      await reload();
+      return true;
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : '添加镜头失败');
+      if (reason instanceof Error && /被他人更新|刷新后重试/.test(reason.message)) await reload();
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUpdateShot = async (shot: DramaShot, patch: Partial<Pick<DramaShot, 'action' | 'shot_size' | 'camera_move' | 'dialogue_sound' | 'target_seconds' | 'owner_user_id' | 'status'>>) => {
+    if (!canWrite || saving) return;
+    setSaving(true);
+    setActionError('');
+    try {
+      await updateDramaShot(shot.id, { ...patch, expected_revision: shot.revision });
+      setNotice(`镜头 #${shot.id} 已更新。`);
+      await reload();
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : '更新镜头失败');
+      if (reason instanceof Error && /已被其他成员更新/.test(reason.message)) await reload();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBatchAssign = async (scene: DramaStoryboardScene, shotIds: number[], ownerUserId: number | null) => {
+    if (!canManage || saving || shotIds.length === 0) return;
+    setSaving(true);
+    setActionError('');
+    try {
+      await batchAssignDramaShots(scene.id, {
+        expected_layout_revision: scene.layout_revision,
+        shot_ids: shotIds,
+        owner_user_id: ownerUserId,
+      });
+      setNotice(`已为 ${shotIds.length} 个镜头更新负责人。`);
+      await reload();
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : '批量分派失败');
+      if (reason instanceof Error && /已被更新/.test(reason.message)) await reload();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleExport = async () => {
+    try {
+      await downloadDramaStoryboardCsv(episodeId, filters);
+    } catch (reason) {
+      setActionError(reason instanceof Error ? reason.message : '导出分镜表失败');
+    }
+  };
+
+  if (loading && !storyboard) return <PageShell><AnimatedPage><GlassPanel role="status" className="p-5 text-sm text-studio-text-muted">正在读取分镜表…</GlassPanel></AnimatedPage></PageShell>;
+
+  return (
+    <PageShell>
+      <AnimatedPage className="space-y-5">
+        <PageHeader
+          title={storyboard ? `第 ${storyboard.episode.episode_no} 集 · ${storyboard.episode.title} · 分镜表` : '分镜表'}
+          description="镜头链接使用稳定编号；插入和调整顺序不会改变已有批注、负责人和链接。"
+          actions={<>
+            <ActionButton onClick={() => navigate(`/drama/${projectId}`)}><ArrowLeft className="h-4 w-4" />返回剧目</ActionButton>
+            <ActionButton onClick={() => void handleExport()} disabled={!storyboard || totalShots(storyboard) === 0}><Download className="h-4 w-4" />导出 CSV</ActionButton>
+            <ActionButton onClick={() => void reload()}><RefreshCw className="h-4 w-4" />刷新</ActionButton>
+          </>}
+        />
+        {error ? <GlassPanel role="alert" className="p-4 text-sm text-studio-coral-contrast">{error}<Link className="ml-3 underline" to={`/drama/${projectId}`}>返回剧目详情</Link></GlassPanel> : null}
+        {actionError ? <p role="alert" className="rounded-xl border border-studio-coral/30 bg-studio-coral/10 p-3 text-sm text-studio-coral-contrast">{actionError}</p> : null}
+        {notice ? <p role="status" className="rounded-xl border border-studio-success/30 bg-studio-success/10 p-3 text-sm text-studio-success-contrast">{notice}</p> : null}
+        {storyboard && project ? (
+          <>
+            <GlassPanel className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-5 lg:items-end">
+              <label className="flex items-center gap-2 text-sm font-medium text-studio-text-secondary"><input type="checkbox" checked={mineOnly} onChange={(event) => setMineOnly(event.target.checked)} />我的镜头</label>
+              <label className="grid gap-1.5 text-sm font-medium text-studio-text-secondary">场次
+                <select className="xmt-field" value={sceneFilter} onChange={(event) => setSceneFilter(event.target.value)}><option value="">全部场次</option>{storyboard.scenes.map((scene) => <option key={scene.id} value={scene.id}>场 {scene.scene_no} · {scene.title}</option>)}</select>
+              </label>
+              {!mineOnly ? <label className="grid gap-1.5 text-sm font-medium text-studio-text-secondary">负责人
+                <select className="xmt-field" value={ownerFilter} onChange={(event) => setOwnerFilter(event.target.value)}><option value="">所有负责人</option>{uniqueMembers.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.username || `成员 ${member.user_id}`}</option>)}</select>
+              </label> : null}
+              <label className="grid gap-1.5 text-sm font-medium text-studio-text-secondary">处理状态
+                <select className="xmt-field" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option value="">全部状态</option>{Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+              </label>
+              <div className="text-sm text-studio-text-secondary">{storyboard.total_shots} 镜 · 合计 {totalSeconds.toFixed(1)} 秒</div>
+            </GlassPanel>
+
+            {canManage && project.status === 'active' && storyboard.episode.status === 'active' ? (
+              <GlassPanel className="p-4">
+                <h2 className="mb-3 text-base font-semibold text-studio-text-primary">新增场次</h2>
+                <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6 lg:items-end" onSubmit={(event) => void handleAddScene(event)}>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">场次号<input className="xmt-field" type="number" name="scene_no" min="1" max="999" defaultValue={storyboard.scenes.length + 1} required /></label>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">场次名称<input className="xmt-field" name="title" maxLength={160} required placeholder="例：老宅·夜·内" /></label>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">地点<input className="xmt-field" name="location" maxLength={240} /></label>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">日夜<select className="xmt-field" name="time_of_day"><option value="unspecified">未指定</option><option value="day">日</option><option value="night">夜</option><option value="dawn">晨</option><option value="dusk">暮</option></select></label>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary lg:col-span-2">场次备注<input className="xmt-field" name="notes" maxLength={4000} /></label>
+                  <ActionButton type="submit" variant="primary" disabled={saving}><Plus className="h-4 w-4" />创建场次</ActionButton>
+                </form>
+              </GlassPanel>
+            ) : null}
+
+            {storyboard.scenes.length === 0 ? (
+              <GlassPanel><EmptyState icon={Video} title="还没有分镜场次" description={canManage ? '先创建场次，再逐镜填写画面、运镜、台词和负责人。' : '项目负责人创建场次后，镜头会显示在这里。'} /></GlassPanel>
+            ) : storyboard.scenes.map((scene) => (
+              <SceneBoard
+                key={scene.id}
+                scene={scene}
+                canManage={canManage && project.status === 'active' && storyboard.episode.status === 'active'}
+                canWrite={canWrite && project.status === 'active' && storyboard.episode.status === 'active'}
+                actorId={actorId}
+                members={uniqueMembers}
+                eligibleMembers={eligibleMembers}
+                saving={saving}
+                onAddShot={handleAddShot}
+                onUpdateShot={handleUpdateShot}
+                onBatchAssign={handleBatchAssign}
+              />
+            ))}
+          </>
+        ) : null}
+      </AnimatedPage>
+    </PageShell>
+  );
+}
+
+function totalShots(storyboard: DramaStoryboard) { return storyboard.total_shots; }
+
+function SceneBoard({
+  scene, canManage, canWrite, actorId, members, eligibleMembers, saving, onAddShot, onUpdateShot, onBatchAssign,
+}: {
+  scene: DramaStoryboardScene;
+  canManage: boolean;
+  canWrite: boolean;
+  actorId: number | undefined;
+  members: DramaProjectDetail['members'];
+  eligibleMembers: EligibleDramaMember[];
+  saving: boolean;
+  onAddShot: (scene: DramaStoryboardScene, input: { beforeShotId?: number | null; action: string; shotSize: string; cameraMove: string; dialogueSound: string; targetSeconds: number | null; ownerUserId: number | null }) => Promise<boolean>;
+  onUpdateShot: (shot: DramaShot, patch: Partial<Pick<DramaShot, 'action' | 'shot_size' | 'camera_move' | 'dialogue_sound' | 'target_seconds' | 'owner_user_id' | 'status'>>) => Promise<void>;
+  onBatchAssign: (scene: DramaStoryboardScene, shotIds: number[], ownerUserId: number | null) => Promise<void>;
+}) {
+  const [insertBeforeId, setInsertBeforeId] = useState('');
+  const [selectedShotIds, setSelectedShotIds] = useState<number[]>([]);
+  const [batchOwnerId, setBatchOwnerId] = useState('');
+  const shotSeconds = scene.shots.reduce((total, shot) => total + (Number(shot.target_seconds) || 0), 0);
+  const handleCreate = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const formElement = event.currentTarget;
+    const form = new FormData(formElement);
+    void onAddShot(scene, {
+      beforeShotId: insertBeforeId ? Number(insertBeforeId) : null,
+      action: String(form.get('action') ?? ''),
+      shotSize: String(form.get('shot_size') ?? ''),
+      cameraMove: String(form.get('camera_move') ?? ''),
+      dialogueSound: String(form.get('dialogue_sound') ?? ''),
+      targetSeconds: form.get('target_seconds') ? Number(form.get('target_seconds')) : null,
+      ownerUserId: form.get('owner_user_id') ? Number(form.get('owner_user_id')) : null,
+    }).then((created) => {
+      if (!created) return;
+      formElement.reset();
+      setInsertBeforeId('');
+    });
+  };
+
+  const toggleShot = (shotId: number, checked: boolean) => setSelectedShotIds((current) => (
+    checked ? [...new Set([...current, shotId])] : current.filter((id) => id !== shotId)
+  ));
+
+  return (
+    <GlassPanel className="overflow-hidden p-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-studio-border-soft p-4">
+        <div><h2 className="text-base font-semibold text-studio-text-primary">场 {scene.scene_no} · {scene.title}</h2><p className="mt-1 text-xs text-studio-text-muted">{scene.location || '地点未指定'} · {scene.time_of_day} · {scene.shots.length} 镜 · {shotSeconds.toFixed(1)} 秒</p></div>
+        <p className="text-xs text-studio-text-muted">排序版本 {scene.layout_revision}</p>
+      </div>
+      {canManage && scene.shots.length ? (
+        <form className="flex flex-wrap items-end gap-3 border-b border-studio-border-soft bg-studio-surface-soft p-4" onSubmit={(event) => { event.preventDefault(); void onBatchAssign(scene, selectedShotIds, batchOwnerId ? Number(batchOwnerId) : null); }}>
+          <span className="min-w-32 text-sm text-studio-text-secondary">已选 {selectedShotIds.length} 镜</span>
+          <label className="grid min-w-48 gap-1.5 text-sm text-studio-text-secondary">批量负责人<select className="xmt-field" value={batchOwnerId} onChange={(event) => setBatchOwnerId(event.target.value)}><option value="">取消分派</option>{eligibleMembers.map((member) => <option key={member.id} value={member.id}>{member.name || member.username}</option>)}</select></label>
+          <ActionButton type="submit" disabled={saving || selectedShotIds.length === 0}><Save className="h-4 w-4" />批量分派</ActionButton>
+          <ActionButton type="button" onClick={() => setSelectedShotIds([])} disabled={selectedShotIds.length === 0}>清除选择</ActionButton>
+        </form>
+      ) : null}
+      <div className="divide-y divide-studio-border-soft">
+        {scene.shots.length === 0 ? <p className="p-4 text-sm text-studio-text-muted">该场次还没有镜头。</p> : scene.shots.map((shot, index) => (
+          <ShotRow
+            key={shot.id}
+            shot={shot}
+            number={index + 1}
+            canManage={canManage}
+            canEdit={canWrite && (canManage || shot.owner_user_id === actorId)}
+            members={members}
+            selected={selectedShotIds.includes(shot.id)}
+            onSelect={toggleShot}
+            onSave={onUpdateShot}
+          />
+        ))}
+      </div>
+      {canManage ? (
+        <details className="border-t border-studio-border-soft p-4">
+          <summary className="cursor-pointer text-sm font-medium text-studio-primary">新增或插入镜头</summary>
+          <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" onSubmit={handleCreate}>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">插入位置<select className="xmt-field" value={insertBeforeId} onChange={(event) => setInsertBeforeId(event.target.value)}><option value="">追加到场次末尾</option>{scene.shots.map((shot, index) => <option key={shot.id} value={shot.id}>插入到镜 {index + 1} 前（#{shot.id}）</option>)}</select></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary sm:col-span-2">画面动作<textarea className="xmt-field min-h-20" name="action" maxLength={6000} /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">景别<input className="xmt-field" name="shot_size" maxLength={80} placeholder="近景、全景…" /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">运镜<input className="xmt-field" name="camera_move" maxLength={240} placeholder="固定、推、摇…" /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">台词或声音<textarea className="xmt-field min-h-20" name="dialogue_sound" maxLength={4000} /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">目标时长（秒）<input className="xmt-field" type="number" name="target_seconds" min="0" max="3600" step="0.1" /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">负责人<select className="xmt-field" name="owner_user_id"><option value="">暂不指定</option>{members.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.username}</option>)}</select></label>
+            <ActionButton type="submit" variant="primary" disabled={saving}><Plus className="h-4 w-4" />添加镜头</ActionButton>
+          </form>
+        </details>
+      ) : null}
+    </GlassPanel>
+  );
+}
+
+function ShotRow({ shot, number, canManage, canEdit, members, selected, onSelect, onSave }: {
+  shot: DramaShot;
+  number: number;
+  canManage: boolean;
+  canEdit: boolean;
+  members: DramaProjectDetail['members'];
+  selected: boolean;
+  onSelect: (shotId: number, checked: boolean) => void;
+  onSave: (shot: DramaShot, patch: Partial<Pick<DramaShot, 'action' | 'shot_size' | 'camera_move' | 'dialogue_sound' | 'target_seconds' | 'owner_user_id' | 'status'>>) => Promise<void>;
+}) {
+  const [action, setAction] = useState(shot.action);
+  const [shotSize, setShotSize] = useState(shot.shot_size);
+  const [cameraMove, setCameraMove] = useState(shot.camera_move);
+  const [dialogueSound, setDialogueSound] = useState(shot.dialogue_sound);
+  const [targetSeconds, setTargetSeconds] = useState(shot.target_seconds == null ? '' : String(shot.target_seconds));
+  const [ownerUserId, setOwnerUserId] = useState(shot.owner_user_id == null ? '' : String(shot.owner_user_id));
+  const [status, setStatus] = useState<DramaShotStatus>(shot.status);
+  const [comments, setComments] = useState<DramaShotComment[]>([]);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentBody, setCommentBody] = useState('');
+  const [commentError, setCommentError] = useState('');
+  const [commentBusy, setCommentBusy] = useState(false);
+
+  useEffect(() => {
+    setAction(shot.action); setShotSize(shot.shot_size); setCameraMove(shot.camera_move);
+    setDialogueSound(shot.dialogue_sound); setTargetSeconds(shot.target_seconds == null ? '' : String(shot.target_seconds));
+    setOwnerUserId(shot.owner_user_id == null ? '' : String(shot.owner_user_id)); setStatus(shot.status);
+  }, [shot]);
+
+  const dirty = action !== shot.action || shotSize !== shot.shot_size || cameraMove !== shot.camera_move
+    || dialogueSound !== shot.dialogue_sound || targetSeconds !== (shot.target_seconds == null ? '' : String(shot.target_seconds))
+    || status !== shot.status || canManage && ownerUserId !== (shot.owner_user_id == null ? '' : String(shot.owner_user_id));
+
+  const loadComments = async () => {
+    setCommentError('');
+    try { setComments(await getDramaShotComments(shot.id)); }
+    catch (reason) { setCommentError(reason instanceof Error ? reason.message : '读取批注失败'); }
+  };
+
+  const handleComment = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!commentBody.trim() || commentBusy) return;
+    setCommentBusy(true);
+    setCommentError('');
+    try { await addDramaShotComment(shot.id, commentBody); setCommentBody(''); await loadComments(); }
+    catch (reason) { setCommentError(reason instanceof Error ? reason.message : '添加批注失败'); }
+    finally { setCommentBusy(false); }
+  };
+
+  return (
+    <article id={`shot-${shot.id}`} className="scroll-mt-24 p-4" aria-label={`镜头 ${number}`}>
+      <div className="grid gap-3 lg:grid-cols-[65px_minmax(0,2fr)_minmax(120px,0.8fr)_minmax(130px,1fr)_110px_auto] lg:items-start">
+        <div className="flex items-center gap-2"><span className="rounded-lg bg-studio-primary-soft px-2 py-1 text-sm font-semibold text-studio-primary">镜 {number}</span>{canManage ? <input aria-label={`选择镜头 ${number} 批量分派`} type="checkbox" checked={selected} onChange={(event) => onSelect(shot.id, event.target.checked)} /> : null}</div>
+        <label className="grid gap-1 text-xs font-medium text-studio-text-muted">画面动作<textarea className="xmt-field min-h-16 text-sm" value={action} onChange={(event) => setAction(event.target.value)} readOnly={!canEdit} maxLength={6000} /></label>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
+          <label className="grid gap-1 text-xs font-medium text-studio-text-muted">景别<input className="xmt-field text-sm" value={shotSize} onChange={(event) => setShotSize(event.target.value)} readOnly={!canEdit} maxLength={80} /></label>
+          <label className="grid gap-1 text-xs font-medium text-studio-text-muted">运镜<input className="xmt-field text-sm" value={cameraMove} onChange={(event) => setCameraMove(event.target.value)} readOnly={!canEdit} maxLength={240} /></label>
+        </div>
+        <label className="grid gap-1 text-xs font-medium text-studio-text-muted">台词或声音<textarea className="xmt-field min-h-16 text-sm" value={dialogueSound} onChange={(event) => setDialogueSound(event.target.value)} readOnly={!canEdit} maxLength={4000} /></label>
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-1">
+          <label className="grid gap-1 text-xs font-medium text-studio-text-muted">秒数<input className="xmt-field text-sm" type="number" min="0" max="3600" step="0.1" value={targetSeconds} onChange={(event) => setTargetSeconds(event.target.value)} readOnly={!canEdit} /></label>
+          <label className="grid gap-1 text-xs font-medium text-studio-text-muted">状态<select className="xmt-field text-sm" value={status} onChange={(event) => setStatus(event.target.value as DramaShotStatus)} disabled={!canEdit}>{Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 lg:flex-col lg:items-stretch">
+          {canManage ? <label className="grid gap-1 text-xs font-medium text-studio-text-muted">负责人<select className="xmt-field text-sm" value={ownerUserId} onChange={(event) => setOwnerUserId(event.target.value)}>{members.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.username || `成员 ${member.user_id}`}</option>)}<option value="">未分派</option></select></label> : <p className="text-xs text-studio-text-muted">负责人：{shot.owner_name || '未分派'}</p>}
+          {dirty && canEdit ? <ActionButton onClick={() => void onSave(shot, { action, shot_size: shotSize, camera_move: cameraMove, dialogue_sound: dialogueSound, target_seconds: targetSeconds === '' ? null : Number(targetSeconds), status, ...(canManage ? { owner_user_id: ownerUserId ? Number(ownerUserId) : null } : {}) })}><Save className="h-4 w-4" />保存</ActionButton> : null}
+          <a className="text-xs text-studio-primary underline" href={`#shot-${shot.id}`}>镜头链接 · #{shot.id}</a>
+          <ActionButton onClick={() => { const opening = !commentsOpen; setCommentsOpen(opening); if (opening) void loadComments(); }}><MessageSquare className="h-4 w-4" />批注 {shot.comment_count ?? comments.length}</ActionButton>
+        </div>
+      </div>
+      {commentsOpen ? (
+        <div className="mt-4 grid gap-3 border-t border-studio-border-soft pt-3">
+          {commentError ? <p role="alert" className="text-xs text-studio-coral-contrast">{commentError}</p> : null}
+          {comments.length ? <ul className="space-y-2">{comments.map((comment) => <li key={comment.id} className="rounded-lg bg-studio-surface-soft p-3"><p className="whitespace-pre-wrap text-sm text-studio-text-secondary">{comment.body}</p><p className="mt-1 text-xs text-studio-text-muted">{comment.author_name || '成员'} · {formatBeijingTime(comment.created_at)} · 镜头 #{comment.shot_id}</p></li>)}</ul> : <p className="text-xs text-studio-text-muted">暂时没有批注。</p>}
+          {canEdit ? <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => void handleComment(event)}><input className="xmt-field flex-1" value={commentBody} onChange={(event) => setCommentBody(event.target.value)} maxLength={4000} placeholder="添加镜头批注" /><ActionButton type="submit" disabled={commentBusy || !commentBody.trim()}><Send className="h-4 w-4" />发送</ActionButton></form> : null}
+        </div>
+      ) : null}
+    </article>
+  );
+}

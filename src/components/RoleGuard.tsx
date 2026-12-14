@@ -14,7 +14,7 @@ interface RoleGuardProps {
 export default function RoleGuard({ roles, permissions, requireAll = false }: RoleGuardProps) {
   const user = useAuthStore((state) => state.user);
   const location = useLocation();
-  const { loading, hasAnyPermission, hasAllPermissions } = usePermission();
+  const { loading, error, refreshPermissions, hasAnyPermission, hasAllPermissions } = usePermission();
 
   if (!user) {
     return <Navigate to="/login" replace state={{ from: location }} />;
@@ -23,6 +23,17 @@ export default function RoleGuard({ roles, permissions, requireAll = false }: Ro
   if (permissions && permissions.length > 0) {
     if (loading) {
       return <LoadingState type="page" text="正在确认页面访问权限…" />;
+    }
+
+    if (error) {
+      return (
+        <div role="alert" className="mx-auto flex min-h-[40vh] max-w-xl flex-col items-center justify-center gap-4 px-4 text-center text-studio-text-secondary">
+          <p>当前权限信息暂时无法读取，本页尚未开放。请重试权限读取后继续。</p>
+          <button type="button" className="xmt-btn xmt-btn-secondary" onClick={() => void refreshPermissions()}>
+            重试权限读取
+          </button>
+        </div>
+      );
     }
 
     const hasRequiredPermission = requireAll

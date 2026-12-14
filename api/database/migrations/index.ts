@@ -68,6 +68,10 @@ import { anonymousFeedbackSubmitIdempotencyMigration } from './066_anonymous_fee
 import { productionOriginSourceTopicMigration } from './067_production_origin_source_topic';
 import { productionHistorySourceTopicMigration } from './068_production_history_source_topic';
 import { creatorOfficialDailyMetricObservationsMigration } from './069_creator_official_daily_metric_observations';
+import { rolePermissionSeedPersistenceMigration } from './070_role_permission_seed_persistence';
+import { dramaProjectFoundationMigration } from './071_drama_project_foundation';
+import { dramaStoryboardMigration } from './072_drama_storyboard';
+import { userUpdateIdentityOutcomeMigration } from './073_user_update_identity_outcome';
 
 export const databaseMigrations: readonly DatabaseMigration[] = [
   resourceCenterFoundationMigration,
@@ -139,4 +143,8 @@ export const databaseMigrations: readonly DatabaseMigration[] = [
   productionOriginSourceTopicMigration,
   productionHistorySourceTopicMigration,
   creatorOfficialDailyMetricObservationsMigration,
+  rolePermissionSeedPersistenceMigration,
+  dramaProjectFoundationMigration,
+  dramaStoryboardMigration,
+  userUpdateIdentityOutcomeMigration,
 ];

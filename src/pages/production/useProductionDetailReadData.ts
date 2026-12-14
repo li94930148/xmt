@@ -132,8 +132,15 @@ export function useProductionDetailReadData(options: Options) {
           .then((result) => result.data.find((entry) => entry.version === requestedVersion) || null)
           .catch(() => null)
         : Promise.resolve(null);
-      const [topicData, historyData, exactHistoryVersion] = await Promise.all([
-        topicApi.getTopic(productionData.topic_id),
+      const linkedTopicId = Number.isSafeInteger(productionData.topic_id) && productionData.topic_id > 0
+        ? productionData.topic_id
+        : null;
+      const [topicResult, historyData, exactHistoryVersion] = await Promise.all([
+        linkedTopicId === null
+          ? Promise.resolve({ data: null as Topic | null, error: null as unknown })
+          : topicApi.getTopic(linkedTopicId)
+            .then((data) => ({ data, error: null as unknown }))
+            .catch((error: unknown) => ({ data: null as Topic | null, error })),
         workflowApi.getProductionHistory(productionId),
         exactHistoryRequest,
       ]);
@@ -144,7 +151,7 @@ export function useProductionDetailReadData(options: Options) {
       persistedContentRef.current = productionData.content || '';
       setEditData({ content: productionData.content || '', status: productionData.status });
       latestEditContentRef.current = productionData.content || '';
-      setTopic(topicData);
+      setTopic(topicResult.data);
       setHistory(historyData.data);
       setLinkedHistoryVersion(exactHistoryVersion);
       setHistoryPage(historyData.page);
@@ -156,6 +163,19 @@ export function useProductionDetailReadData(options: Options) {
       setConfirmedReviewRefreshPending(false);
       setConfirmedStatusRefreshPending(false);
       setConfirmedDeleteRefreshPending(false);
+      if (linkedTopicId === null) {
+        addNotification({
+          title: '关联选题编号无效',
+          message: '创作记录已读取，但没有有效的关联选题编号。请检查该记录的选题关联后再执行后续流转。',
+          type: 'warning',
+        });
+      } else if (topicResult.error) {
+        addNotification({
+          title: '关联选题暂不可用',
+          message: `创作记录已读取，但关联选题加载失败：${getUserFacingErrorMessage(topicResult.error, '请稍后重试。')}`,
+          type: 'warning',
+        });
+      }
       if (requestedVersion && requestedVersion !== currentVersion && !exactHistoryVersion) {
         addNotification({ title: '创作来源版本暂不可用', message: `没有找到 ${requestedVersion}，当前创作稿仍可正常查看。`, type: 'warning' });
       }

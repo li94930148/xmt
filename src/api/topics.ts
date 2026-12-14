@@ -15,6 +15,7 @@ export class TopicApiError extends Error {
 export type GetTopicsParams = {
   status?: string;
   topic_filter?: 'mine' | 'active';
+  association_stage?: 'production' | 'shooting' | 'publishing';
   search?: string;
   page?: number;
   limit?: number;
@@ -43,9 +44,11 @@ function buildTopicsQuery(params?: GetTopicsParams): string {
   const query = new URLSearchParams();
   const status = params?.status?.trim();
   const topicFilter = params?.topic_filter;
+  const associationStage = params?.association_stage;
   const search = params?.search?.trim();
   if (status) query.set('status', status);
   if (topicFilter) query.set('topic_filter', topicFilter);
+  if (associationStage) query.set('association_stage', associationStage);
   if (search) query.set('search', search);
   query.set('page', String(params?.page ?? 1));
   query.set('limit', String(params?.limit ?? 10));
@@ -66,7 +69,7 @@ export async function getTopics(params?: GetTopicsParams): Promise<TopicsListRes
   const response = await fetch(`${BASE_URL}/topics?${query}`, {
     headers: getAuthHeader()
   });
-  if (!response.ok) throw new Error(await getErrorMessage(response, '获取选题列表失败'));
+  if (!response.ok) throw new TopicApiError(await getErrorMessage(response, '获取选题列表失败'), response.status);
 
   const result = await response.json();
 

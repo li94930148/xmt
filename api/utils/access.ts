@@ -1,5 +1,6 @@
 import { queryOne } from '../database/utils';
 import { User } from '../types';
+import { getPrimaryRoleContentAccessScope, isGlobalContentEditRole } from '../../shared/content-access-scope';
 
 type TopicScopeRecord = {
   id: number;
@@ -24,23 +25,16 @@ export function isPrivilegedUser(user?: User | null) {
   return user?.role === 'admin' || user?.role === 'director';
 }
 
-const CONTENT_ROLE_CODES = new Set([
-  'editor',
-  'copywriter',
-  'post_production',
-  'camera',
-]);
-
 export function isPrivilegedContentRole(user?: User | null) {
-  return Boolean(user?.role && CONTENT_ROLE_CODES.has(user.role));
+  return isGlobalContentEditRole(user?.role);
 }
 
 export function canViewAllContent(user?: User | null) {
-  return isPrivilegedUser(user) || isPrivilegedContentRole(user) || user?.role === 'member';
+  return getPrimaryRoleContentAccessScope(user?.role).view === 'all';
 }
 
 export function canEditAllContent(user?: User | null) {
-  return user?.role === 'admin' || isPrivilegedContentRole(user);
+  return getPrimaryRoleContentAccessScope(user?.role).edit === 'all';
 }
 
 export function canAccessTopic(user: User | undefined, topic: Pick<TopicScopeRecord, 'creator_id' | 'assignee_id' | 'participant_id'> | null | undefined) {

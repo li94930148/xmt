@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import type { Server } from 'node:http';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import {
   createShooting,
   deleteShooting,
@@ -88,11 +88,13 @@ test('shooting list, detail, and version reads use standard envelopes without br
         success: boolean;
         data: Array<{ id: number; topic_id: number; topic_title: string }>;
         pagination: { page: number; limit: number; total: number };
+        summary: { today: number; active: number; handoff: number; done: number };
       };
       assert.equal(listPayload.success, true);
       assert.deepEqual(listPayload.pagination, { page: 1, limit: 1, total: 1 });
       assert.deepEqual(listPayload.data.map((row) => Number(row.id)), [ownShootingId]);
       assert.equal(Number(listPayload.data[0].topic_id), ownTopicId);
+      assert.deepEqual(listPayload.summary, { today: 0, active: 0, handoff: 1, done: 0 });
 
       const detailResponse = await fetch(`${base}/shooting/${ownShootingId}`, { headers: ownerHeaders });
       assert.equal(detailResponse.status, 200);
@@ -130,6 +132,76 @@ test('shooting list, detail, and version reads use standard envelopes without br
       assert.equal(missingVersionsPayload.success, false);
       assert.equal(missingVersionsPayload.code, 'RESOURCE_NOT_FOUND');
 
+      const previousClock = new Date();
+      vi.setSystemTime(new Date('2026-12-09T16:30:00.000Z'));
+      try {
+        const privateTopicId = await executeInsert(
+          'INSERT INTO topics(title,creator_id,assignee_id,status) VALUES(?,?,?,?)',
+          ['只属于他人的私密选题', otherOwnerId, otherOwnerId, 'shooting'],
+        );
+        await executeInsert('INSERT INTO shooting(topic_id,status,operator_id) VALUES(?,?,?)', [privateTopicId, 'completed', otherOwnerId]);
+        const operatorVisibleId = await executeInsert(
+          'INSERT INTO shooting(topic_id,status,operator_id,created_at) VALUES(?,?,?,?)',
+          [otherTopicId, 'planned', ownerId, '2026-12-05 10:00:00'],
+        );
+        const seeded: Array<{ topicId: number; status: string; planDate: string | null; location: string; createdAt: string }> = [
+          { topicId: ownTopicId, status: 'completed', planDate: null, location: '跨页搜索命中标记', createdAt: '2026-01-01 00:00:00' },
+          ...Array.from({ length: 48 }, (_, index) => ({
+            topicId: ownTopicId,
+            status: 'completed',
+            planDate: null,
+            location: `普通地点-${index}`,
+            createdAt: `2026-12-01 00:${String(index).padStart(2, '0')}:00`,
+          })),
+          { topicId: ownTopicId, status: 'planned', planDate: '2026-12-10', location: '北京当天计划', createdAt: '2026-12-03 00:00:00' },
+          { topicId: ownTopicId, status: 'pending', planDate: '2026-12-10', location: '北京当天待定', createdAt: '2026-12-03 00:00:01' },
+          { topicId: ownTopicId, status: 'completed', planDate: '2026-12-10', location: '北京当天完成', createdAt: '2026-12-03 00:00:02' },
+          { topicId: ownTopicId, status: 'cancelled', planDate: '2026-12-10', location: '北京当天取消', createdAt: '2026-12-03 00:00:03' },
+          { topicId: ownTopicId, status: 'planned', planDate: '2026-12-09', location: '北京昨天计划', createdAt: '2026-12-03 00:00:04' },
+          { topicId: ownTopicId, status: 'in_progress', planDate: '2026-12-10', location: '北京当天制作中', createdAt: '2026-12-03 00:00:05' },
+        ];
+        for (const row of seeded) {
+          await executeInsert(
+            'INSERT INTO shooting(topic_id,status,plan_date,location,operator_id,created_at) VALUES(?,?,?,?,?,?)',
+            [row.topicId, row.status, row.planDate, row.location, ownerId, row.createdAt],
+          );
+        }
+
+        const firstPageResponse = await fetch(`${base}/shooting?page=1&limit=10`, { headers: ownerHeaders });
+        const firstPage = await firstPageResponse.json() as {
+          data: Array<{ id: number; topic_title: string }>;
+          pagination: { page: number; limit: number; total: number };
+          summary: { today: number; active: number; handoff: number; done: number };
+        };
+        assert.deepEqual(firstPage.pagination, { page: 1, limit: 10, total: 57 });
+        assert.deepEqual(firstPage.summary, { today: 2, active: 1, handoff: 5, done: 50 });
+
+        const secondPageResponse = await fetch(`${base}/shooting?page=2&limit=10`, { headers: ownerHeaders });
+        const secondPage = await secondPageResponse.json() as typeof firstPage;
+        assert.equal(secondPage.pagination.total, firstPage.pagination.total);
+        assert.deepEqual(secondPage.summary, firstPage.summary, 'KPI are independent of the current page');
+
+        const olderSearchResponse = await fetch(`${base}/shooting?page=1&limit=10&search=${encodeURIComponent('跨页搜索命中标记')}`, { headers: ownerHeaders });
+        const olderSearch = await olderSearchResponse.json() as typeof firstPage;
+        assert.equal(olderSearch.pagination.total, 1, 'server search finds matching records across all pages');
+        assert.equal(olderSearch.data[0].topic_title, '本人选题');
+        assert.deepEqual(olderSearch.summary, firstPage.summary, 'KPI are independent of search results');
+
+        const privateSearchResponse = await fetch(`${base}/shooting?search=${encodeURIComponent('只属于他人的私密选题')}`, { headers: ownerHeaders });
+        const privateSearch = await privateSearchResponse.json() as typeof firstPage;
+        assert.equal(privateSearch.pagination.total, 0, 'search and counts do not reveal out-of-scope records');
+        assert.deepEqual(privateSearch.summary, firstPage.summary, 'out-of-scope records do not affect visible KPI');
+
+        const operatorSearchResponse = await fetch(`${base}/shooting?search=${encodeURIComponent('他人选题')}`, { headers: ownerHeaders });
+        const operatorSearch = await operatorSearchResponse.json() as typeof firstPage;
+        assert.deepEqual(operatorSearch.data.map((row) => Number(row.id)), [operatorVisibleId], 'operator participation remains in the original visible scope');
+
+        const invalidSearch = await fetch(`${base}/shooting?search=${'x'.repeat(201)}`, { headers: ownerHeaders });
+        assert.equal(invalidSearch.status, 400);
+      } finally {
+        vi.setSystemTime(previousClock);
+      }
+
       const forbiddenDetail = await fetch(`${base}/shooting/${otherShootingId}`, { headers: ownerHeaders });
       assert.equal(forbiddenDetail.status, 403);
       assert.equal(forbiddenDetail.headers.get('cache-control'), 'no-store');
@@ -155,20 +227,26 @@ test('shooting clients normalize standard and legacy list/detail/status response
   const originalFetch = globalThis.fetch;
   let nextPayload: unknown;
   let nextStatus = 200;
-  globalThis.fetch = (async () => new Response(JSON.stringify(nextPayload), {
+  let nextUrl = '';
+  globalThis.fetch = (async (input) => {
+    nextUrl = String(input);
+    return new Response(JSON.stringify(nextPayload), {
     status: nextStatus,
     headers: { 'Content-Type': 'application/json' },
-  })) as typeof fetch;
+    });
+  }) as typeof fetch;
 
   const rows = [{ id: 31, topic_id: 8, status: 'planned' }];
   const detail = { id: 31, topic_id: 8, status: 'completed', production: null };
   const versions = [{ id: 81, document_type: 'shooting_script', document_id: '31', version: 'v1.0', content: '稿件' }];
   try {
-    nextPayload = { success: true, data: rows, pagination: { page: 2, limit: 20, total: 31 } };
-    assert.deepEqual(await getShooting({ page: 2, limit: 20 }), { data: rows, total: 31, page: 2, limit: 20 });
+    const summary = { today: 2, active: 3, handoff: 7, done: 11 };
+    nextPayload = { success: true, data: rows, pagination: { page: 2, limit: 20, total: 31 }, summary };
+    assert.deepEqual(await getShooting({ page: 2, limit: 20, search: '跨页' }), { data: rows, total: 31, page: 2, limit: 20, summary });
+    assert.equal(new URL(nextUrl, 'http://xmt.test').searchParams.get('search'), '跨页');
 
     nextPayload = { data: rows, total: 31, page: 2, limit: 20 };
-    assert.deepEqual(await getShooting({ page: 2, limit: 20 }), { data: rows, total: 31, page: 2, limit: 20 }, 'legacy flat pagination remains readable');
+    assert.deepEqual(await getShooting({ page: 2, limit: 20 }), { data: rows, total: 31, page: 2, limit: 20, summary: null }, 'legacy flat pagination remains readable without summary');
 
     nextPayload = { success: true, data: detail };
     assert.deepEqual(await getShootingById(31), detail);

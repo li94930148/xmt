@@ -117,6 +117,11 @@ async function testGetTopicsOmitsEmptyFilters() {
     await getTopics({ topic_filter: 'mine', page: 2, limit: 20 });
     assert.ok(requestedUrl.includes('topic_filter=mine'), 'the mobile per-topic filter is sent to the server');
     assert.ok(requestedUrl.includes('page=2'), 'filter requests retain the current page');
+
+    await getTopics({ association_stage: 'shooting', search: '第 11 条', page: 2, limit: 20 });
+    assert.ok(requestedUrl.includes('association_stage=shooting'), 'association stage filtering is sent to the server');
+    assert.ok(requestedUrl.includes('search=%E7%AC%AC+11+%E6%9D%A1'), 'association search text is encoded in the server query');
+    assert.ok(requestedUrl.includes('page=2') && requestedUrl.includes('limit=20'), 'association searches retain server pagination');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -209,7 +214,9 @@ async function testTopicQuerySchemaAcceptsEmptyStrings() {
   assert.equal(topicQuerySchema.parse({ status: 'creation' }).status, 'creation', 'the dashboard creation-stage alias is accepted by topic list queries');
   assert.equal(topicQuerySchema.parse({ topic_filter: 'mine' }).topic_filter, 'mine');
   assert.equal(topicQuerySchema.parse({ topic_filter: 'active' }).topic_filter, 'active');
+  assert.equal(topicQuerySchema.parse({ association_stage: 'shooting' }).association_stage, 'shooting');
   assert.throws(() => topicQuerySchema.parse({ topic_filter: 'all' }));
+  assert.throws(() => topicQuerySchema.parse({ association_stage: 'unknown' }));
 }
 
 test('deduplicates identical list errors until a successful fetch', testControllerDedupsIdenticalErrors);

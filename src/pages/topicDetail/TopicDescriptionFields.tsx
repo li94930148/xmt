@@ -38,7 +38,7 @@ export default function TopicDescriptionFields({
             name="topic-project-background"
             aria-labelledby="topic-project-background-label"
             value={projectBackground}
-            disabled={saveRecoveryActive}
+            readOnly={!canEditDescription || saveRecoveryActive}
             onChange={(event) => onProjectBackgroundChange(event.target.value)}
             rows={4}
             className={`w-full px-3 py-2 ${styles.bgInput} ${styles.borderInput} rounded-lg ${styles.textPrimary} focus:outline-none focus:ring-2 focus:ring-studio-primary resize-none`}
@@ -63,7 +63,7 @@ export default function TopicDescriptionFields({
             name="topic-target-audience"
             aria-labelledby="topic-target-audience-label"
             value={targetAudience}
-            disabled={saveRecoveryActive}
+            readOnly={!canEditDescription || saveRecoveryActive}
             onChange={(event) => onTargetAudienceChange(event.target.value)}
             rows={4}
             className={`w-full px-3 py-2 ${styles.bgInput} ${styles.borderInput} rounded-lg ${styles.textPrimary} focus:outline-none focus:ring-2 focus:ring-studio-primary resize-none`}

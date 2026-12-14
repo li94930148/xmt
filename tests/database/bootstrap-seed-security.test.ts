@@ -61,22 +61,43 @@ async function assertDatabaseSeed(mode: 'development' | 'disabled' | 'enabled') 
     assert.equal(/[A-Za-z0-9_-]{43}/.test(combinedOutput), false, 'spawned test processes never print generated passwords');
     const resultLine = child.stdout.split('\n').find((line) => line.startsWith('BOOTSTRAP_RESULT='));
     assert(resultLine, 'child process returns a sanitized database result');
-    return JSON.parse(resultLine.slice('BOOTSTRAP_RESULT='.length)) as {
+    const result = JSON.parse(resultLine.slice('BOOTSTRAP_RESULT='.length)) as {
       mode: string;
       users: Array<{ username: string; force_change_password: number }>;
       knownDefaultPasswordsMatch: boolean[];
       credentialLogCount: number;
       credentialLogUsernames: string[];
       credentialsMatchSeededUsers: boolean[];
+      revokedPermissionsStayedRemoved: boolean[];
+      customizedRoleNameSurvived: boolean;
     };
+
+    if (mode === 'development') {
+      for (const restartNumber of [1, 2]) {
+        const restart = spawnSync(process.execPath, [tsxCli, testFile, '--child-development-restart'], {
+          env,
+          encoding: 'utf8',
+          timeout: 120_000,
+        });
+        assert.equal(restart.status, 0, `isolated database restart ${restartNumber} exits successfully`);
+        const restartLine = restart.stdout.split('\n').find((line) => line.startsWith('BOOTSTRAP_RESULT='));
+        assert(restartLine, `restart ${restartNumber} returns a sanitized database result`);
+        const restarted = JSON.parse(restartLine.slice('BOOTSTRAP_RESULT='.length)) as typeof result;
+        assert.equal(restarted.revokedPermissionsStayedRemoved.length, 4);
+        assert(restarted.revokedPermissionsStayedRemoved.every(Boolean), `revoked permissions remain removed after process restart ${restartNumber}`);
+        assert.equal(restarted.customizedRoleNameSurvived, true, `custom role name and description survive process restart ${restartNumber}`);
+      }
+    }
+
+    return result;
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
 }
 
-const childMode = process.argv.find((argument) => ['--child-development', '--child-disabled', '--child-enabled'].includes(argument));
+const childMode = process.argv.find((argument) => ['--child-development', '--child-development-restart', '--child-disabled', '--child-enabled'].includes(argument));
 if (childMode) {
-  const mode = childMode === '--child-enabled' ? 'enabled' : childMode === '--child-development' ? 'development' : 'disabled';
+  const mode = childMode === '--child-enabled' ? 'enabled' : childMode === '--child-development' || childMode === '--child-development-restart' ? 'development' : 'disabled';
   const { apiLogger } = await import('../../api/observability/logger.js');
   const capturedCredentials = new Map<string, string>();
   const mutableLogger = apiLogger as unknown as { warn: (...args: unknown[]) => unknown };
@@ -93,6 +114,62 @@ if (childMode) {
   const { initDatabase, db, closeDatabase } = await import('../../api/database/db.js');
   await initDatabase();
   await initDatabase();
+  const revokedPermissionsStayedRemoved: boolean[] = [];
+  let customizedRoleNameSurvived = true;
+  if (mode === 'development') {
+    const rolePermissionPairs: Array<[string, string]> = [
+      ['editor', 'topic:update'],
+      ['camera', 'report:view'],
+      ['post_production', 'creator:data:view'],
+      ['director', 'douyin:view'],
+    ];
+    if (childMode === '--child-development-restart') {
+      const binding = await db.execute({
+        sql: `SELECT COUNT(*) AS total FROM role_permissions rp
+              JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
+              WHERE (r.code='editor' AND p.code='topic:update')
+                 OR (r.code='camera' AND p.code='report:view')
+                 OR (r.code='post_production' AND p.code='creator:data:view')
+                 OR (r.code='director' AND p.code='douyin:view')`,
+      });
+      assert.equal(Number(binding.rows[0]?.total), 0, 'a fresh process does not restore administrator-revoked default permissions');
+      revokedPermissionsStayedRemoved.push(true, true, true, true);
+    } else {
+      for (const [roleCode, permissionCode] of rolePermissionPairs) {
+        const binding = await db.execute({
+          sql: `SELECT 1 FROM role_permissions rp
+                JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
+                WHERE r.code=? AND p.code=?`,
+          args: [roleCode, permissionCode],
+        });
+        assert.equal(binding.rows.length, 1, `new database seeds default ${roleCode}/${permissionCode}`);
+        await db.execute({
+          sql: `DELETE FROM role_permissions
+                WHERE role_id=(SELECT id FROM roles WHERE code=?)
+                  AND permission_id=(SELECT id FROM permissions WHERE code=?)`,
+          args: [roleCode, permissionCode],
+        });
+      }
+      await db.execute({
+        sql: `UPDATE roles SET name=?,description=? WHERE code='editor'`,
+        args: ['本地自定义编辑名', '本地自定义角色说明'],
+      });
+      await initDatabase();
+      await initDatabase();
+      for (const [roleCode, permissionCode] of rolePermissionPairs) {
+        const binding = await db.execute({
+          sql: `SELECT 1 FROM role_permissions rp
+                JOIN roles r ON r.id=rp.role_id JOIN permissions p ON p.id=rp.permission_id
+                WHERE r.code=? AND p.code=?`,
+          args: [roleCode, permissionCode],
+        });
+        revokedPermissionsStayedRemoved.push(binding.rows.length === 0);
+      }
+    }
+    const editor = await db.execute({ sql: `SELECT name,description FROM roles WHERE code='editor'` });
+    customizedRoleNameSurvived = editor.rows[0]?.name === '本地自定义编辑名'
+      && editor.rows[0]?.description === '本地自定义角色说明';
+  }
   const result = await db.execute({
     sql: `SELECT username, password, force_change_password FROM users
           WHERE username IN ('admin', 'director', 'member1', 'member2') ORDER BY username`,
@@ -119,14 +196,19 @@ if (childMode) {
     credentialLogCount: capturedCredentials.size,
     credentialLogUsernames: [...capturedCredentials.keys()],
     credentialsMatchSeededUsers,
+    revokedPermissionsStayedRemoved,
+    customizedRoleNameSurvived,
   })}`);
-  closeDatabase();
+  await closeDatabase();
 } else {
   const development = await assertDatabaseSeed('development');
   assert.deepEqual(development.users.map((user) => user.username), [...defaults.keys()]);
   assert(development.users.every((user) => user.force_change_password === 1), 'development bootstrap accounts require password change');
   assert(development.knownDefaultPasswordsMatch.every((matches) => !matches), 'development bootstrap passwords do not match known weak defaults');
   assert.equal(development.credentialLogCount, 0, 'non-interactive development runs do not emit credentials');
+  assert(development.revokedPermissionsStayedRemoved.length === 4 && development.revokedPermissionsStayedRemoved.every(Boolean),
+    'permission removals for topic, report, creator, and Douyin remain removed across two restarts');
+  assert.equal(development.customizedRoleNameSurvived, true, 'restarts preserve customized built-in role names and descriptions');
 
   const disabled = await assertDatabaseSeed('disabled');
   assert.equal(disabled.users.length, 0, 'production seeding is disabled unless explicitly enabled');

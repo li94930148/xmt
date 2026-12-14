@@ -119,11 +119,12 @@ export type TopicServiceDependencies = {
 export class TopicService {
   constructor(private readonly dependencies: TopicServiceDependencies) {}
 
-  async listTopics(actor: TopicActor, query: { status?: unknown; topic_filter?: 'mine' | 'active'; search?: unknown; page: number; limit: number }): Promise<TopicPage> {
+  async listTopics(actor: TopicActor, query: { status?: unknown; topic_filter?: 'mine' | 'active'; association_stage?: 'production' | 'shooting' | 'publishing'; search?: unknown; page: number; limit: number }): Promise<TopicPage> {
     return this.dependencies.repository.list({
       ...query,
       actorId: actor.id,
       viewAll: this.dependencies.policy.canViewAll(actor),
+      associationEditAll: this.dependencies.policy.canEditAll?.(actor) ?? false,
     });
   }
 

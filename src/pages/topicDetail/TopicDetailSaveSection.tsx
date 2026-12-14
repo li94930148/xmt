@@ -9,6 +9,7 @@ type TopicDetailSaveSectionProps = {
   isAggregateSaving: boolean;
   saveDisabled: boolean;
   cancelDisabled: boolean;
+  permissionWriteBlockedNotice: string | null;
   cancelClassName: string;
   onSave: () => void;
   onCancel: () => void;
@@ -29,6 +30,7 @@ export default function TopicDetailSaveSection({
   isAggregateSaving,
   saveDisabled,
   cancelDisabled,
+  permissionWriteBlockedNotice,
   cancelClassName,
   onSave,
   onCancel,
@@ -64,6 +66,11 @@ export default function TopicDetailSaveSection({
           </button>
         </div>
       )}
+      {permissionWriteBlockedNotice ? (
+        <p role="alert" data-testid="topic-permission-write-blocked" className="mb-6 rounded-xl border border-studio-amber/30 bg-studio-amber-soft px-4 py-3 text-sm text-studio-amber-contrast">
+          {permissionWriteBlockedNotice}
+        </p>
+      ) : null}
       {feedback ? (
         <p role="alert" className="mb-6 rounded-xl border border-studio-coral/30 bg-studio-coral/10 px-4 py-3 text-sm text-studio-coral-contrast">
           {feedback}

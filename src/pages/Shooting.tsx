@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Calendar, CheckCircle, Clock3, FileText, MapPin, Plus, Trash2, UserRound, Video } from 'lucide-react';
-import { createShooting, getShooting, getShootingCreateStatus, getTopic, getTopics } from '../api';
+import { createShooting, getShootingCreateStatus, getTopic } from '../api';
 import { ConfirmModal, FormModal, LoadingState } from '../components/common';
 import ActionButton from '../components/studio/ActionButton';
 import GlassPanel from '../components/studio/GlassPanel';
@@ -12,14 +12,16 @@ import SearchBar from '../components/studio/SearchBar';
 import StageProgress, { type StageItem } from '../components/studio/StageProgress';
 import StatusPill, { type StatusTone } from '../components/studio/StatusPill';
 import StudioEmptyState from '../components/studio/EmptyState';
+import TopicAssociationPicker from '../components/TopicAssociationPicker';
 import TaskFlowCard from '../components/studio/TaskFlowCard';
 import { getUserFacingErrorMessage } from '../lib/userFacingError';
+import { getTopicAssociationPermissionMessage } from '../lib/topicAssociation';
 import { formatBeijingDate } from '../lib/utils';
-import { dateKeyBjt } from '../../shared/time/index.js';
 import { useAppStore, useAuthStore } from '../store';
 import { Shooting as ShootingType, Topic } from '../types';
 import { getWorkflowStatusLabel } from '../platform/workflow-status-labels';
 import { useShootingTransitionWorkflow } from './useShootingTransitionWorkflow';
+import { useShootingListData } from './shooting/useShootingListData';
 
 type ConfirmAction =
   | { type: 'delete'; shootingId: number; topicTitle: string }
@@ -310,11 +312,22 @@ function getNextAction(status: string) {
 
 export default function Shooting() {
   const authUserId = useAuthStore((state) => state.user?.id);
-  const [shootings, setShootings] = useState<ShootingType[]>([]);
+  const {
+    shootings,
+    setShootings,
+    searchTerm,
+    setSearchTerm,
+    summary,
+    loading,
+    loadError,
+    page,
+    setPage,
+    total,
+    setTotal,
+    pageSize,
+    fetchData,
+  } = useShootingListData();
   const [topics, setTopics] = useState<Topic[]>([]);
-  const [searchTerm, setSearchTerm] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [formData, setFormData] = useState(initialFormData);
@@ -327,12 +340,8 @@ export default function Shooting() {
   const [createVerificationLoading, setCreateVerificationLoading] = useState(false);
   const createVerificationLockRef = useRef(false);
   const restoredCreateVerificationStartedRef = useRef(false);
-  const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
   const mutationLockRef = useRef(false);
   const [mutationLoading, setMutationLoading] = useState(false);
-  // 页大小以服务端返回为准，避免前端写死与后端默认值脱节
-  const [pageSize, setPageSize] = useState(50);
 
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -343,42 +352,9 @@ export default function Shooting() {
   const handoffHandledRef = useRef(false);
   const handoffLookupStartedRef = useRef(false);
 
-  const fetchData = useCallback(async (requestedPage: number): Promise<boolean> => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      let result = await getShooting({ page: requestedPage });
-      // 删除末页最后一条后当前页会越界变空，回退到上一页避免出现空白列表
-      if (result.data.length === 0 && result.page > 1) {
-        result = await getShooting({ page: result.page - 1 });
-      }
-      setShootings(result.data);
-      setPage(result.page);
-      setTotal(result.total);
-      setPageSize((current) => result.limit || current);
-
-      const topicList = await getTopics();
-      setTopics(
-        topicList.data.filter(
-          (topic) =>
-            topic.status === 'approved' ||
-            topic.status === 'production' ||
-            topic.status === 'shooting',
-        ),
-      );
-      setRefreshNotice(null);
-      return true;
-    } catch (error) {
-      setLoadError(getUserFacingErrorMessage(error, '暂时无法读取制作计划，请稍后重试。'));
-      return false;
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
-    void fetchData(1);
-  }, [fetchData]);
+    if (!loading && !loadError) setRefreshNotice(null);
+  }, [loadError, loading]);
 
   useEffect(() => {
     if (handoffHandledRef.current || !Number.isSafeInteger(requestedTopicId) || requestedTopicId <= 0 || loading || loadError) return;
@@ -466,7 +442,7 @@ export default function Shooting() {
       ? { title: '创建结果已核实', message: `服务器确认制作计划 #${shootingId} 已创建，没有重复提交。`, type: 'success' }
       : { title: '创建成功', message: '制作计划已添加，没有重复创建。', type: 'success' });
     await refreshAfterConfirmedMutation('服务端已确认制作计划创建', 1);
-  }, [addNotification, refreshAfterConfirmedMutation]);
+  }, [addNotification, refreshAfterConfirmedMutation, setPage]);
 
   const resolvePendingShootingCreate = useCallback(async (pending: PendingShootingCreateVerification) => {
     try {
@@ -535,7 +511,12 @@ export default function Shooting() {
           setPendingCreateVerification(null);
           setFormData(shootingCreateFormData(pending.payload));
           setShowCreateModal(true);
-          addNotification({ title: '创建失败', message: getUserFacingErrorMessage(error, '制作计划创建失败，请检查后重试。'), type: 'error' });
+          const associationMessage = getTopicAssociationPermissionMessage(error);
+          addNotification({
+            title: associationMessage ? '无权关联此选题' : '创建失败',
+            message: associationMessage ?? getUserFacingErrorMessage(error, '制作计划创建失败，请检查后重试。'),
+            type: 'error',
+          });
         } else {
           await resolvePendingShootingCreate(checking);
         }
@@ -644,26 +625,7 @@ export default function Shooting() {
     }
   };
 
-  const filteredShootings = useMemo(
-    () =>
-      shootings.filter(
-        (shooting) =>
-          shooting.topic_title?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          shooting.location?.toLowerCase().includes(searchTerm.toLowerCase()),
-      ),
-    [searchTerm, shootings],
-  );
-
-  const todayKey = dateKeyBjt();
-  const metrics = useMemo(
-    () => ({
-      today: shootings.filter((item) => item.plan_date?.slice(0, 10) === todayKey).length,
-      active: shootings.filter((item) => item.status === 'in_progress').length,
-      handoff: shootings.filter((item) => item.status === 'planned' || item.status === 'pending').length,
-      done: shootings.filter((item) => item.status === 'completed').length,
-    }),
-    [shootings, todayKey],
-  );
+  const metrics = summary ?? { today: '—', active: '—', handoff: '—', done: '—' };
 
   const confirmTitle = confirmAction?.type === 'delete' ? '确认删除' : '确认完成';
   const confirmText = confirmAction?.type === 'delete' ? '确认删除' : '确认完成';
@@ -774,6 +736,7 @@ export default function Shooting() {
       <GlassPanel className="p-4">
         <SearchBar
           value={searchTerm}
+          maxLength={200}
           onChange={(event) => setSearchTerm(event.target.value)}
           placeholder="搜索选题标题或拍摄地点..."
           className="max-w-xl"
@@ -782,7 +745,7 @@ export default function Shooting() {
 
       {loading ? (
         <LoadingState type="section" text="正在加载制作计划..." />
-      ) : loadError && shootings.length === 0 ? null : filteredShootings.length === 0 ? (
+      ) : loadError && shootings.length === 0 ? null : shootings.length === 0 ? (
         <StudioEmptyState
           icon={FileText}
           title="暂无制作计划"
@@ -792,7 +755,7 @@ export default function Shooting() {
         />
       ) : (
         <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          {filteredShootings.map((shooting) => (
+          {shootings.map((shooting) => (
             <TaskFlowCard
               key={shooting.id}
               eyebrow={topicStatusText[shooting.topic_status || 'shooting'] || '成片制作'}
@@ -878,26 +841,17 @@ export default function Shooting() {
         size="lg"
       >
         <div className="space-y-4">
-          <div>
-            <label htmlFor="shooting-create-topic-id" className="mb-2 block text-sm font-medium text-studio-text-secondary">
-              关联选题 <span aria-hidden="true">*</span>
-            </label>
-            <select
-              id="shooting-create-topic-id"
-              name="topic_id"
-              required
-              value={formData.topic_id}
-              onChange={(event) => setFormData({ ...formData, topic_id: event.target.value })}
-              className="w-full rounded-button border border-studio-border-soft bg-studio-surface-soft px-4 py-2 text-studio-text-primary focus:border-studio-border-active focus:ring-2 focus:ring-studio-primary/20"
-            >
-              <option value="">请选择选题</option>
-              {topics.map((topic) => (
-                <option key={topic.id} value={topic.id}>
-                  {topic.title}
-                </option>
-              ))}
-            </select>
-          </div>
+          <TopicAssociationPicker
+            id="shooting-create-topic-id"
+            name="topic_id"
+            value={formData.topic_id}
+            stage="shooting"
+            selectedTopic={topics.find((topic) => Number(topic.id) === Number(formData.topic_id)) ?? null}
+            disabled={mutationLoading || mutationWritesLocked}
+            required
+            onChange={(value) => setFormData((current) => ({ ...current, topic_id: value }))}
+            onTopicSelected={(topic) => setTopics((current) => [topic, ...current.filter((item) => Number(item.id) !== Number(topic.id))])}
+          />
 
           <div>
             <label htmlFor="shooting-create-plan-date" className="mb-2 block text-sm font-medium text-studio-text-secondary">计划日期</label>

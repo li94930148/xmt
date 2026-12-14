@@ -40,6 +40,7 @@ type HarnessState = {
   workflow: Workflow;
   data: Detail;
   scriptContent: string;
+  setScriptContent: (value: string) => void;
   editMode: boolean;
 };
 
@@ -140,7 +141,7 @@ async function mount(actorId = 41, recordId = 501) {
       setEditMode(true);
     }, [publishingId, userId]);
 
-    current = { workflow, data, scriptContent, editMode };
+    current = { workflow, data, scriptContent, setScriptContent, editMode };
     return createElement('output', null, `${data.topic_title}:${workflow.saving}`);
   }
 
@@ -192,11 +193,28 @@ test('saves the current script and clears only its recovery receipt', async () =
     script_content: '待保存的新剧本',
     script_source_production_id: 73,
     script_source_version: 'v2.1',
+    expected_content: '原始发布剧本',
+    expected_source_production_id: 73,
+    expected_source_version: 'v2.1',
   });
   assert.equal(hook.get().data.script_content, '待保存的新剧本');
   assert.equal(hook.get().editMode, false);
   assert.equal(hook.get().workflow.pendingScriptSaveVerification, null);
   assert.equal(dom.window.sessionStorage.length, 0);
+});
+
+test('advances the source and body baseline after each confirmed ordinary save', async () => {
+  const hook = await mount();
+  await act(async () => { await hook.get().workflow.handleSaveScript(); });
+  await act(async () => { hook.get().setScriptContent('第三稿'); });
+  let saved = false;
+  await act(async () => { saved = await hook.get().workflow.handleSaveScript(); });
+
+  assert.equal(saved, true);
+  assert.equal(apiMocks.updatePublishing.mock.calls.length, 2);
+  assert.equal(apiMocks.updatePublishing.mock.calls[1]?.[1].expected_content, '待保存的新剧本');
+  assert.equal(apiMocks.updatePublishing.mock.calls[1]?.[1].expected_source_production_id, 73);
+  assert.equal(apiMocks.updatePublishing.mock.calls[1]?.[1].expected_source_version, 'v2.1');
 });
 
 test('read-only confirmation recognizes a saved target without resending the update', async () => {
@@ -208,6 +226,7 @@ test('read-only confirmation recognizes a saved target without resending the upd
 
   assert.equal(saved, true);
   assert.equal(apiMocks.updatePublishing.mock.calls.length, 1);
+  assert.equal(apiMocks.updatePublishing.mock.calls[0]?.[1].expected_content, '原始发布剧本');
   assert.equal(apiMocks.getPublishingById.mock.calls.length, 1);
   assert.equal(hook.get().data.script_content, '待保存的新剧本');
   assert.equal(hook.get().workflow.pendingScriptSaveVerification, null);
@@ -223,11 +242,30 @@ test('keeps an unchanged server value and the draft after an uncertain save, wit
 
   assert.equal(saved, false);
   assert.equal(apiMocks.updatePublishing.mock.calls.length, 1);
+  assert.equal(apiMocks.updatePublishing.mock.calls[0]?.[1].expected_source_production_id, 73);
+  assert.equal(apiMocks.updatePublishing.mock.calls[0]?.[1].expected_source_version, 'v2.1');
   assert.equal(hook.get().data.script_content, '原始发布剧本');
   assert.equal(hook.get().scriptContent, '待保存的新剧本');
   assert.equal(hook.get().editMode, true);
   assert.equal(hook.get().workflow.pendingScriptSaveVerification, null);
   assert.equal(dom.window.sessionStorage.length, 0);
+});
+
+test('preserves the draft on a definitive baseline conflict without readback or automatic resend', async () => {
+  apiMocks.updatePublishing.mockRejectedValueOnce(Object.assign(new Error('基线冲突'), { status: 409 }));
+  const hook = await mount();
+  let saved = true;
+  await act(async () => { saved = await hook.get().workflow.handleSaveScript(); });
+
+  assert.equal(saved, false);
+  assert.equal(apiMocks.updatePublishing.mock.calls.length, 1);
+  assert.equal(apiMocks.getPublishingById.mock.calls.length, 0, 'a definitive conflict does not start a speculative readback');
+  assert.equal(hook.get().scriptContent, '待保存的新剧本');
+  assert.equal(hook.get().data.script_content, '原始发布剧本');
+  assert.equal(hook.get().editMode, true);
+  assert.equal(hook.get().workflow.pendingScriptSaveVerification, null);
+  assert.equal(dom.window.sessionStorage.length, 0);
+  assert.equal(notifications.mock.calls.at(-1)?.[0].title, '剧本基线冲突');
 });
 
 test('an older attempt cannot clear a newer identical recovery receipt', () => {

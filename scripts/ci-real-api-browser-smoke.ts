@@ -15,6 +15,35 @@ const VITE_HOST = '127.0.0.1';
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 type ApiResult = { status: number; body: unknown };
+type CapturedUserMutation = { pathname: string; method: string; body: string | null };
+
+async function installUserMutationCapture(page: Page) {
+  await page.addInitScript(() => {
+    const captured: CapturedUserMutation[] = [];
+    Object.defineProperty(window, '__xmtCapturedUserMutations', { value: captured, configurable: true });
+    const originalFetch = window.fetch.bind(window);
+    window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const requestUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
+      const pathname = new URL(requestUrl, window.location.href).pathname;
+      if (method === 'PUT' && /^\/api\/users\/\d+$/.test(pathname)) {
+        captured.push({ pathname, method, body: typeof init?.body === 'string' ? init.body : null });
+      }
+      return originalFetch(input, init);
+    }) as typeof window.fetch;
+  });
+}
+
+async function readCapturedUserMutationBody(page: Page, pathname: string) {
+  const rawBody = await page.evaluate((expectedPath) => {
+    const captured = (window as Window & { __xmtCapturedUserMutations?: CapturedUserMutation[] }).__xmtCapturedUserMutations ?? [];
+    return [...captured].reverse().find((request) => request.pathname === expectedPath && request.method === 'PUT')?.body ?? null;
+  }, pathname);
+  assert.equal(typeof rawBody, 'string', `Browser fetch must include a JSON body for PUT ${pathname}`);
+  const body: unknown = JSON.parse(rawBody);
+  assert(body && typeof body === 'object' && !Array.isArray(body), `Browser fetch body for PUT ${pathname} must be a JSON object`);
+  return body as Record<string, unknown>;
+}
 
 function assertNeverSecretPath(databasePath: string) {
   const normalized = path.resolve(databasePath);
@@ -589,6 +618,7 @@ async function main() {
     adminContext = await browser.newContext({ baseURL: appBaseUrl, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 1000 } });
     memberContext = await browser.newContext({ baseURL: appBaseUrl, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 1000 } });
     const adminPage = await adminContext.newPage();
+    await installUserMutationCapture(adminPage);
     let memberPage = await memberContext.newPage();
     scopeContext = await browser.newContext({ baseURL: appBaseUrl, ignoreHTTPSErrors: true, viewport: { width: 1_440, height: 1_000 } });
     const scopePage = await scopeContext.newPage();
@@ -628,7 +658,7 @@ async function main() {
     await adminPage.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
     const memberUpdateResponse = await memberUpdateResponsePromise;
     assert.equal(memberUpdateResponse.status(), 200, 'Changing only an enabled member name must succeed through the real user API');
-    const memberUpdateBody = memberUpdateResponse.request().postDataJSON() as Record<string, unknown>;
+    const memberUpdateBody = await readCapturedUserMutationBody(adminPage, memberUpdatePath);
     assert.deepEqual(Object.keys(memberUpdateBody).sort(), ['client_request_id', 'name'], 'Name-only profile edits must not submit role, activation, email, or password fields');
     assert.equal(memberUpdateBody.name, updatedName, 'The real browser request must submit the changed name');
     const storedMember = await seeds.db.execute({
@@ -683,7 +713,7 @@ async function main() {
     await adminPage.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
     const enabledRoleResponse = await enabledRoleResponsePromise;
     assert.equal(enabledRoleResponse.status(), 200, 'Role-only edits must succeed for an enabled account');
-    const enabledRoleBody = enabledRoleResponse.request().postDataJSON() as Record<string, unknown>;
+    const enabledRoleBody = await readCapturedUserMutationBody(adminPage, enabledRoleUpdatePath);
     assert.deepEqual(Object.keys(enabledRoleBody).sort(), ['client_request_id', 'role'], 'Enabled role edits must omit name and activation fields');
     assert.equal(enabledRoleBody.role, 'camera');
     assert.deepEqual(await seeds.db.execute({
@@ -720,7 +750,7 @@ async function main() {
     await adminPage.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
     const disabledNameResponse = await disabledNameResponsePromise;
     assert.equal(disabledNameResponse.status(), 200, 'Name-only edits must succeed for a disabled account');
-    const disabledNameBody = disabledNameResponse.request().postDataJSON() as Record<string, unknown>;
+    const disabledNameBody = await readCapturedUserMutationBody(adminPage, disabledUpdatePath);
     assert.deepEqual(Object.keys(disabledNameBody).sort(), ['client_request_id', 'name'], 'Disabled name edits must omit role and activation fields');
     assert.equal(disabledNameBody.name, updatedDisabledName);
     assert.deepEqual(await seeds.db.execute({
@@ -743,7 +773,7 @@ async function main() {
     await adminPage.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
     const disabledRoleResponse = await disabledRoleResponsePromise;
     assert.equal(disabledRoleResponse.status(), 200, 'Role-only edits must succeed for a disabled account');
-    const disabledRoleBody = disabledRoleResponse.request().postDataJSON() as Record<string, unknown>;
+    const disabledRoleBody = await readCapturedUserMutationBody(adminPage, disabledUpdatePath);
     assert.deepEqual(Object.keys(disabledRoleBody).sort(), ['client_request_id', 'role'], 'Disabled role edits must omit name and activation fields');
     assert.equal(disabledRoleBody.role, 'camera');
     assert.deepEqual(await seeds.db.execute({

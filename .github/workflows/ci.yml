@@ -64,6 +64,19 @@ jobs:
           name: xmt-android-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
+  drama-domain-contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run test:drama-foundation-migration
+      - run: npm run test:drama-storyboard-migration
+      - run: npm run test:drama-projects-http
+
   creator-agent-package-contract:
     runs-on: windows-latest
     steps:

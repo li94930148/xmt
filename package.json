@@ -1,7 +1,7 @@
 {
   "name": "xmt",
   "private": true,
-  "version": "10.1.273",
+  "version": "10.1.274",
   "type": "module",
   "scripts": {
     "client:dev": "vite",

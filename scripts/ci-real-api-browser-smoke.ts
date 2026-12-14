@@ -913,8 +913,8 @@ async function main() {
     assert.equal(assignableUsersStatus, 200, 'Audit dialog must read assignable users from the real API');
     const assigneeSelect = adminPage.locator('#topic-audit-assignee');
     await assigneeSelect.waitFor({ state: 'visible' });
-    await waitUntil(async () => assigneeSelect.locator('option').allTextContents().then((options) => options.includes('CI 浏览器成员')), 'real assignee option');
-    await assigneeSelect.selectOption({ label: 'CI 浏览器成员' });
+    await waitUntil(async () => assigneeSelect.locator('option').allTextContents().then((options) => options.includes(updatedName)), 'real assignee option after profile update');
+    await assigneeSelect.selectOption({ label: updatedName });
     await adminPage.locator('#topic-audit-comment').fill('B6 浏览器验收：真实提交并核对负责人');
     const auditResponsePromise = adminPage.waitForResponse((response) => new URL(response.url()).pathname === `/api/topics/${seeds.auditTopicId}/audit` && response.request().method() === 'POST');
     await adminPage.getByRole('button', { name: '通过审核', exact: true }).click();

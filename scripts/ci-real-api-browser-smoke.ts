@@ -364,7 +364,9 @@ async function verifyContentRecordScopeBrowser(
   await page.getByRole('alert').getByText('你没有权限查看此选题', { exact: true }).waitFor({ state: 'visible' });
   await page.getByRole('button', { name: '重新检查访问权限', exact: true }).waitFor({ state: 'visible' });
   await page.goto(`${appBaseUrl}/topics/${seeds.scopeRelatedTopicId}`, { waitUntil: 'domcontentloaded' });
-  await page.getByText(seeds.scopeRelatedTopicTitle, { exact: true }).waitFor({ state: 'visible' });
+  const mobileTopicTitle = page.locator('#mobile-topic-title');
+  await mobileTopicTitle.waitFor({ state: 'visible' });
+  assert.equal(await mobileTopicTitle.inputValue(), seeds.scopeRelatedTopicTitle, 'Mobile topic detail must load the related topic title into its editor field');
   const width = await page.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
   assert(width.document <= width.viewport + 1, `Scoped topic detail overflows on mobile: ${JSON.stringify(width)}`);
   await page.setViewportSize({ width: 1_440, height: 1_000 });

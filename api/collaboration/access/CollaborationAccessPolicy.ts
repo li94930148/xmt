@@ -1,4 +1,4 @@
-import { getTopicScopeByProductionId, getTopicScopeByShootingId } from '../../utils/access.js';
+import { canEditProduction, canViewProduction, getTopicScopeByProductionId, getTopicScopeByShootingId } from '../../utils/access.js';
 import type { User } from '../../types/index.js';
 import { queryOne } from '../../database/utils.js';
 
@@ -13,6 +13,20 @@ export function parseCollaborationRoom(roomId: unknown): CollaborationDocument |
 }
 
 export class CollaborationAccessPolicy {
+  // Socket identities can outlive a role change. Read current grants for each
+  // production authorization, including delivery to already joined sockets.
+  private async currentProductionAccess(user: User) {
+    const current = await queryOne<{ role: User['role']; can_view: number; can_edit: number }>(`
+      SELECT u.role,
+        EXISTS(SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id
+          JOIN permissions p ON p.id = rp.permission_id WHERE ur.user_id = u.id AND p.code = 'production:view') AS can_view,
+        EXISTS(SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id
+          JOIN permissions p ON p.id = rp.permission_id WHERE ur.user_id = u.id AND p.code = 'production:update') AS can_edit
+      FROM users u WHERE u.id = ? AND u.enabled = 1
+    `, [user.id]);
+    return current && { user: { ...user, role: current.role }, canView: Boolean(current.can_view), canEdit: Boolean(current.can_edit) };
+  }
+
   private async scope(roomId: unknown) {
     const document = parseCollaborationRoom(roomId);
     if (!document) return null;
@@ -35,6 +49,10 @@ export class CollaborationAccessPolicy {
   async canViewDocument(user: User | undefined, roomId: unknown): Promise<boolean> {
     if (!user || user.enabled === false) return false;
     const resolved = await this.scope(roomId);
+    if (resolved?.document.kind === 'production') {
+      const access = await this.currentProductionAccess(user);
+      return Boolean(access?.canView && canViewProduction(access.user, resolved.scope));
+    }
     return Boolean(resolved && this.hasViewScope(user, resolved.scope));
   }
 
@@ -42,11 +60,22 @@ export class CollaborationAccessPolicy {
     if (!user || user.enabled === false) return false;
     const resolved = await this.scope(roomId);
     if (!resolved) return false;
+    if (resolved.document.kind === 'production') {
+      const access = await this.currentProductionAccess(user);
+      return Boolean(access?.canView && access.canEdit && canEditProduction(access.user, resolved.scope));
+    }
     return this.hasEditScope(user, resolved.scope);
   }
 
   async canManageDocument(user: User | undefined, roomId: unknown): Promise<boolean> {
-    if (!user || user.enabled === false || !parseCollaborationRoom(roomId)) return false;
+    if (!user || user.enabled === false) return false;
+    const resolved = await this.scope(roomId);
+    if (!resolved) return false;
+    if (resolved.document.kind === 'production') {
+      const access = await this.currentProductionAccess(user);
+      return Boolean(access?.canView && (access.user.role === 'admin' || access.user.role === 'director')
+        && canViewProduction(access.user, resolved.scope));
+    }
     return user.role === 'admin' || user.role === 'director';
   }
 }

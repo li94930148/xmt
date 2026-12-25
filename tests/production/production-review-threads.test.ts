@@ -33,7 +33,7 @@ await databaseUtils.execute("INSERT OR IGNORE INTO roles(code,name,description,i
 await databaseUtils.execute(`
   INSERT OR IGNORE INTO role_permissions(role_id,permission_id)
   SELECT r.id,p.id FROM roles r,permissions p
-  WHERE r.code='review-scoped' AND p.code='workflow:comment'
+  WHERE r.code='review-scoped' AND p.code IN ('workflow:comment','production:view')
 `);
 const memberId = await createUser('review-member', 'review-scoped');
 const editorId = await createUser('review-editor', 'editor');
@@ -54,6 +54,16 @@ const outsiderProductionId = await databaseUtils.executeInsert(
   "INSERT INTO production(topic_id,version,content,status,operator_id) VALUES(?,'v1.0','<p>保密稿件</p>','draft',?)",
   [outsiderTopicId, outsiderId],
 );
+await databaseUtils.execute("INSERT INTO roles(code,name,description,is_system) VALUES('production-no-view','创作权限验收','隔离测试',0)");
+await databaseUtils.execute(`INSERT INTO role_permissions(role_id,permission_id)
+  SELECT r.id,p.id FROM roles r,permissions p WHERE r.code='production-no-view' AND p.code IN ('production:update','workflow:comment')`);
+const noViewUserId = await createUser('production-no-view-user', 'production-no-view');
+const noViewTopicId = await databaseUtils.executeInsert(
+  "INSERT INTO topics(title,status,creator_id,assignee_id) VALUES('权限验收选题','production',?,?)", [noViewUserId, noViewUserId],
+);
+const noViewProductionId = await databaseUtils.executeInsert(
+  "INSERT INTO production(topic_id,version,content,status,operator_id) VALUES(?,'v1.0','权限验收正文','draft',?)", [noViewTopicId, noViewUserId],
+);
 const memberToken = signToken({ userId: memberId, username: 'review-member', role: 'member' });
 const editorToken = signToken({ userId: editorId, username: 'review-editor', role: 'editor' });
 const outsiderToken = signToken({ userId: outsiderId, username: 'review-outsider', role: 'member' });
@@ -70,6 +80,27 @@ const request = (url: string, token: string, method = 'GET', body?: unknown) => 
 const anchor = { quote: '原始段落', context: JSON.stringify({ before: '', after: '内容' }), from: 1, to: 5 };
 
 try {
+  const { clearPermissionCache } = await import('../../api/middleware/permissions.js');
+  const noViewToken = signToken({ userId: noViewUserId, username: 'production-no-view-user', role: 'production-no-view' });
+  const productionBase = `http://127.0.0.1:${address.port}/api/workflow/production`;
+  const ownRecord = `${productionBase}/${noViewProductionId}`;
+  const readPaths = [productionBase, ownRecord, `${ownRecord}/history`, `${ownRecord}/review-threads`];
+  for (const url of readPaths) {
+    assert.equal((await request(url, noViewToken)).status, 403, 'update and comment do not grant production viewing');
+  }
+  await databaseUtils.execute(`INSERT INTO role_permissions(role_id,permission_id)
+    SELECT r.id,p.id FROM roles r,permissions p WHERE r.code='production-no-view' AND p.code='production:view'`);
+  clearPermissionCache(noViewUserId);
+  for (const url of readPaths) {
+    assert.equal((await request(url, noViewToken)).status, 200, 'view permission opens the related record');
+  }
+  assert.equal((await request(base, noViewToken)).status, 403, 'view permission does not grant access to another record');
+  await databaseUtils.execute(`DELETE FROM role_permissions WHERE role_id=(SELECT id FROM roles WHERE code='production-no-view')
+    AND permission_id=(SELECT id FROM permissions WHERE code='production:view')`);
+  clearPermissionCache(noViewUserId);
+  for (const url of readPaths) {
+    assert.equal((await request(url, noViewToken)).status, 403, 'revoked view permission applies to the next request');
+  }
   const unauthenticatedList = await fetch(base);
   assert.equal(unauthenticatedList.status, 401, 'thread lists require authentication');
   assert.equal(unauthenticatedList.headers.get('cache-control'), 'no-store', 'unauthenticated thread lists are never cached');

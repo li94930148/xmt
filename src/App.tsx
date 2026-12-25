@@ -214,13 +214,16 @@ function AppRoutes() {
                   <Route path="/topics/add" element={mobileLayout ? <MobileAddTopic /> : <AddTopic />} />
                 </Route>
                 <Route path="/topics/:id" element={mobileLayout ? <MobileTopicDetail /> : <TopicDetail />} />
-                <Route path="/production" element={mobileLayout ? <MobileWorkHub /> : <Production />} />
-                <Route path="/production/content" element={mobileLayout ? <MobileProduction /> : <Production />} />
-                <Route path="/production/content/new" element={mobileLayout ? <MobileProductionEditor /> : <Navigate replace to="/production?action=write" />} />
-                <Route path="/production/new" element={mobileLayout ? <MobileProductionEditor /> : <Navigate replace to="/production?action=write" />} />
-                <Route path="/production/:id/source-snapshot" element={<ProductionSourceSnapshot />} />
-                <Route path="/production/content/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
-                <Route path="/production/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
+                {mobileLayout ? <Route path="/production" element={<MobileWorkHub />} /> : null}
+                <Route element={<RoleGuard permissions={['production:view']} preserveDuringRefresh />}>
+                  {!mobileLayout ? <Route path="/production" element={<Production />} /> : null}
+                  <Route path="/production/content" element={mobileLayout ? <MobileProduction /> : <Production />} />
+                  <Route path="/production/content/new" element={mobileLayout ? <MobileProductionEditor /> : <Navigate replace to="/production?action=write" />} />
+                  <Route path="/production/new" element={mobileLayout ? <MobileProductionEditor /> : <Navigate replace to="/production?action=write" />} />
+                  <Route path="/production/:id/source-snapshot" element={<ProductionSourceSnapshot />} />
+                  <Route path="/production/content/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
+                  <Route path="/production/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
+                </Route>
                 <Route element={<RoleGuard permissions={['production:view']} preserveDuringRefresh />}>
                   <Route path="/drama/:projectId/episodes/:episodeId/storyboard" element={<DramaStoryboard />} />
                 </Route>

@@ -19,6 +19,13 @@ type WorkflowApi = typeof import('../api/workflow');
 type ScopedPending = { viewKey: string; value: PendingShootingScriptSaveVerification };
 type OperationState = { viewKey: string; attemptId: number; kind: 'save' | 'verify' };
 
+export type ShootingScriptEditBaseline = {
+  shootingId: number;
+  content: string;
+  sourceProductionId: number | null;
+  sourceVersion: string | null;
+};
+
 type Scope = {
   userId: number;
   shootingId: number;
@@ -35,6 +42,7 @@ type Props = {
   setShooting: Dispatch<SetStateAction<ShootingDetailData | null>>;
   currentShootingIdRef: MutableRefObject<string | undefined>;
   scriptContent: string;
+  scriptEditBaselineRef: MutableRefObject<ShootingScriptEditBaseline | null>;
   setScriptContent: Dispatch<SetStateAction<string>>;
   setScriptVersions: Dispatch<SetStateAction<WorkflowDocumentVersion[]>>;
   setScriptVersionsLoading: Dispatch<SetStateAction<boolean>>;
@@ -91,6 +99,7 @@ export function useShootingDetailScriptSaveWorkflow({
   setShooting,
   currentShootingIdRef,
   scriptContent,
+  scriptEditBaselineRef,
   setScriptContent,
   setScriptVersions,
   setScriptVersionsLoading,
@@ -299,7 +308,16 @@ export function useShootingDetailScriptSaveWorkflow({
       setScoped(scope, setScriptVersions, versions);
       setScoped<boolean>(scope, setScriptVersionsLoadError, false);
       if (applied) {
-        setScoped(scope, setScriptContent, current.script_content ?? current.production?.content ?? current.production?.content_markdown ?? '');
+        const confirmedContent = current.script_content ?? current.production?.content ?? current.production?.content_markdown ?? '';
+        const source = workflowScriptSourceReference(current.script_content, {
+          id: current.script_source_production_id, version: current.script_source_version,
+        }, current.production);
+        scriptEditBaselineRef.current = {
+          shootingId: current.id, content: confirmedContent,
+          sourceProductionId: source.script_source_production_id ?? null,
+          sourceVersion: source.script_source_version ?? null,
+        };
+        setScoped(scope, setScriptContent, confirmedContent);
         notify(scope, { title: '版本保存结果已核实', message: '服务器已确认本次剧本版本保存，没有重复提交。', type: 'success' });
       } else if (unchanged) {
         setScoped(scope, setScriptContent, pending.scriptContent);
@@ -337,6 +355,7 @@ export function useShootingDetailScriptSaveWorkflow({
     loadWorkflowApi,
     notify,
     setArchiveSyncPending,
+    scriptEditBaselineRef,
     setPendingForScope,
     setScriptContent,
     setScriptVersions,
@@ -378,6 +397,10 @@ export function useShootingDetailScriptSaveWorkflow({
       const flushResult = await runtimeHandleRef.current?.flush({ timeoutMs: 8000 });
       if (!isCurrentScope(scope)) return false;
       if (flushResult && flushResult.status !== 'synced') throw new Error('当前修改尚未完成保存，请处理保存状态后重试。');
+      const editBaseline = scriptEditBaselineRef.current;
+      if (!editBaseline || editBaseline.shootingId !== requestedShootingId) {
+        throw new Error('成片编辑基线尚未确认，本次没有提交版本。');
+      }
       const api = await loadWorkflowApi();
       if (!isCurrentScope(scope)) return false;
       const [currentBeforeSave, baselineVersions] = await Promise.all([
@@ -391,7 +414,13 @@ export function useShootingDetailScriptSaveWorkflow({
         { id: currentBeforeSave.script_source_production_id, version: currentBeforeSave.script_source_version },
         currentBeforeSave.production,
       );
-      const expectedContent = currentBeforeSave.script_content ?? currentBeforeSave.production?.content ?? currentBeforeSave.production?.content_markdown ?? '';
+      const currentContent = currentBeforeSave.script_content ?? currentBeforeSave.production?.content ?? currentBeforeSave.production?.content_markdown ?? '';
+      if (currentContent !== editBaseline.content
+        || (source.script_source_production_id ?? null) !== editBaseline.sourceProductionId
+        || (source.script_source_version ?? null) !== editBaseline.sourceVersion) {
+        throw new Error('服务器中的成片剧本或来源已变化，本次没有提交版本。请保留本机草稿并核对最新记录。');
+      }
+      const expectedContent = editBaseline.content;
       pending = {
         shootingId: requestedShootingId,
         userId: actorId,
@@ -435,6 +464,12 @@ export function useShootingDetailScriptSaveWorkflow({
         if (!isCurrentPendingAttempt(scope, pending)) return true;
         removeStoredShootingScriptSaveVerification(pending);
         setPendingForScope(scope, null);
+        scriptEditBaselineRef.current = {
+          shootingId: requestedShootingId,
+          content: requestedScriptContent,
+          sourceProductionId: source.script_source_production_id ?? null,
+          sourceVersion: source.script_source_version ?? null,
+        };
         setScoped<boolean>(scope, setArchiveSyncPending, result.archiveSync === 'pending');
         setScoped(scope, setShooting, (current) => current?.id === requestedShootingId ? {
           ...current,
@@ -504,6 +539,7 @@ export function useShootingDetailScriptSaveWorkflow({
     notify,
     statusWorkflowGuardRef,
     runtimeHandleRef,
+    scriptEditBaselineRef,
     scriptContent,
     scriptSaveVerificationLoading,
     scriptSaveRecoveryReadBlocked,

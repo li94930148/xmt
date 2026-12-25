@@ -143,6 +143,10 @@ async function mount(actorId = 41, recordId = 301) {
     const statusWorkflowGuardRef = useRef({ pendingStatusVerification: null as unknown, statusRecoveryStorageReadBlocked: false });
     const currentShootingIdRef = useRef(String(shootingId));
     currentShootingIdRef.current = String(shootingId);
+    const scriptEditBaselineRef = useRef({ shootingId, content: '原始成片剧本', sourceProductionId: 73, sourceVersion: 'v2.1' });
+    if (scriptEditBaselineRef.current.shootingId !== shootingId) {
+      scriptEditBaselineRef.current = { shootingId, content: '原始成片剧本', sourceProductionId: 73, sourceVersion: 'v2.1' };
+    }
     const workflow = useShootingDetailScriptSaveWorkflow({
       actorId: userId,
       recordId: String(shootingId),
@@ -150,6 +154,7 @@ async function mount(actorId = 41, recordId = 301) {
       setShooting,
       currentShootingIdRef,
       scriptContent,
+      scriptEditBaselineRef,
       setScriptContent,
       setScriptVersions: setVersions as never,
       setScriptVersionsLoading: setVersionsLoading,
@@ -198,6 +203,26 @@ afterEach(async () => {
 });
 
 afterAll(() => dom.window.close());
+
+test('does not replace a collaborator’s newer content or source with a stale version draft', async () => {
+  await mount();
+  apiMocks.getShootingById.mockResolvedValueOnce(detail(301, '另一位协作者已保存的剧本') as never);
+  const result = await act(async () => current!.workflow.handleSaveScriptVersion('minor'));
+  assert.equal(result, false);
+  assert.equal(apiMocks.updateShooting.mock.calls.length, 0);
+  assert.equal(sessionStorage.getItem('xmt:shooting-script-save-pending:v1:user:41:shooting:301'), null);
+  assert.equal(current!.scriptContent, '待保存的新成片剧本');
+  assert.match(notifications.mock.calls.at(-1)?.[0].message, /剧本或来源已变化/);
+});
+
+test('rejects a changed source even when the current script text is identical', async () => {
+  await mount();
+  apiMocks.getShootingById.mockResolvedValueOnce({ ...detail(), script_source_version: 'v2.2' } as never);
+  const result = await act(async () => current!.workflow.handleSaveScriptVersion('major'));
+  assert.equal(result, false);
+  assert.equal(apiMocks.updateShooting.mock.calls.length, 0);
+  assert.equal(current!.scriptContent, '待保存的新成片剧本');
+});
 
 test('flushes the collaborative editor, writes a recovery marker before the version request, and clears it after confirmation', async () => {
   await mount();
@@ -282,6 +307,10 @@ test('verifies an ambiguous committed request without sending a second version w
   assert.equal(apiMocks.updateShooting.mock.calls.length, 1);
   assert.equal(sessionStorage.getItem('xmt:shooting-script-save-pending:v1:user:41:shooting:301'), null);
   assert.equal(notifications.mock.calls.at(-1)?.[0].title, '版本保存结果已核实');
+  apiMocks.getShootingById.mockResolvedValue(detail(301, '待保存的新成片剧本') as never);
+  apiMocks.getShootingScriptVersions.mockResolvedValue([]);
+  await act(async () => { await current!.workflow.handleSaveScriptVersion('major'); });
+  assert.equal(apiMocks.updateShooting.mock.calls[1]?.[1].expected_content, '待保存的新成片剧本', 'verified content becomes the next edit baseline');
 });
 
 test('keeps the draft and unlocks only after read-back confirms no server change', async () => {

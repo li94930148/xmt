@@ -14,6 +14,7 @@ type ProductionVersionSidebarProps = {
   historyCount: number;
   historyTotal: number;
   historyLoading: boolean;
+  historyLoadError: boolean;
   selectedVersionId: string;
   showSidebar: boolean;
   writingFocused: boolean;
@@ -27,6 +28,7 @@ type ProductionVersionSidebarProps = {
   onToggleSidebar: () => void;
   onSelectVersion: (versionId: string) => void;
   onLoadMoreHistory: () => void;
+  onRetryHistory: () => void;
   onStartEditing: () => void;
   onVersionedSave: (action: 'minor' | 'major') => void;
   onSubmitReview: () => void;
@@ -40,6 +42,7 @@ export default function ProductionVersionSidebar({
   historyCount,
   historyTotal,
   historyLoading,
+  historyLoadError,
   selectedVersionId,
   showSidebar,
   writingFocused,
@@ -53,6 +56,7 @@ export default function ProductionVersionSidebar({
   onToggleSidebar,
   onSelectVersion,
   onLoadMoreHistory,
+  onRetryHistory,
   onStartEditing,
   onVersionedSave,
   onSubmitReview,
@@ -82,7 +86,14 @@ export default function ProductionVersionSidebar({
 
       <div className="space-y-5 p-5">
         <div className={`space-y-2 ${showSidebar ? '' : 'hidden'}`}>
-          {entries.length > 0 ? (
+          {historyLoadError ? (
+            <div role="status" className="space-y-2 rounded-card border border-studio-border-soft p-3">
+              <p className="text-sm text-studio-text-secondary">版本历史暂不可用，请重试读取。</p>
+              <ActionButton type="button" variant="secondary" disabled={historyLoading || hasProductionMutation} onClick={onRetryHistory} className="w-full">
+                {historyLoading ? '正在读取历史…' : '重新读取版本历史'}
+              </ActionButton>
+            </div>
+          ) : entries.length > 0 ? (
             <div role="group" aria-labelledby="production-version-history-heading" className="space-y-2">
               {entries.map((entry) => {
                 const isSelected = selectedVersionId === entry.id;

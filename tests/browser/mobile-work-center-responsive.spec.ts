@@ -1491,6 +1491,25 @@ try {
       await desktop.page.getByRole('dialog').getByText('添加创作记录').waitFor();
       assert.equal(new URL(desktop.page.url()).pathname, '/production');
       assert.deepEqual(desktop.errors, []);
+      const detail = await desktop.context.newPage();
+      let historyReads = 0;
+      await detail.route(`**/api/workflow/production/${mobileProductionFixture.id}/history?*`, async (route) => {
+        historyReads += 1;
+        await route.fulfill({
+          status: historyReads === 1 ? 400 : 200,
+          contentType: 'application/json',
+          body: JSON.stringify(historyReads === 1
+            ? { message: '请求参数不合法' }
+            : { data: [], total: 0, page: 1, limit: 20 }),
+        });
+      });
+      await detail.goto(`${baseUrl}/production/${mobileProductionFixture.id}`);
+      await detail.getByText('版本历史暂不可用，请重试读取。').waitFor();
+      await detail.getByText('只读范围验收稿件').first().waitFor();
+      await detail.getByRole('button', { name: '重新读取版本历史' }).click();
+      await detail.getByText('版本历史暂不可用，请重试读取。').waitFor({ state: 'hidden' });
+      assert.equal(historyReads, 2, 'history retry should not reload the production');
+      await detail.close();
     } finally {
       await desktop.context.close();
     }

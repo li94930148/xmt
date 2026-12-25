@@ -229,7 +229,16 @@ export function usePublishingDetailScriptSaveWorkflow({
       setScriptVersions(versions);
       setScriptVersionsLoadError(false);
       if (applied) {
-        setScriptContent(current.script_content ?? current.production?.content ?? current.production?.content_markdown ?? '');
+        const confirmedContent = current.script_content ?? current.production?.content ?? current.production?.content_markdown ?? '';
+        const source = workflowScriptSourceReference(current.script_content, {
+          id: current.script_source_production_id, version: current.script_source_version,
+        }, current.production);
+        scriptEditBaselineRef.current = {
+          publishingId: current.id, scopeKey: scope.key, content: confirmedContent,
+          sourceProductionId: source.script_source_production_id ?? null,
+          sourceVersion: source.script_source_version ?? null,
+        };
+        setScriptContent(confirmedContent);
         setEditMode(false);
         addNotification({
           title: pending.versionAction ? '版本保存结果已核实' : '剧本保存结果已核实',

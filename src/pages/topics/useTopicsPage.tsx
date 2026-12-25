@@ -583,8 +583,9 @@ export function useTopicsPage() {
 
   const openBoardTopic = async (topic: Topic) => {
     try {
-      const { getPublishing, getShooting } = await import('../../api/workflow');
+      const { getProduction, getPublishing, getShooting } = await import('../../api/workflow');
       const path = await getKanbanTopicDestination(topic, {
+        getProduction: (topicId) => getProduction({ topic_id: topicId, page: 1, limit: 1 }),
         getShooting: (topicId) => getShooting({ topic_id: topicId, page: 1, limit: 1 }),
         getPublishing: (topicId) => getPublishing({ topic_id: topicId, page: 1, limit: 1 }),
       });

@@ -2,6 +2,7 @@ import { createAsyncRouter } from '../../middleware/async-router.js';
 import type { Response } from 'express';
 import { sendCompatibleApiError, sendSafeServerError, sendSuccess, sendSuccessWithPagination } from '../../utils/response.js';
 import * as workflowCommon from './common.js';
+import { parseWorkflowListSearch } from '../../utils/workflow-list-search.js';
 const {
   DOUYIN_AUTHORITATIVE_FIELDS,
   PUBLISHING_EDIT_BASELINE_FIELDS,
@@ -255,6 +256,8 @@ router.post('/publishing/:id/archive-sync', authenticate, requirePermission('wor
 router.get('/publishing', noStoreResponse, authenticate, async (req, res) => {
   try {
     const { topic_id } = req.query;
+    const listSearch = parseWorkflowListSearch(req.query.list_query);
+    if (listSearch === null) return sendCompatibleApiError(res, '搜索内容无效', 400, 'VALIDATION_ERROR');
     let query = `SELECT ${publishingWithDouyinSelect} FROM publishing p ${publishingWithDouyinJoins} WHERE 1=1`;
     const params: any[] = [];
     if (topic_id) { query += ` AND p.topic_id = ?`; params.push(topic_id); }
@@ -262,6 +265,13 @@ router.get('/publishing', noStoreResponse, authenticate, async (req, res) => {
       const userId = req.user!.id;
       query += ` AND (t.creator_id = ? OR t.assignee_id = ? OR p.operator_id = ?)`;
       params.push(userId, userId, userId);
+    }
+    // Dashboard totals cover the account's full visible scope, independent of list search.
+    const summaryQuery = query;
+    const summaryParams = [...params];
+    if (listSearch) {
+      query += ` AND (instr(lower(COALESCE(t.title, '')), lower(?)) > 0 OR instr(lower(COALESCE(CASE WHEN dw.id IS NOT NULL THEN '抖音' ELSE p.platform END, '')), lower(?)) > 0)`;
+      params.push(listSearch, listSearch);
     }
     const { page, limit, offset } = parseListPagination(req.query);
     const [total, summary] = await Promise.all([
@@ -272,10 +282,10 @@ router.get('/publishing', noStoreResponse, authenticate, async (req, res) => {
           SUM(CASE WHEN status IN ('pending','scheduled') THEN 1 ELSE 0 END) AS pending,
           SUM(CASE WHEN status='published' THEN 1 ELSE 0 END) AS published,
           SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed
-        FROM (${query}) AS publishing_summary
-      `, [beijingToday(), ...params]),
+        FROM (${summaryQuery}) AS publishing_summary
+      `, [beijingToday(), ...summaryParams]),
     ]);
-    query += ` ORDER BY p.created_at DESC LIMIT ? OFFSET ?`;
+    query += ` ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`;
     const data = await queryAll(query, [...params, limit, offset]);
     const totalCount = Number(total?.total || 0);
     const summaryPayload = {

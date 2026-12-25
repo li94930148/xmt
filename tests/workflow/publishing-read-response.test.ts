@@ -38,7 +38,8 @@ test('publishing clients normalize standard and legacy read responses without ca
 
   try {
     nextPayload = { success: true, data: rows, pagination: { page: 2, limit: 20, total: 31 }, total: 31, page: 2, limit: 20, summary };
-    assert.deepEqual(await getPublishing({ page: 2, limit: 20 }), { data: rows, total: 31, page: 2, limit: 20, summary });
+    assert.deepEqual(await getPublishing({ page: 2, limit: 20, list_query: '跨页平台' }), { data: rows, total: 31, page: 2, limit: 20, summary });
+    assert.equal(new URL(String(calls.at(-1)?.input), 'http://xmt.test').searchParams.get('list_query'), '跨页平台');
     assertNoStore();
 
     nextPayload = { data: rows, total: 31, page: 2, limit: 20, summary };

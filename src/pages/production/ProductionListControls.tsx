@@ -19,6 +19,8 @@ export default function ProductionListControls({ searchTerm, listError, onSearch
           <Search className={`absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 ${styles.textMuted}`} />
           <input
             type="text"
+            aria-label="搜索创作记录"
+            maxLength={200}
             value={searchTerm}
             onChange={(event) => onSearchTermChange(event.target.value)}
             placeholder="搜索选题标题或版本号..."

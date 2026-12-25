@@ -350,6 +350,28 @@ async function seedTemporaryDatabase(databasePath: string) {
   });
   assert.notEqual(Number(productionTopic.lastInsertRowid), Number(productionRecord.lastInsertRowid),
     'The fixture must distinguish topic IDs from production IDs');
+  // Put the target beyond both list page limits, using unrelated records.
+  await db.execute({ sql: `UPDATE production SET created_at='2020-01-01' WHERE id=?`, args: [Number(productionRecord.lastInsertRowid)] });
+  const listFillerTitle = 'CI-跨页搜索填充';
+  const filler = await db.execute({
+    sql: `INSERT INTO topics(title,description,outline,outline_markdown,outline_json,platform,creator_id,status)
+          VALUES(?,'CI','CI','CI','{}','douyin',?,'production')`,
+    args: [listFillerTitle, adminId],
+  });
+  await db.execute({
+    sql: `INSERT INTO publishing(topic_id,platform,status,operator_id,created_at) VALUES(?,'小红书','pending',?,'2020-01-01')`,
+    args: [Number(productionTopic.lastInsertRowid), adminId],
+  });
+  for (let index = 0; index < 51; index += 1) {
+    await db.execute({
+      sql: `INSERT INTO publishing(topic_id,platform,status,operator_id,created_at) VALUES(?,'视频号','pending',?,'2026-01-01')`,
+      args: [Number(filler.lastInsertRowid), adminId],
+    });
+    if (index < 21) await db.execute({
+      sql: `INSERT INTO production(topic_id,version,content,status,operator_id,created_at) VALUES(?,'v1.0','CI','draft',?,'2026-01-01')`,
+      args: [Number(filler.lastInsertRowid), adminId],
+    });
+  }
 
   return {
     db,
@@ -986,7 +1008,25 @@ async function main() {
     await verifyAssociation(seeds.topic11Title, 11);
     await verifyAssociation(seeds.topic101Title, 101);
 
-    console.info('PASS: isolated real-API browser smoke (permissions, draft revoke, audit assignee, association search 11/101, short-drama project workflow)');
+    console.info('Real API browser smoke: checking cross-page production and publishing search');
+    for (const [route, label] of [['production', '搜索创作记录'], ['publishing', '搜索发布记录']] as const) {
+      await adminPage.goto(`${appBaseUrl}/${route}`, { waitUntil: 'domcontentloaded' });
+      const search = adminPage.getByRole('textbox', { name: label });
+      await search.waitFor({ state: 'visible' });
+      await adminPage.getByText('CI-跨页搜索填充', { exact: true }).first().waitFor({ state: 'visible' });
+      assert.equal(await adminPage.getByText(seeds.productionTopicTitle, { exact: true }).count(), 0, 'Target starts outside the first page');
+      const responsePromise = adminPage.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === `/api/workflow/${route}` && url.searchParams.get('list_query') === seeds.productionTopicTitle;
+      });
+      await search.fill(seeds.productionTopicTitle);
+      const response = await responsePromise;
+      assert.equal(response.status(), 200);
+      const result = await response.json() as { pagination: { total: number } };
+      assert.equal(result.pagination.total, 1);
+      await adminPage.getByText(seeds.productionTopicTitle, { exact: true }).waitFor({ state: 'visible' });
+    }
+    console.info('PASS: isolated real-API browser smoke (permissions, draft revoke, audit assignee, association search 11/101, short-drama project and cross-page workflow search)');
   } catch (error) {
     const detail = error instanceof Error ? error.stack || error.message : String(error);
     const outputs = [childOutput(api), childOutput(vite)].filter(Boolean).join('\n');

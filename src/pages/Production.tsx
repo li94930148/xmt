@@ -52,6 +52,8 @@ export default function Production() {
   const authUserName = useAuthStore((store) => store.user?.name);
   const {
     productions,
+    searchTerm,
+    setSearchTerm,
     setProductions,
     loading,
     listError,
@@ -64,7 +66,6 @@ export default function Production() {
     stepPage,
   } = useProductionListData();
   const [topics, setTopics] = useState<Topic[]>([]);
-  const [searchTerm, setSearchTerm] = useState('');
   const mutations = useProductionListMutations({
     authUserId, authUserName, topics, page, setPage, setProductions, refreshAfterConfirmedWrite, retryProductionList,
   });

@@ -168,7 +168,7 @@ export default function MobileProductionEditor() {
   const routeDataReady = !routeDataLoading && !loadFailed;
   const networkState = useNetworkState();
   const { permissions, loading: permissionsLoading } = usePermission();
-  const canView = permissions.includes('*') || permissions.includes('production:view') || permissions.includes('production:update');
+  const canView = permissions.includes('*') || permissions.includes('production:view');
   const canEditPermission = permissions.includes('*') || permissions.includes('production:update');
   const isNewProduction = !id || id === 'new';
   const isHistoricalView = Boolean(production && requestedVersion && requestedVersion !== production.version);

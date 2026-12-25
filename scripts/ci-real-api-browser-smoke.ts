@@ -944,7 +944,8 @@ async function main() {
     );
     const userView = permissionData.permissions.find((permission) => permission.code === 'user:view');
     const topicUpdate = permissionData.permissions.find((permission) => permission.code === 'topic:update');
-    assert(userView && topicUpdate, 'Required permissions were not returned by the real API');
+    const productionView = permissionData.permissions.find((permission) => permission.code === 'production:view');
+    assert(userView && topicUpdate && productionView, 'Required permissions were not returned by the real API');
 
     const updateMemberRole = async (permissionIds: number[]) => {
       const result = await apiFetch(adminPage, `/api/roles/${memberRole.id}`, 'PUT', { permission_ids: permissionIds });
@@ -968,6 +969,37 @@ async function main() {
     assert(!revokedPermissions.includes('user:view'), 'Foreground refresh must observe the revoked user:view permission');
     await waitUntil(async () => nav.getByRole('button', { name: '组织权限', exact: true }).count().then((count) => count === 0), 'user:view menu to disappear after revoke');
     await waitVisible(memberPage, 'text=你暂时没有访问这个页面的权限', 'user:view route guard after revoke');
+
+    console.info('Real API browser smoke: checking production view grants on desktop and mobile');
+    for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+      await memberPage.setViewportSize(viewport);
+      const contentPath = viewport.width < 600 ? '/production/content' : '/production';
+      const productionList = viewport.width < 600
+        ? memberPage.getByRole('heading', { name: '稿件与协作编辑', exact: true })
+        : memberPage.getByRole('textbox', { name: '搜索创作记录' });
+      await memberPage.goto(`${appBaseUrl}${contentPath}`, { waitUntil: 'domcontentloaded' });
+      await productionList.waitFor({ state: 'visible' });
+      await updateMemberRole(currentPermissionIds.filter((id) => id !== Number(productionView.id)));
+      const revoked = await refreshBrowserPermissions(memberPage);
+      assert(!revoked.includes('production:view') && revoked.includes('production:update'),
+        'Update permission must not imply view permission');
+      await waitVisible(memberPage, 'text=你暂时没有访问这个页面的权限', 'production route after view revocation');
+      for (const endpoint of ['/api/workflow/production', `/api/workflow/production/${seeds.productionId}`]) {
+        assert.equal((await apiFetch(memberPage, endpoint)).status, 403, 'Revoked view permission must deny the real API');
+      }
+      if (viewport.width >= 600) {
+        assert.equal(await memberPage.getByRole('navigation', { name: '侧边导航' })
+          .getByRole('button', { name: '创作管理', exact: true }).count(), 0, 'Revoked production navigation must disappear');
+      }
+      await memberPage.reload({ waitUntil: 'domcontentloaded' });
+      await waitVisible(memberPage, 'text=你暂时没有访问这个页面的权限', 'production direct route stays denied after reload');
+      await updateMemberRole(currentPermissionIds);
+      const restored = await refreshBrowserPermissions(memberPage);
+      assert(restored.includes('production:view'), 'Restored production:view must be visible to the same session');
+      await productionList.waitFor({ state: 'visible' });
+      assert.equal((await apiFetch(memberPage, '/api/workflow/production')).status, 200);
+    }
+    await memberPage.setViewportSize({ width: 1440, height: 1000 });
 
     console.info('Real API browser smoke: verifying draft preservation after edit permission revoke');
     await memberPage.goto(`${appBaseUrl}/topics/11`, { waitUntil: 'domcontentloaded' });

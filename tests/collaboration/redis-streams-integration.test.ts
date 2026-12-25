@@ -432,7 +432,7 @@ const clientDocuments: Y.Doc[] = [];
 let databaseOpen = false;
 
 try {
-  const [{ initDatabase, closeDatabase }, { executeInsert, queryAll }, { signToken }] = await Promise.all([
+  const [{ initDatabase, closeDatabase }, { execute, executeInsert, queryAll }, { signToken }] = await Promise.all([
     import('../../api/database/db.js'),
     import('../../api/database/utils.js'),
     import('../../api/utils/jwt.js'),
@@ -447,6 +447,9 @@ try {
     'INSERT INTO users (username,password,email,role,name,enabled,force_change_password) VALUES (?,?,?,?,?,?,?)',
     ['redis-integration-b', 'unused', 'redis-integration-b@example.invalid', 'admin', 'Redis 管理员 B', 1, 0],
   );
+  for (const id of [ownerAId, ownerBId]) {
+    await execute(`INSERT INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE code = 'admin'`, [id]);
+  }
   const topicId = await executeInsert(
     'INSERT INTO topics (title,description,platform,creator_id,status) VALUES (?,?,?,?,?)',
     ['真实 API 多实例协作验收', '', 'douyin', ownerAId, 'production'],
@@ -656,6 +659,40 @@ try {
   assert.deepEqual(recoveryAck, { ok: true, version: 3 }, 'the production API accepts updates again after Redis recovers');
   assert.equal((await recoveredUpdate).roomId, roomId, 'the recovered update broadcasts to the other API instance');
 
+  // A grant revoked in the shared database must apply to an already joined
+  // socket on the other API instance as well.
+  await initDatabase();
+  databaseOpen = true;
+  await execute('DELETE FROM user_roles WHERE user_id = ?', [ownerBId]);
+  await closeDatabase();
+  databaseOpen = false;
+  const noRevokedAwareness = new Promise<void>((resolve, reject) => {
+    const listener = () => { clearTimeout(timer); reject(new Error('Revoked socket received awareness')); };
+    const timer = setTimeout(() => { clientB.off(COLLABORATION_EVENTS.AWARENESS_UPDATE, listener); resolve(); }, 500);
+    clientB.once(COLLABORATION_EVENTS.AWARENESS_UPDATE, listener);
+  });
+  const noRevokedContent = new Promise<void>((resolve, reject) => {
+    const listener = () => { clearTimeout(timer); reject(new Error('Revoked socket received document content')); };
+    const timer = setTimeout(() => { clientB.off(COLLABORATION_EVENTS.UPDATE, listener); resolve(); }, 500);
+    clientB.once(COLLABORATION_EVENTS.UPDATE, listener);
+  });
+  clientA.emit(COLLABORATION_EVENTS.AWARENESS_UPDATE, { roomId, update: [1, 2, 3] });
+  const authorizedAfterRevocation = new Y.Doc();
+  clientDocuments.push(authorizedAfterRevocation);
+  authorizedAfterRevocation.getText('content').insert(0, '仅保留权限的成员可接收此更新');
+  const authorizedAck = await emitAck<{ ok: boolean; version?: number }>(clientA, COLLABORATION_EVENTS.UPDATE, {
+    roomId, update: Array.from(Y.encodeStateAsUpdate(authorizedAfterRevocation)),
+  });
+  assert.deepEqual(authorizedAck, { ok: true, version: 4 }, 'authorized updates still persist after the other member loses access');
+  const revokedDocument = new Y.Doc();
+  clientDocuments.push(revokedDocument);
+  revokedDocument.getText('content').insert(0, '撤权后禁止写入');
+  const revokedAck = await emitAck<{ ok: boolean; code?: string }>(clientB, COLLABORATION_EVENTS.UPDATE, {
+    roomId, update: Array.from(Y.encodeStateAsUpdate(revokedDocument)),
+  });
+  assert.equal(revokedAck.ok, false, 'a revoked socket cannot write on the second instance');
+  await Promise.all([noRevokedAwareness, noRevokedContent]);
+
   for (const client of clients) client.disconnect();
   clients.length = 0;
   if (proxy) {
@@ -671,7 +708,7 @@ try {
     'SELECT version, update_base64 FROM collaboration_document_updates WHERE doc_id = ? ORDER BY version',
     [roomId],
   );
-  assert.deepEqual(persistedUpdates.map((item) => Number(item.version)), [1, 2, 3], 'the shared production database stores a gap-free version sequence');
+  assert.deepEqual(persistedUpdates.map((item) => Number(item.version)), [1, 2, 3, 4], 'the shared production database stores a gap-free version sequence');
   const restoredDocument = new Y.Doc();
   for (const item of persistedUpdates) {
     Y.applyUpdate(restoredDocument, Uint8Array.from(Buffer.from(item.update_base64, 'base64')));

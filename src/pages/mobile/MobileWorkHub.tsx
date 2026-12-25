@@ -15,8 +15,8 @@ export default function MobileWorkHub() {
   const navigate = useNavigate();
   const { hasPermission, loading } = usePermission();
   const visibleActions = actions.filter((action) => !action.permission || (!loading && hasPermission(action.permission)));
-  const canViewProduction = !loading && (hasPermission('production:view') || hasPermission('production:update'));
-  const canCreateProduction = !loading && hasPermission('production:update');
+  const canViewProduction = !loading && hasPermission('production:view');
+  const canCreateProduction = canViewProduction && hasPermission('production:update');
   return <div className="space-y-5">
     <section className="rounded-2xl border border-studio-border-soft bg-studio-surface p-5">
       <p className="text-sm text-studio-text-secondary">移动工作中心</p>

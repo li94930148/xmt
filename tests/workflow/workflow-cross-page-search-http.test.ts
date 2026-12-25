@@ -17,7 +17,7 @@ test('workflow list search covers all pages within the current account scope', a
     try {
       const database = await import('../../api/database/db.js');
       closeDatabase = database.closeDatabase;
-      const { executeInsert } = await import('../../api/database/utils.js');
+      const { execute, executeInsert } = await import('../../api/database/utils.js');
       const { signToken } = await import('../../api/utils/jwt.js');
       const { default: router } = await import('../../api/routes/workflow.js');
       await database.initDatabase();
@@ -27,6 +27,9 @@ test('workflow list search covers all pages within the current account scope', a
       );
       const owner = await user('search-owner');
       const other = await user('search-other');
+      const viewRole = await executeInsert('INSERT INTO roles(code,name,is_system) VALUES(?,?,0)', ['search-production-view', '创作搜索查看']);
+      await execute("INSERT INTO role_permissions(role_id,permission_id) SELECT ?,id FROM permissions WHERE code='production:view'", [viewRole]);
+      await execute('INSERT INTO user_roles(user_id,role_id) VALUES(?,?)', [owner, viewRole]);
       const topic = async (title: string, creator: number) => executeInsert(
         'INSERT INTO topics(title,creator_id,assignee_id,status) VALUES(?,?,?,?)',
         [title, creator, creator, 'production'],

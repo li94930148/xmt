@@ -27,7 +27,7 @@ export default function MobileProduction() {
   const previousUserIdRef = useRef(userId);
   const requestSequenceRef = useRef(0);
   const { permissions, loading: permissionsLoading } = usePermission();
-  const canView = permissions.includes('*') || permissions.includes('production:view') || permissions.includes('production:update');
+  const canView = permissions.includes('*') || permissions.includes('production:view');
   const canEdit = permissions.includes('*') || permissions.includes('production:update');
   const load = useCallback(async (requestedPage?: number) => {
     const requestId = ++requestSequenceRef.current;

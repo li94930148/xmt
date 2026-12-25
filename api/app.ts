@@ -544,7 +544,9 @@ io.on('connection', (socket) => {
   })
 
   socket.on(COLLABORATION_EVENTS.AWARENESS_UPDATE, (payload) => {
-    handleAwarenessUpdate(socket, payload)
+    void handleAwarenessUpdate(io, socket, payload).catch(() => {
+      apiLogger.warn({ module: 'collaboration', operation: 'awareness.failed' }, 'api.collaboration.awareness_failed')
+    })
   })
 
   socket.on(COLLABORATION_EVENTS.TYPING, (payload) => {

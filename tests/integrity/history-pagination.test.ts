@@ -26,6 +26,9 @@ const productionId = await executeInsert('INSERT INTO production(topic_id,versio
 const shootingId = await executeInsert('INSERT INTO shooting(topic_id,status,operator_id) VALUES(?,?,?)', [topicId, 'planned', userId]);
 const publishingId = await executeInsert('INSERT INTO publishing(topic_id,status,operator_id) VALUES(?,?,?)', [topicId, 'pending', userId]);
 const outsiderId = await executeInsert("INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES('history-outsider','unused','history-outsider@example.invalid','guest','Outsider',1,0)");
+for (const id of [userId, outsiderId]) {
+  await execute("INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code='editor'", [id]);
+}
 for (let major = 1; major <= 3; major++) {
   await execute('INSERT INTO production_history(production_id,version,content,content_markdown,status,change_type,operator_id) VALUES(?,?,?,?,?,?,?)', [productionId, `v${major}.0`, `old-${major}`, `markdown-${major}`, 'draft', 'major', userId]);
 }

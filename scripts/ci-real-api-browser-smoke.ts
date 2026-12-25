@@ -709,10 +709,17 @@ async function main() {
     });
 
     console.info('Real API browser smoke: authenticating isolated CI users');
+    await adminPage.goto(`${appBaseUrl}/login`, { waitUntil: 'domcontentloaded' });
+    await adminPage.locator('#login-username:visible').fill(seeds.adminUsername);
+    await adminPage.locator('#login-password:visible').fill('incorrect-test-password');
+    await adminPage.locator('form:visible button[type="submit"]').click();
+    await adminPage.getByRole('alert').filter({ hasText: '登录未完成' }).waitFor({ state: 'visible' });
     await Promise.all([
       login(adminPage, appBaseUrl, seeds.adminUsername, seeds.password),
       login(memberPage, appBaseUrl, seeds.memberUsername, seeds.password),
     ]);
+    await adminPage.getByText('登录成功', { exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await adminPage.getByText('登录未完成', { exact: true }).count(), 0, 'Failed login must not leave a stale toast after success');
     console.info('Real API browser smoke: checking production navigation and independent history recovery');
     await adminPage.goto(`${appBaseUrl}/topics?view=board`, { waitUntil: 'domcontentloaded' });
     await adminPage.getByText(seeds.productionTopicTitle, { exact: true }).click();

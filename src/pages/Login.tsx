@@ -23,6 +23,7 @@ import {
   ManagedSystemSettings,
 } from '@/lib/systemSettings';
 import LoginHero from '../components/xmt-ui/LoginHero';
+import FeedbackNotice from '@/components/studio/FeedbackNotice';
 
 
 function formatRetryAfter(seconds?: number) {
@@ -218,9 +219,7 @@ function ChangePasswordModal({
         </div>
 
         {errorMessage ? (
-          <p role="alert" className="mt-4 text-sm leading-6 text-studio-danger-contrast">
-            {errorMessage}
-          </p>
+          <FeedbackNotice type="error" title="密码处理提示" message={errorMessage} className="mt-4" />
         ) : null}
 
         <div className="mt-6 flex justify-end gap-3">
@@ -334,21 +333,12 @@ function LoginForm({
         <p className={`mt-2 text-sm ${helperClass}`}>{welcomeMessage}</p>
       </div>
 
-      {errorMessage && (
-        <div className="mb-5 flex items-center gap-3 rounded-xl border border-studio-coral/30 bg-studio-coral-soft px-4 py-3 text-sm text-studio-coral-contrast">
-          <span>!</span>
-          {errorMessage}
-        </div>
-      )}
+      {errorMessage ? <FeedbackNotice type="error" title="登录未完成" message={errorMessage} className="mb-5" /> : null}
       {infoMessage ? (
-        <p role="status" className="mb-5 rounded-xl border border-studio-primary/25 bg-studio-primary-soft px-4 py-3 text-sm leading-6 text-studio-text-secondary">
-          {infoMessage}
-        </p>
+        <FeedbackNotice type="info" message={infoMessage} className="mb-5" />
       ) : null}
       {successMessage ? (
-        <p role="status" className="mb-5 rounded-xl border border-studio-success/25 bg-studio-success-soft px-4 py-3 text-sm leading-6 text-studio-success-contrast">
-          {successMessage}
-        </p>
+        <FeedbackNotice type="success" message={successMessage} className="mb-5" />
       ) : null}
 
       <form onSubmit={onSubmit} className="space-y-5">
@@ -568,7 +558,6 @@ export default function Login() {
     if (!username.trim() || !password.trim()) {
       const message = '请输入账号并填写密码。';
       setErrorMessage(message);
-      appStore.addNotification({ title: '登录失败', message, type: 'error' });
       return;
     }
 
@@ -652,7 +641,6 @@ export default function Login() {
       changePasswordFlowPending.current = false;
       const message = resolveLoginErrorMessage(error);
       setErrorMessage(message);
-      appStore.addNotification({ title: '登录失败', message, type: 'error' });
     } finally {
       loginRequestInFlight.current = false;
       setLoading(false);
@@ -1003,15 +991,9 @@ export default function Login() {
                   <p className="text-sm text-studio-text-secondary">请输入你的账户信息</p>
                 </div>
 
-                {errorMessage && (
-                  <div className="mb-6 rounded border border-studio-coral/20 bg-studio-coral/5 px-4 py-3 text-sm text-studio-coral-contrast">
-                    {errorMessage}
-                  </div>
-                )}
+                {errorMessage ? <FeedbackNotice type="error" title="登录未完成" message={errorMessage} className="mb-6" /> : null}
                 {loginSuccessMessage ? (
-                  <p role="status" className="mb-6 rounded border border-studio-success/25 bg-studio-success-soft px-4 py-3 text-sm leading-6 text-studio-success-contrast">
-                    {loginSuccessMessage}
-                  </p>
+                  <FeedbackNotice type="success" message={loginSuccessMessage} className="mb-6" />
                 ) : null}
 
                 <form onSubmit={handleSubmit} className="space-y-6">

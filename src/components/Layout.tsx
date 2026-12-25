@@ -22,6 +22,7 @@ import { Capacitor } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
 import LoadingState from './common/LoadingState';
 import PermissionSyncNotice from './PermissionSyncNotice';
+import AppNotifications from './AppNotifications';
 
 declare const __APP_VERSION__: string;
 
@@ -31,63 +32,6 @@ const KeyboardHelp = lazy(() => import('./KeyboardHelp'));
 const UpdateNotification = lazy(() => import('./UpdateNotification'));
 const AnnouncementStrip = lazy(() => import('./AnnouncementStrip'));
 const WEB_REALTIME_CONNECT_DELAY_MS = 800;
-
-interface Notification {
-  id: number;
-  title: string;
-  message: string;
-  type: 'success' | 'error' | 'warning' | 'info';
-}
-
-function NotificationItem({ notification }: { notification: Notification }) {
-  const removeNotification = useAppStore((state) => state.removeNotification);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      removeNotification(notification.id);
-    }, 5000);
-
-    return () => window.clearTimeout(timer);
-  }, [notification.id, removeNotification]);
-
-  const typeStyles: Record<Notification['type'], { bg: string; border: string; text: string; icon: string }> = {
-    success: { bg: 'bg-studio-success-soft', border: 'border-studio-border-soft', text: 'text-studio-success-contrast', icon: '✓' },
-    error: { bg: 'bg-studio-coral-soft', border: 'border-studio-border-soft', text: 'text-studio-coral-contrast', icon: '×' },
-    warning: { bg: 'bg-studio-amber-soft', border: 'border-studio-border-soft', text: 'text-studio-amber-contrast', icon: '!' },
-    info: { bg: 'bg-studio-primary-soft', border: 'border-studio-border-soft', text: 'text-studio-primary-contrast', icon: 'i' },
-  };
-
-  const style = typeStyles[notification.type] || typeStyles.info;
-
-  return (
-    <div
-      role={notification.type === 'error' ? 'alert' : 'status'}
-      aria-live={notification.type === 'error' ? 'assertive' : 'polite'}
-      aria-atomic="true"
-      className={`pointer-events-none studio-sheen relative max-w-sm overflow-hidden rounded-card border p-4 shadow-floating backdrop-blur-xl ${style.bg} ${style.border}`}
-    >
-      <div className="relative z-[1] flex items-start gap-3">
-        <div className={`flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold ${style.bg} ${style.text}`}>
-          {style.icon}
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className={`text-sm font-semibold tracking-tight ${style.text}`}>{notification.title}</p>
-          <p className="mt-1 text-xs leading-relaxed opacity-85 text-studio-text-secondary">
-            {notification.message}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => removeNotification(notification.id)}
-          className="pointer-events-auto xmt-btn xmt-btn-ghost h-10 w-10 min-h-10 min-w-10 shrink-0 !p-0 text-current opacity-40 transition hover:opacity-80"
-          aria-label="关闭通知"
-        >
-          <span className="text-sm">&times;</span>
-        </button>
-      </div>
-    </div>
-  );
-}
 
 function Breadcrumbs() {
   const location = useLocation();
@@ -158,7 +102,6 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
 
   const sidebarCollapsed = useAppStore((state) => state.sidebarCollapsed);
   const toggleSidebar = useAppStore((state) => state.toggleSidebar);
-  const notifications = useAppStore((state) => state.notifications);
   const addNotification = useAppStore((state) => state.addNotification);
   const theme = useAppStore((state) => state.theme);
   const toggleTheme = useAppStore((state) => state.toggleTheme);
@@ -400,9 +343,7 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
         <PermissionSyncNotice />
       </div>
       <MobileShell user={user} unreadCount={unreadCount} onLogout={handleLogout} />
-      <div className="pointer-events-none fixed inset-x-4 bottom-28 z-notification space-y-2" role="status" aria-live="polite">
-        {notifications.map((notification) => <NotificationItem key={notification.id} notification={notification} />)}
-      </div>
+      <AppNotifications mobile />
     </WritingFocusContext.Provider>;
   }
 
@@ -552,11 +493,7 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
         </main>
       </div>
 
-      <div className="pointer-events-none fixed bottom-4 right-4 z-notification space-y-2" role="status" aria-live="polite">
-        {notifications.map((notification) => (
-          <NotificationItem key={notification.id} notification={notification} />
-        ))}
-      </div>
+      <AppNotifications />
 
       {showCmdPalette ? (
         <Suspense fallback={null}>

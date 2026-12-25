@@ -289,7 +289,7 @@ function DramaStoryboardContent() {
             <GlassPanel className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-5 lg:items-end">
               <label className="flex items-center gap-2 text-sm font-medium text-studio-text-secondary"><input type="checkbox" checked={mineOnly} disabled={saving} onChange={(event) => setMineOnly(event.target.checked)} />我的镜头</label>
               <label className="grid gap-1.5 text-sm font-medium text-studio-text-secondary">场次
-                <select className="xmt-field" value={sceneFilter} disabled={saving} onChange={(event) => setSceneFilter(event.target.value)}><option value="">全部场次</option>{sceneOptions.map((scene) => <option key={scene.id} value={scene.id}>场 {scene.scene_no} · {scene.title}</option>)}</select>
+                <select aria-label="场次" className="xmt-field" value={sceneFilter} disabled={saving} onChange={(event) => setSceneFilter(event.target.value)}><option value="">全部场次</option>{sceneOptions.map((scene) => <option key={scene.id} value={scene.id}>场 {scene.scene_no} · {scene.title}</option>)}</select>
               </label>
               {!mineOnly ? <label className="grid gap-1.5 text-sm font-medium text-studio-text-secondary">负责人
                 <select className="xmt-field" value={ownerFilter} disabled={saving} onChange={(event) => setOwnerFilter(event.target.value)}><option value="">所有负责人</option>{uniqueMembers.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.username || `成员 ${member.user_id}`}</option>)}</select>

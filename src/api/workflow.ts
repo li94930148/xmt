@@ -63,12 +63,13 @@ async function readWorkflowMutation<T>(response: Response, fallback: string): Pr
 // Production
 export async function getProduction(): Promise<Production[]>;
 export async function getProduction(params: { topic_id: number }): Promise<Production[]>;
-export async function getProduction(params: { topic_id?: number; page: number; limit: number }): Promise<PaginatedWorkflowResult<Production>>;
-export async function getProduction(params?: { topic_id?: number; page?: number; limit?: number }): Promise<Production[] | PaginatedWorkflowResult<Production>> {
+export async function getProduction(params: { topic_id?: number; page: number; limit: number; list_query?: string }): Promise<PaginatedWorkflowResult<Production>>;
+export async function getProduction(params?: { topic_id?: number; page?: number; limit?: number; list_query?: string }): Promise<Production[] | PaginatedWorkflowResult<Production>> {
   const query = new URLSearchParams();
   if (params?.topic_id !== undefined) query.set('topic_id', String(params.topic_id));
   if (params?.page !== undefined) query.set('page', String(params.page));
   if (params?.limit !== undefined) query.set('limit', String(params.limit));
+  if (params?.list_query) query.set('list_query', params.list_query);
   const response = await fetch(`${BASE_URL}/workflow/production?${query}`, {
     headers: getAuthHeader(),
     cache: 'no-store',
@@ -674,8 +675,11 @@ export async function createShooting(
 }
 
 // Publishing
-export async function getPublishing(params?: { topic_id?: number; page?: number; limit?: number }): Promise<PaginatedWorkflowResult<Publishing> & { summary: PublishingSummary }> {
-  const query = new URLSearchParams(params as Record<string, string>);
+export async function getPublishing(params?: { topic_id?: number; page?: number; limit?: number; list_query?: string }): Promise<PaginatedWorkflowResult<Publishing> & { summary: PublishingSummary }> {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value !== undefined && value !== '') query.set(key, String(value));
+  }
   const fallback = '获取发布列表失败';
   const response = await fetch(`${BASE_URL}/workflow/publishing?${query}`, {
     headers: getAuthHeader(),

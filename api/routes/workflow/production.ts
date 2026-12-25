@@ -2,6 +2,7 @@ import { createAsyncRouter } from '../../middleware/async-router.js';
 import type { Response } from 'express';
 import { sendCompatibleApiError, sendSafeServerError, sendSuccess, sendSuccessWithPagination } from '../../utils/response.js';
 import * as workflowCommon from './common.js';
+import { parseWorkflowListSearch } from '../../utils/workflow-list-search.js';
 const {
   COLLABORATION_EVENTS,
   PRODUCTION_STATUSES,
@@ -63,6 +64,8 @@ router.get('/production', noStoreResponse, authenticate, async (req, res) => {
       const results = await queryAll(query, searchParams);
       return sendSuccessWithPagination(res, results, results.length, 1, 8);
     }
+    const listSearch = parseWorkflowListSearch(req.query.list_query);
+    if (listSearch === null) return sendCompatibleApiError(res, '搜索内容无效', 400, 'VALIDATION_ERROR');
     const hasPagination = req.query.page !== undefined || req.query.limit !== undefined;
     const page = Math.max(1, Number.parseInt(String(req.query.page || '1'), 10) || 1);
     const limit = Math.min(100, Math.max(1, Number.parseInt(String(req.query.limit || '20'), 10) || 20));
@@ -79,6 +82,13 @@ router.get('/production', noStoreResponse, authenticate, async (req, res) => {
       params.push(topic_id);
       countParams.push(topic_id);
     }
+    if (listSearch) {
+      const condition = ` AND (instr(lower(COALESCE(t.title, '')), lower(?)) > 0 OR instr(lower(COALESCE(p.version, '')), lower(?)) > 0)`;
+      query += condition;
+      countQuery += condition;
+      params.push(listSearch, listSearch);
+      countParams.push(listSearch, listSearch);
+    }
     if (!canViewAllContent(req.user)) {
       const userId = req.user!.id;
       query += ` AND (t.creator_id = ? OR t.assignee_id = ? OR p.operator_id = ?)`;
@@ -86,7 +96,7 @@ router.get('/production', noStoreResponse, authenticate, async (req, res) => {
       params.push(userId, userId, userId);
       countParams.push(userId, userId, userId);
     }
-    query += ` ORDER BY p.created_at DESC`;
+    query += ` ORDER BY p.created_at DESC, p.id DESC`;
     if (hasPagination) query += ` LIMIT ? OFFSET ?`;
     if (hasPagination) params.push(limit, (page - 1) * limit);
     const productions = await queryAll(query, params);

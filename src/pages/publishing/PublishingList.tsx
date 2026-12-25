@@ -70,6 +70,7 @@ export default function PublishingList({
           id="publishing-search"
           name="publishing-search"
           aria-label="搜索发布记录"
+          maxLength={200}
           value={searchTerm}
           onChange={(event) => onSearchChange(event.target.value)}
           placeholder="搜索选题标题或发布平台..."
@@ -84,7 +85,7 @@ export default function PublishingList({
         <StudioEmptyState
           icon={FileText}
           title="暂无发布记录"
-          description={searchTerm ? '没有匹配当前搜索条件的发布记录。' : '添加发布任务后，会在这里形成多平台节奏表。'}
+          description={searchTerm.trim() ? '没有匹配当前搜索条件的发布记录。' : '添加发布任务后，会在这里形成多平台节奏表。'}
           actionLabel={writesLocked ? undefined : '添加发布记录'}
           onAction={writesLocked ? undefined : onAdd}
         />

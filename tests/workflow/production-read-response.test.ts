@@ -17,21 +17,26 @@ test('production list and detail clients normalize standard and legacy responses
   const originalFetch = globalThis.fetch;
   let nextPayload: unknown;
   let nextStatus = 200;
-  globalThis.fetch = (async () => new Response(JSON.stringify(nextPayload), {
+  let requestUrl = '';
+  globalThis.fetch = (async (input) => {
+    requestUrl = String(input);
+    return new Response(JSON.stringify(nextPayload), {
     status: nextStatus,
     headers: { 'Content-Type': 'application/json' },
-  })) as typeof fetch;
+    });
+  }) as typeof fetch;
 
   const rows = [{ id: 77, topic_id: 9 }];
   const detail = { id: 77, topic_id: 9, can_edit: true };
   try {
     nextPayload = { success: true, data: rows, pagination: { page: 2, limit: 20, total: 31 } };
-    assert.deepEqual(await getProduction({ page: 2, limit: 20 }), {
+    assert.deepEqual(await getProduction({ page: 2, limit: 20, list_query: '跨页版本' }), {
       data: rows,
       total: 31,
       page: 2,
       limit: 20,
     });
+    assert.equal(new URL(requestUrl, 'http://xmt.test').searchParams.get('list_query'), '跨页版本');
 
     nextPayload = { success: true, data: rows };
     assert.deepEqual(await getProduction(), rows);

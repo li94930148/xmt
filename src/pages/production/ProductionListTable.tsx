@@ -59,11 +59,7 @@ export default function ProductionListTable({
   onEdit,
 }: Props) {
   const styles = useThemeStyles();
-  const normalizedSearchTerm = searchTerm.toLowerCase();
-  const filteredProductions = productions.filter((production) => (
-    String(production.topic_title ?? '').toLowerCase().includes(normalizedSearchTerm)
-    || String(production.version ?? '').toLowerCase().includes(normalizedSearchTerm)
-  ));
+  const filteredProductions = productions;
 
   return (
     <ResponsiveTableShell
@@ -71,7 +67,7 @@ export default function ProductionListTable({
       footer={(
         <div className={`flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between ${styles.border}`}>
           <p className={`text-sm ${styles.textMuted}`}>
-            共 {total} 条 · 第 {page} / {totalPages} 页{searchTerm ? ` · 当前页匹配 ${filteredProductions.length} 条` : ''}
+            共 {total} 条 · 第 {page} / {totalPages} 页{searchTerm.trim() ? ' · 全部匹配结果' : ''}
           </p>
           <div className="flex items-center gap-2">
             <button
@@ -111,7 +107,7 @@ export default function ProductionListTable({
           ) : filteredProductions.length === 0 && listError ? (
             <tr><td colSpan={6} className={`px-6 py-12 text-center ${styles.textSecondary}`}>列表暂不可用，请先重新加载确认内容。</td></tr>
           ) : filteredProductions.length === 0 ? (
-            <tr><td colSpan={6} className={`px-6 py-12 text-center ${styles.textSecondary}`}>暂无创作记录</td></tr>
+            <tr><td colSpan={6} className={`px-6 py-12 text-center ${styles.textSecondary}`}>{searchTerm.trim() ? '没有匹配的创作记录' : '暂无创作记录'}</td></tr>
           ) : filteredProductions.map((production) => (
             <tr key={production.id} className={`group border-t ${styles.tableRow} ${styles.tableHover}`}>
               <td className="px-6 py-4">

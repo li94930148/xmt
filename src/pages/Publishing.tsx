@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -47,7 +47,11 @@ const PublishingDouyinLinkDialog = lazy(() => import('./publishing/PublishingDou
 export default function Publishing() {
   const authUserId = useAuthStore((state) => state.user?.id);
   const [publishings, setPublishings] = useState<PublishingType[]>([]);
-  const [searchTerm, setSearchTerm] = useState('');
+  const [searchTerm, setSearchTermState] = useState('');
+  const searchQueryRef = useRef('');
+  const searchInputRef = useRef('');
+  const searchPendingRef = useRef(false);
+  const listRequestRef = useRef(0);
   const [loading, setLoading] = useState(true);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingPublishing, setEditingPublishing] = useState<PublishingType | null>(null);
@@ -67,14 +71,17 @@ export default function Publishing() {
   const { hasAllPermissions, loading: permissionsLoading } = usePermission();
   const canManageDouyinLinks = !permissionsLoading
     && hasAllPermissions(['workflow:publishing', 'creator:data:view']);
-  const fetchData = useCallback(async (requestedPage = 1): Promise<boolean> => {
+  const fetchData = useCallback(async (requestedPage = 1, search = searchQueryRef.current): Promise<boolean> => {
+    const requestId = ++listRequestRef.current;
     setLoading(true);
     setListError(null);
     try {
-      let result = await getPublishing({ page: requestedPage });
+      let result = await getPublishing({ page: requestedPage, list_query: search });
+      if (requestId !== listRequestRef.current) return false;
       // 删除末页最后一条后当前页会越界变空，回退到上一页避免出现空白列表
       if (result.data.length === 0 && result.page > 1) {
-        result = await getPublishing({ page: result.page - 1 });
+        result = await getPublishing({ page: result.page - 1, list_query: search });
+        if (requestId !== listRequestRef.current) return false;
       }
       setPublishings(result.data);
       setPage(result.page);
@@ -83,12 +90,32 @@ export default function Publishing() {
       setSummary(result.summary);
       return true;
     } catch (error) {
-      setListError(getUserFacingErrorMessage(error, '暂时无法读取发布列表，请稍后重试。'));
+      if (requestId === listRequestRef.current) setListError(getUserFacingErrorMessage(error, '暂时无法读取发布列表，请稍后重试。'));
       return false;
     } finally {
-      setLoading(false);
+      if (requestId === listRequestRef.current) setLoading(false);
     }
   }, []);
+
+  const setSearchTerm = useCallback((value: string) => {
+    const bounded = value.slice(0, 200);
+    if (bounded === searchInputRef.current) return;
+    searchInputRef.current = bounded;
+    searchQueryRef.current = bounded.trim();
+    searchPendingRef.current = true;
+    listRequestRef.current += 1;
+    setLoading(true);
+    setSearchTermState(bounded);
+  }, []);
+
+  useEffect(() => {
+    if (!searchPendingRef.current) return;
+    const timer = window.setTimeout(() => {
+      searchPendingRef.current = false;
+      void fetchData(1);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [fetchData, searchTerm]);
 
   const refreshAfterConfirmedMutation = useCallback(async (requestedPage: number, confirmedAction: string) => {
     const refreshed = await fetchData(requestedPage);
@@ -282,15 +309,6 @@ export default function Publishing() {
     setShowCreateModal(true);
   };
 
-  const filteredPublishings = useMemo(
-    () =>
-      publishings.filter(
-        (publishing) =>
-          publishing.topic_title?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-          publishing.platform?.toLowerCase().includes(searchTerm.toLowerCase()),
-      ),
-    [publishings, searchTerm],
-  );
   return (
     <PageShell>
       <PageHeader
@@ -355,7 +373,7 @@ export default function Publishing() {
       <PublishingList
         listError={listError}
         loading={loading}
-        publishings={filteredPublishings}
+        publishings={publishings}
         searchTerm={searchTerm}
         writesLocked={publishingWritesLocked}
         page={page}

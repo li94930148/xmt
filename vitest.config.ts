@@ -313,6 +313,8 @@ export default defineConfig({
       "tests/integrity/history-pagination.test.ts",
       "tests/workflow/production-history-response.test.ts",
       "tests/workflow/production-read-response.test.ts",
+      "tests/workflow/workflow-cross-page-search-http.test.ts",
+      "tests/production/production-list-search-hook.test.tsx",
       "tests/workflow/publishing-read-response.test.ts",
       "tests/workflow/shooting-read-response.test.ts",
       "tests/workflow/workflow-shadow-logs-response.test.ts",

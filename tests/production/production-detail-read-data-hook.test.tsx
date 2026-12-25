@@ -37,6 +37,7 @@ type HarnessState = {
   production: Production | null;
   topic: Topic | null;
   history: HistoryVersion[];
+  historyLoadError: boolean;
   linkedHistory: HistoryVersion | null;
   loading: boolean;
   recoveryReadInFlight: boolean;
@@ -108,6 +109,7 @@ function mount(props: Props, modules: Modules) {
     const [, setHistoryPage] = useState(1);
     const [, setHistoryTotal] = useState(0);
     const [, setHistoryLoading] = useState(false);
+    const [historyLoadError, setHistoryLoadError] = useState(false);
     const [loading, setLoading] = useState(true);
     const [detailLoadError, setDetailLoadError] = useState('');
     const [recoveryReadInFlight, setRecoveryReadInFlight] = useState(false);
@@ -142,6 +144,7 @@ function mount(props: Props, modules: Modules) {
         setHistoryPage,
         setHistoryTotal,
         setHistoryLoading,
+        setHistoryLoadError,
         setLoading,
         setDetailLoadError,
         setRecoveryReadInFlight,
@@ -154,7 +157,7 @@ function mount(props: Props, modules: Modules) {
         setConfirmedDeleteRefreshPending,
       },
     });
-    current = { readData, production, topic, history, linkedHistoryVersion, loading, recoveryReadInFlight, detailLoadError, selectedVersionId };
+    current = { readData, production, topic, history, historyLoadError, linkedHistoryVersion, loading, recoveryReadInFlight, detailLoadError, selectedVersionId };
     return createElement('output');
   }
   act(() => root?.render(createElement(Harness, props)));
@@ -181,6 +184,23 @@ afterEach(async () => {
 });
 
 afterAll(() => dom.window.close());
+
+test('rejects malformed production links before issuing any detail requests', async () => {
+  useAuthStore.setState({ user: { id: 71 } as never, token: 'actor-71' });
+  for (const productionId of ['new', 'undefined', '12abc', '0', '9007199254740992']) {
+    const modules = makeModules();
+    const mounted = mount({ userId: 71, productionId }, modules);
+    let outcome: string | undefined;
+    await act(async () => { outcome = await mounted.state.readData.fetchData(); });
+    assert.equal(outcome, 'failed');
+    assert.match(mounted.state.detailLoadError, /创作链接中的编号无效/);
+    assert.equal(modules.workflow.getProductionById.mock.calls.length, 0);
+    assert.equal(modules.workflow.getProductionHistory.mock.calls.length, 0);
+    assert.equal(modules.topics.getTopic.mock.calls.length, 0);
+    await act(async () => mounted.root.unmount());
+    root = null;
+  }
+});
 
 test('loads the production, related topic, and exact linked version through read-only API methods', async () => {
   useAuthStore.setState({ user: { id: 71 } as never, token: 'actor-71' });
@@ -279,6 +299,26 @@ test('keeps a production detail readable when the linked topic lookup fails', as
   assert.equal(modules.notifications.length, 1);
   assert.equal(modules.notifications[0]?.title, '关联选题暂不可用');
   assert.equal(modules.notifications[0]?.type, 'warning');
+});
+
+test('keeps the current production readable when history fails and clears the warning after a successful read', async () => {
+  useAuthStore.setState({ user: { id: 77 } as never, token: 'actor-77' });
+  const modules = makeModules();
+  modules.workflow.getProductionById.mockResolvedValue(makeProduction(414));
+  modules.topics.getTopic.mockResolvedValue({ id: 910, title: '关联选题' } as Topic);
+  modules.workflow.getProductionHistory.mockRejectedValueOnce(new Error('请求参数不合法'))
+    .mockResolvedValueOnce({ data: [makeHistory(100, 'v1.0')], total: 1, page: 1, limit: 20 });
+  const mounted = mount({ userId: 77, productionId: '414' }, modules);
+
+  await act(async () => { assert.equal(await mounted.state.readData.fetchData(), 'success'); });
+  assert.equal(mounted.state.production?.id, 414);
+  assert.equal(mounted.state.detailLoadError, '');
+  assert.equal(mounted.state.historyLoadError, true);
+  assert.deepEqual(mounted.state.history, []);
+
+  await act(async () => { assert.equal(await mounted.state.readData.fetchData(), 'success'); });
+  assert.equal(mounted.state.historyLoadError, false);
+  assert.equal(mounted.state.history[0]?.id, 100);
 });
 
 test('A to B to A account switches invalidate an old detail read and its recovery finalizer', async () => {

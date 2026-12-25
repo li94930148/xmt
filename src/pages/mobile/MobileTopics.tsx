@@ -2,7 +2,7 @@ import { ArrowLeft, Plus, Search } from 'lucide-react';
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { auditTopic, getPublishing, getShooting, getTopic, TopicApiError, updateTopicStatus } from '@/api';
+import { auditTopic, getProduction, getPublishing, getShooting, getTopic, TopicApiError, updateTopicStatus } from '@/api';
 import { useTopics } from '@/hooks/useTopics';
 import { usePermission } from '@/hooks/usePermission';
 import { useAppStore, useAuthStore } from '@/store';
@@ -281,6 +281,7 @@ export default function MobileTopics() {
   const openBoardTopic = async (topic: Topic) => {
     try {
       const path = await getKanbanTopicDestination(topic, {
+        getProduction: (topicId) => getProduction({ topic_id: topicId, page: 1, limit: 1 }),
         getShooting: (topicId) => getShooting({ topic_id: topicId, page: 1, limit: 1 }),
         getPublishing: (topicId) => getPublishing({ topic_id: topicId, page: 1, limit: 1 }),
       });

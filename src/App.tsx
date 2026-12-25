@@ -216,6 +216,8 @@ function AppRoutes() {
                 <Route path="/topics/:id" element={mobileLayout ? <MobileTopicDetail /> : <TopicDetail />} />
                 <Route path="/production" element={mobileLayout ? <MobileWorkHub /> : <Production />} />
                 <Route path="/production/content" element={mobileLayout ? <MobileProduction /> : <Production />} />
+                <Route path="/production/content/new" element={mobileLayout ? <MobileProductionEditor /> : <Navigate replace to="/production?action=write" />} />
+                <Route path="/production/new" element={mobileLayout ? <MobileProductionEditor /> : <Navigate replace to="/production?action=write" />} />
                 <Route path="/production/:id/source-snapshot" element={<ProductionSourceSnapshot />} />
                 <Route path="/production/content/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
                 <Route path="/production/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />

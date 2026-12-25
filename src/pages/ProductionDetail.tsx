@@ -40,6 +40,7 @@ import ProductionDetailDialogs from './production/ProductionDetailDialogs';
 import { ProductionDetailActorScope } from './production/ProductionDetailActorScope';
 import { useProductionMaterialDraftLeaveGuard } from './production/useProductionMaterialDraftLeaveGuard';
 import { useProductionDetailReadData } from './production/useProductionDetailReadData';
+import { parseProductionRouteId } from './production/productionRouteId';
 import { useProductionAutosaveRecovery } from './production/useProductionAutosaveRecovery';
 import { useProductionTransitionRecovery } from './production/useProductionTransitionRecovery';
 import { createProductionDetailMutationHandlers } from './production/productionDetailMutationHandlers';
@@ -111,6 +112,7 @@ function ProductionDetailPage() {
   const [historyPage, setHistoryPage] = useState(1);
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyLoadError, setHistoryLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [detailLoadError, setDetailLoadError] = useState('');
   const [recoveryReadInFlight, setRecoveryReadInFlight] = useState(false);
@@ -227,6 +229,7 @@ function ProductionDetailPage() {
       setHistoryPage,
       setHistoryTotal,
       setHistoryLoading,
+      setHistoryLoadError,
       setLoading,
       setDetailLoadError,
       setRecoveryReadInFlight,
@@ -415,6 +418,36 @@ function ProductionDetailPage() {
     navigate,
   });
 
+  const retryHistory = useCallback(async () => {
+    const productionId = parseProductionRouteId(id);
+    if (productionId === null || historyLoading) return;
+    const requestId = detailRequestRef.current;
+    setHistoryLoading(true);
+    try {
+      const api = await loadProductionApi();
+      const needsExactVersion = Boolean(requestedVersion && requestedVersion !== displayedCurrentVersion && !linkedHistoryVersion);
+      const [result, exact] = await Promise.all([
+        api.getProductionHistory(productionId),
+        needsExactVersion
+          ? api.getProductionHistory(productionId, 1, 1, true, requestedVersion).then((page) => page.data.find((entry) => entry.version === requestedVersion) || null)
+          : Promise.resolve(null),
+      ]);
+      if (requestId !== detailRequestRef.current || currentProductionIdRef.current !== id) return;
+      setHistory(result.data);
+      setHistoryPage(result.page);
+      setHistoryTotal(result.total);
+      if (exact) {
+        setLinkedHistoryVersion(exact);
+        setSelectedVersionId(`history-${exact.id}`);
+      }
+      setHistoryLoadError(needsExactVersion && !exact);
+    } catch {
+      if (requestId === detailRequestRef.current && currentProductionIdRef.current === id) setHistoryLoadError(true);
+    } finally {
+      if (requestId === detailRequestRef.current && currentProductionIdRef.current === id) setHistoryLoading(false);
+    }
+  }, [detailRequestRef, displayedCurrentVersion, historyLoading, id, linkedHistoryVersion, requestedVersion]);
+
   const loadMoreHistory = useCallback(async () => {
     if (!id || historyLoading || history.length >= historyTotal) return;
     const requestId = detailRequestRef.current;
@@ -589,8 +622,8 @@ function ProductionDetailPage() {
             <ErrorState
               title="暂时无法读取创作详情"
               description={detailLoadError}
-              actionText={loading ? '正在重新读取…' : '重新读取创作详情'}
-              onRetry={() => void fetchData({ notifyOnFailure: false })}
+              actionText={parseProductionRouteId(id) === null ? '返回创作管理' : loading ? '正在重新读取…' : '重新读取创作详情'}
+              onRetry={() => parseProductionRouteId(id) === null ? navigate('/production') : void fetchData({ notifyOnFailure: false })}
             />
           </Suspense>
         </PageShell>
@@ -851,6 +884,7 @@ function ProductionDetailPage() {
           historyCount={history.length}
           historyTotal={historyTotal}
           historyLoading={historyLoading}
+          historyLoadError={historyLoadError}
           selectedVersionId={selectedVersionId}
           showSidebar={showSidebar}
           writingFocused={writingFocused}
@@ -864,6 +898,7 @@ function ProductionDetailPage() {
           onToggleSidebar={() => setShowSidebar((prev) => !prev)}
           onSelectVersion={handleSelectVersion}
           onLoadMoreHistory={() => void loadMoreHistory()}
+          onRetryHistory={() => void retryHistory()}
           onStartEditing={startEditing}
           onVersionedSave={(action) => { void handleVersionedSave(action); }}
           onSubmitReview={() => { void handleSubmitReview(); }}

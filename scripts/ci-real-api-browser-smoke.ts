@@ -337,6 +337,19 @@ async function seedTemporaryDatabase(databasePath: string) {
       args: [topic.id, topic.title, '临时内容范围浏览器验收数据', 'CI scope outline', 'CI scope outline', '{}', 'douyin', topic.creatorId, 'shooting', now, now, now, now],
     });
   }
+  const productionTopicTitle = `CI-创作入口编号验收-${seedLabel}`;
+  const productionTopic = await db.execute({
+    sql: `INSERT INTO topics(title,description,outline,outline_markdown,outline_json,platform,creator_id,status)
+          VALUES(?,?,'CI','CI','{}','douyin',?,'production')`,
+    args: [productionTopicTitle, '隔离创作入口验收', adminId],
+  });
+  const productionRecord = await db.execute({
+    sql: `INSERT INTO production(topic_id,version,content,content_markdown,content_json,status,operator_id)
+          VALUES(?,'v1.0',?,?,'{}','draft',?)`,
+    args: [Number(productionTopic.lastInsertRowid), 'CI 创作正文', 'CI 创作正文', adminId],
+  });
+  assert.notEqual(Number(productionTopic.lastInsertRowid), Number(productionRecord.lastInsertRowid),
+    'The fixture must distinguish topic IDs from production IDs');
 
   return {
     db,
@@ -345,6 +358,9 @@ async function seedTemporaryDatabase(databasePath: string) {
     roleOnlyUsername,
     disabledUsername,
     password,
+    productionTopicTitle,
+    productionTopicId: Number(productionTopic.lastInsertRowid),
+    productionId: Number(productionRecord.lastInsertRowid),
     memberId,
     roleOnlyUserId,
     disabledUserId,
@@ -631,6 +647,25 @@ async function main() {
       login(adminPage, appBaseUrl, seeds.adminUsername, seeds.password),
       login(memberPage, appBaseUrl, seeds.memberUsername, seeds.password),
     ]);
+    console.info('Real API browser smoke: checking production navigation and independent history recovery');
+    await adminPage.goto(`${appBaseUrl}/topics?view=board`, { waitUntil: 'domcontentloaded' });
+    await adminPage.getByText(seeds.productionTopicTitle, { exact: true }).click();
+    await adminPage.waitForURL((url) => url.pathname === `/production/${seeds.productionId}`);
+    await adminPage.getByRole('heading', { name: seeds.productionTopicTitle, exact: true }).waitFor({ state: 'visible' });
+    const historyFailurePattern = `**/api/workflow/production/${seeds.productionId}/history?*`;
+    await adminPage.route(historyFailurePattern, (route) => route.fulfill({
+      status: 400, json: { success: false, message: '请求参数不合法' },
+    }));
+    await adminPage.reload({ waitUntil: 'domcontentloaded' });
+    await adminPage.getByRole('heading', { name: seeds.productionTopicTitle, exact: true }).waitFor({ state: 'visible' });
+    await adminPage.getByText('版本历史暂不可用，请重试读取。', { exact: true }).waitFor({ state: 'visible' });
+    await adminPage.unroute(historyFailurePattern);
+    await adminPage.getByRole('button', { name: '重新读取版本历史' }).click();
+    await adminPage.getByText('版本历史暂不可用，请重试读取。', { exact: true }).waitFor({ state: 'hidden' });
+    await adminPage.goto(`${appBaseUrl}/production/12abc`, { waitUntil: 'domcontentloaded' });
+    await adminPage.getByText('创作链接中的编号无效，请返回创作管理重新选择。', { exact: true }).waitFor({ state: 'visible' });
+    await adminPage.getByRole('button', { name: '返回创作管理' }).click();
+    await adminPage.waitForURL((url) => url.pathname === '/production');
     console.info('Real API browser smoke: checking direct topic access for supplemental content permissions and mobile scope feedback');
     await verifyContentRecordScopeBrowser(scopePage, appBaseUrl, seeds);
     console.info('Real API browser smoke: changing only an enabled double-role member name, then logging in again');

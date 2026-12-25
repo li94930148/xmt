@@ -237,6 +237,10 @@ export function batchAssignDramaShots(sceneId: number, input: { expected_layout_
   return request<{ scene_id: number; shot_ids: number[]; owner_user_id: number | null }>(`/scenes/${sceneId}/shots/batch-assign`, '批量分派镜头失败', 'POST', input);
 }
 
+export function reorderDramaShot(sceneId: number, input: { expected_layout_revision: number; shot_id: number; direction: 'up' | 'down' }) {
+  return request<{ layout_revision: number }>(`/scenes/${sceneId}/shots/reorder`, '调整镜头顺序失败', 'POST', input);
+}
+
 export function getDramaShotComments(shotId: number) {
   return request<DramaShotComment[]>(`/shots/${shotId}/comments`, '读取镜头批注失败');
 }

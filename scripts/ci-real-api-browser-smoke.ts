@@ -518,6 +518,29 @@ async function verifyDramaProjectBrowser(
   const newTwelfthShot = adminPage.getByRole('article', { name: '镜头 12', exact: true });
   assert.equal(await newTwelfthShot.locator('textarea').first().inputValue(), '补充反应镜头');
   await adminPage.getByText('61 镜 · 合计 305.0 秒', { exact: true }).waitFor({ state: 'visible' });
+  const moveResponse = adminPage.waitForResponse((response) => (
+    new URL(response.url()).pathname === `/api/drama/scenes/${scene.id}/shots/reorder` && response.request().method() === 'POST'
+  ));
+  await newTwelfthShot.getByRole('button', { name: '镜头 12 下移' }).click();
+  assert.equal((await moveResponse).status(), 200, 'Director can move an existing shot');
+  await adminPage.getByRole('article', { name: '镜头 13', exact: true })
+    .getByRole('link', { name: `镜头链接 · #${insertedShot.id}`, exact: true }).waitFor({ state: 'visible' });
+  const restoreOrder = adminPage.waitForResponse((response) => (
+    new URL(response.url()).pathname === `/api/drama/scenes/${scene.id}/shots/reorder` && response.request().method() === 'POST'
+  ));
+  await adminPage.getByRole('article', { name: '镜头 13', exact: true })
+    .getByRole('button', { name: '镜头 13 上移' }).click();
+  assert.equal((await restoreOrder).status(), 200);
+  await adminPage.getByRole('article', { name: '镜头 12', exact: true })
+    .getByRole('link', { name: `镜头链接 · #${insertedShot.id}`, exact: true }).waitFor({ state: 'visible' });
+  await adminPage.getByRole('article', { name: '镜头 12', exact: true }).getByLabel('画面动作').fill('筛选期间保留的草稿');
+  await adminPage.getByLabel('处理状态').selectOption('completed');
+  await adminPage.getByText('0 镜 · 合计 0.0 秒', { exact: true }).waitFor({ state: 'visible' });
+  await adminPage.getByLabel('处理状态').selectOption('');
+  const restoredAction = adminPage.getByRole('article', { name: '镜头 12', exact: true }).getByLabel('画面动作');
+  await restoredAction.waitFor({ state: 'visible' });
+  assert.equal(await restoredAction.inputValue(), '筛选期间保留的草稿', 'Filtering must preserve unsaved shot edits');
+  await restoredAction.fill('补充反应镜头');
 
   const csvDownloadPromise = adminPage.waitForEvent('download');
   await adminPage.getByRole('button', { name: '导出 CSV', exact: true }).click();
@@ -548,6 +571,12 @@ async function verifyDramaProjectBrowser(
   await memberPage.getByLabel('我的镜头').check();
   await memberPage.getByLabel('处理状态').selectOption('in_progress');
   await memberPage.getByText('1 镜 · 合计 5.0 秒', { exact: true }).waitFor({ state: 'visible' });
+  await memberPage.getByLabel('处理状态').selectOption('todo');
+  await memberPage.getByText('60 镜 · 合计 300.0 秒', { exact: true }).waitFor({ state: 'visible' });
+  await memberPage.getByRole('article', { name: '镜头 2', exact: true })
+    .getByRole('link', { name: `镜头链接 · #${storyboardShots[1]!.id}`, exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await memberPage.getByRole('article', { name: '镜头 1', exact: true }).count(), 0,
+    'Filtered shots retain their scene display numbers instead of being renumbered');
   const mobileWidth = await memberPage.evaluate(() => ({
     viewport: window.innerWidth,
     document: document.documentElement.scrollWidth,
@@ -631,6 +660,25 @@ async function main() {
       login(adminPage, appBaseUrl, seeds.adminUsername, seeds.password),
       login(memberPage, appBaseUrl, seeds.memberUsername, seeds.password),
     ]);
+    console.info('Real API browser smoke: checking production detail with unavailable related reads');
+    const topicFailurePattern = `**/api/topics/${seeds.dramaTopicId}`;
+    const historyFailurePattern = `**/api/workflow/production/${seeds.dramaProductionId}/history?*`;
+    await adminPage.route(topicFailurePattern, (route) => route.fulfill({
+      status: 400, json: { success: false, message: '请求参数不合法' },
+    }));
+    await adminPage.route(historyFailurePattern, (route) => route.fulfill({
+      status: 400, json: { success: false, message: '请求参数不合法' },
+    }));
+    const topicFailure = adminPage.waitForResponse((response) => new URL(response.url()).pathname === `/api/topics/${seeds.dramaTopicId}`);
+    const historyFailure = adminPage.waitForResponse((response) => new URL(response.url()).pathname === `/api/workflow/production/${seeds.dramaProductionId}/history`);
+    await adminPage.goto(`${appBaseUrl}/production/${seeds.dramaProductionId}`, { waitUntil: 'domcontentloaded' });
+    assert.equal((await topicFailure).status(), 400);
+    assert.equal((await historyFailure).status(), 400);
+    await adminPage.getByRole('heading', { name: seeds.dramaTopicTitle, exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await adminPage.getByText('暂时无法读取创作详情', { exact: true }).count(), 0,
+      'Related read failures must not replace the successfully loaded production detail');
+    await adminPage.unroute(topicFailurePattern);
+    await adminPage.unroute(historyFailurePattern);
     console.info('Real API browser smoke: checking direct topic access for supplemental content permissions and mobile scope feedback');
     await verifyContentRecordScopeBrowser(scopePage, appBaseUrl, seeds);
     console.info('Real API browser smoke: changing only an enabled double-role member name, then logging in again');

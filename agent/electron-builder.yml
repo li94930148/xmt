@@ -6,10 +6,13 @@ directories:
 files:
   - dist-desktop/**/*
   - package.json
+  - LICENSE
 asar: true
 asarUnpack:
   - node_modules/playwright-core/.local-browsers/**/*
 extraResources:
+  - from: LICENSE
+    to: LICENSE
   - from: .collector-runtime-build/collector-runtime
     to: collector-runtime
     filter:

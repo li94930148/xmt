@@ -35,7 +35,7 @@ function sendCompatibleSuccess<T extends Record<string, unknown>>(res: Response,
   return sendSuccess(res, data, undefined, statusCode, data);
 }
 
-router.get('/production/:id/review-threads', noStoreResponse, authenticate, async (req, res) => {
+router.get('/production/:id/review-threads', noStoreResponse, authenticate, requirePermission('production:view'), async (req, res) => {
   try {
     const productionId = parsePositiveId(req.params.id);
     if (!productionId) return sendCompatibleApiError(res, '创作记录编号无效', 400, 'VALIDATION_ERROR');

@@ -40,8 +40,10 @@ describe('session permissions and navigation visibility', () => {
     const systemSection = navigationSections.find((section) => section.id === 'system-management');
     assert.ok(systemSection);
     const usersItem = systemSection.items.find((item) => item.id === 'users');
+    const productionItem = navigationSections.flatMap((section) => section.items).find((item) => item.id === 'production');
     const feedbackItem = systemSection.items.find((item) => item.id === 'anonymous-feedback');
     assert.ok(usersItem);
+    assert.ok(productionItem);
     assert.ok(feedbackItem);
 
     const memberPermissions = ['user:view'];
@@ -51,6 +53,9 @@ describe('session permissions and navigation visibility', () => {
     };
     assert.equal(canAccessNavigationSection(systemSection, 'member'), true);
     assert.equal(canAccessNavigationItem(usersItem, helpers, 'member'), true);
+    assert.equal(canAccessNavigationItem(productionItem, helpers, 'member'), false, 'production navigation requires view permission');
+    memberPermissions.push('production:view');
+    assert.equal(canAccessNavigationItem(productionItem, helpers, 'member'), true);
     assert.equal(canAccessNavigationItem(feedbackItem, helpers, 'member'), false, 'admin-only navigation stays hidden from permissioned members');
 
     let calls = 0;

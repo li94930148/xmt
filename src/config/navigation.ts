@@ -79,7 +79,7 @@ export const navigationSections: NavigationSection[] = [
     items: [
       { id: 'inspirations', label: '灵感库', icon: Lightbulb, path: '/inspirations' },
       { id: 'topics', label: '选题管理', icon: FileText, path: '/topics' },
-      { id: 'production', label: '创作管理', icon: Video, path: '/production' },
+      { id: 'production', label: '创作管理', icon: Video, path: '/production', permissions: ['production:view'] },
       { id: 'drama-projects', label: '短剧项目', icon: Film, path: '/drama', permissions: ['production:view'] },
       { id: 'shooting', label: '成片制作', icon: Camera, path: '/shooting', permissions: ['workflow:shooting'] },
       { id: 'calendar', label: '排期日历', icon: Calendar, path: '/calendar' },

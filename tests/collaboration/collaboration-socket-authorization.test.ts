@@ -34,8 +34,14 @@ teardown = async () => {
 
 await initDatabase();
 const ownerId = await executeInsert(`INSERT INTO users (username,password,email,role,name,enabled,force_change_password) VALUES (?,?,?,?,?,?,?)`, ['socket-owner', 'unused', 'socket-owner@example.invalid', 'member', 'Owner', 1, 0]);
-const outsiderId = await executeInsert(`INSERT INTO users (username,password,email,role,name,enabled,force_change_password) VALUES (?,?,?,?,?,?,?)`, ['socket-outsider', 'unused', 'socket-outsider@example.invalid', 'member', 'Outsider', 1, 0]);
+const outsiderId = await executeInsert(`INSERT INTO users (username,password,email,role,name,enabled,force_change_password) VALUES (?,?,?,?,?,?,?)`, ['socket-outsider', 'unused', 'socket-outsider@example.invalid', 'restricted', 'Outsider', 1, 0]);
 const readonlyId = await executeInsert(`INSERT INTO users (username,password,email,role,name,enabled,force_change_password) VALUES (?,?,?,?,?,?,?)`, ['socket-readonly', 'unused', 'socket-readonly@example.invalid', 'member', 'Readonly', 1, 0]);
+for (const id of [ownerId, outsiderId]) {
+  await execute(`INSERT INTO user_roles (user_id, role_id) SELECT ?, id FROM roles WHERE code = 'editor'`, [id]);
+}
+const readonlyRole = await executeInsert(`INSERT INTO roles (code, name) VALUES (?, ?)`, ['socket-readonly', 'Readonly']);
+await execute(`INSERT INTO role_permissions (role_id, permission_id) SELECT ?, id FROM permissions WHERE code = 'production:view'`, [readonlyRole]);
+await execute(`INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)`, [readonlyId, readonlyRole]);
 const topicId = await executeInsert(`INSERT INTO topics (title,description,platform,creator_id,status) VALUES (?,?,?,?,?)`, ['Socket 授权', '', 'douyin', ownerId, 'pending']);
 const productionId = await executeInsert(`INSERT INTO production (topic_id,version,content,status,operator_id) VALUES (?,?,?,?,?)`, [topicId, 1, '', 'draft', readonlyId]);
 const roomId = `production:${productionId}`;
@@ -108,6 +114,20 @@ async function join(socket: Socket, forgedUserId = ownerId, forgedRole = 'admin'
   readonly.emit('collaboration:update', { roomId, update: Array.from(Y.encodeStateAsUpdate(readonlyDocument)) });
   await noReadonlyBroadcast;
   assert.deepEqual(Array.from(getRuntimeDocumentState(roomId)), stateBeforeReadonly);
+
+  // Revoking view permission also protects an already joined socket.
+  await execute('DELETE FROM role_permissions WHERE role_id = ?', [readonlyRole]);
+  const noRevokedUpdate = expectNoEvent(readonly, 'collaboration:update');
+  const noRevokedAwareness = expectNoEvent(readonly, 'collaboration:awareness-update');
+  const updatedDocument = new Y.Doc();
+  updatedDocument.getText('content').insert(0, '撤权后更新');
+  const receivedAfterRevoke = waitFor(ownerB, 'collaboration:update');
+  ownerA.emit('collaboration:update', { roomId, update: Array.from(Y.encodeStateAsUpdate(updatedDocument)) });
+  await receivedAfterRevoke;
+  ownerA.emit('collaboration:awareness-update', { roomId, update: [1, 2, 3] });
+  await Promise.all([noRevokedUpdate, noRevokedAwareness]);
+  assert.equal(io.sockets.adapter.rooms.get(roomId)?.has(readonly.id) ?? false, false);
+  updatedDocument.destroy();
 
   // E/F/G: an authenticated socket without JOIN cannot mutate or broadcast any realtime event.
   const unjoined = await authenticatedSocket(ownerId); sockets.push(unjoined);

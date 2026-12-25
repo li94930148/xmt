@@ -251,6 +251,13 @@ v1 错误响应统一为：
 - `GET /api/messages/read-all-requests/{requestId}` 和 `GET /api/messages/clear-requests/{requestId}` 只要求登录，分别按当前操作者读取批量已读或清空回执；未找到或属于其他操作者时统一返回 `not_found`。仅返回最小状态及计数，不返回消息正文、不授予写权限。
 - 两个状态接口在认证中间件前设置 `Cache-Control: no-store`，因此成功、参数错误、未认证和服务端错误响应都禁止缓存。`GET` 仅仅读取既有回执，不会重新标记或删除消息。
 
+### 创作读取权限（v10.1.279 候选）
+
+- `GET /api/workflow/production`、`GET /api/workflow/production/{id}`、`GET /api/workflow/production/{id}/history`、`GET /api/workflow/production/{id}/review-threads` 要求 `production:view`，然后保留各接口原有的关联选题记录范围。仅有 `production:update` 或 `workflow:comment` 不授予这些读取能力。缺少查看权限返回 `403 PERMISSION_DENIED`，响应仍禁用缓存。
+- 创作协作房间的加入与后续正文、光标接收复核数据库当前查看权限和主角色记录范围。写入另需当前 `production:update` 和编辑范围。账号停用、查看撤权和主角色范围收紧适用于已经建立的连接，包括共享数据库的多 API 实例。
+- 手机 `/production` 是工作中心，各工作入口按其模块权限显示。创作列表、详情和新建编辑页统一使用 `production:view`。后台复核权限时保留同会话页面状态并暂时隐藏，确认可访问后恢复。新的账号或令牌不继承原页面状态。
+- 普通保存、批注写入和请求恢复仍执行各自原合同。本次不迁移角色权限、不扩张内容范围。
+
 ### 创作来源快照读取（Legacy）
 
 - `GET /api/workflow/production/{id}/source-snapshot?version={version}` 需要 `production:view`，并要求当前账号可访问服务端从该精确版本记录推导出的来源选题。当前稿来源取 `production.topic_id`；历史稿只取唯一匹配的 `production_history.source_topic_id`。历史来源为 `NULL`、选题不存在或版本匹配不唯一时返回 `404`，不会从当前创作稿回退或推测来源。

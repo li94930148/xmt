@@ -300,9 +300,24 @@ function EditorBody({
     onUpdate: ({ editor, transaction }) => {
       const html = editor.getHTML();
       if (html === lastValueRef.current) return;
+      const local = isLocalEditorChange(transaction, Boolean(collaboration?.provider));
+      if (!local && collaboration?.provider) {
+        // Initial Yjs synchronization can serialize the same document differently
+        // from the stored HTML. Keep the original value until content really changes.
+        try {
+          const initialContent = value.includes('<') ? value : markdownToHtml(value);
+          const storedDoc = editor.schema.nodeFromJSON(generateJSON(initialContent || '<p></p>', baseExtensions));
+          if (editor.state.doc.eq(storedDoc)) {
+            lastValueRef.current = html;
+            setWordCount(countWritingCharacters(editor.getText()));
+            return;
+          }
+        } catch {
+          // Preserve real collaboration updates when legacy content cannot be parsed.
+        }
+      }
       lastValueRef.current = html;
       setWordCount(countWritingCharacters(editor.getText()));
-      const local = isLocalEditorChange(transaction, Boolean(collaboration?.provider));
       onChange(html, local);
       if (local && collaboration?.provider) {
         collaboration.provider.setTyping(true);
@@ -617,7 +632,9 @@ function EditorBody({
 
   // 只读模式切换
   useEffect(() => {
-    if (editor) editor.setEditable(!readOnly && !editingChromeLoading);
+    // Changing editability does not change the document. Tiptap otherwise
+    // emits an update and an empty/normalized document can become a draft.
+    if (editor) editor.setEditable(!readOnly && !editingChromeLoading, false);
   }, [editor, editingChromeLoading, readOnly]);
 
   // 全屏模式

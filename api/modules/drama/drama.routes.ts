@@ -8,6 +8,7 @@ import { beijingNow, queryAll, queryOne, runInTransaction, type TransactionConte
 import { canAccessTopic } from '../../utils/access';
 import { sendCompatibleApiError, sendSafeServerError, sendSuccess, sendSuccessWithPagination } from '../../utils/response';
 import dramaStoryboardRoutes from './drama-storyboard.routes';
+import dramaAssetRoutes from './drama-assets.routes';
 
 type ProjectRow = {
   id: number;
@@ -569,5 +570,6 @@ router.get('/final-snapshots/:snapshotId', authenticate, requirePermission('prod
 });
 
 router.use(dramaStoryboardRoutes);
+router.use(dramaAssetRoutes);
 
 export default router;

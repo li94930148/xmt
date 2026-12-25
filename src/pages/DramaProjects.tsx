@@ -334,7 +334,7 @@ export default function DramaProjects() {
         <PageHeader
           title={project?.title || '剧目详情'}
           description={project?.description || '按集管理选题、分工与已审核定稿。'}
-          actions={<ActionButton onClick={() => navigate('/drama')}><ArrowLeft className="h-4 w-4" />返回剧目列表</ActionButton>}
+          actions={<div className="flex flex-wrap gap-2"><ActionButton onClick={() => navigate('/drama')}><ArrowLeft className="h-4 w-4" />返回剧目列表</ActionButton>{project ? <Link className="xmt-btn xmt-btn-secondary" to={`/drama/${project.id}/assets`}>剧目资料版本</Link> : null}</div>}
         />
         {actionError ? <p role="alert" className="rounded-xl border border-studio-coral/30 bg-studio-coral/10 p-3 text-sm text-studio-coral-contrast">{actionError}</p> : null}
         {notice ? <p role="status" className="rounded-xl border border-studio-success/30 bg-studio-success/10 p-3 text-sm text-studio-success-contrast">{notice}</p> : null}

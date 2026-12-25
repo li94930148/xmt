@@ -40,8 +40,9 @@ test('collaboration dashboard enforces document visibility', async () => withSan
 
     await database.initDatabase();
     const ownerId = await executeInsert(`INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,?,?)`, ['dashboard-owner', 'unused', '', 'member', 'Owner', 1, 0]);
-    const outsiderId = await executeInsert(`INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,?,?)`, ['dashboard-outsider', 'unused', '', 'member', 'Outsider', 1, 0]);
+    const outsiderId = await executeInsert(`INSERT INTO users(username,password,email,role,name,enabled,force_change_password) VALUES(?,?,?,?,?,?,?)`, ['dashboard-outsider', 'unused', '', 'guest', 'Outsider', 1, 0]);
     for (const id of [ownerId, outsiderId]) await execute(`INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code='member'`, [id]);
+    for (const id of [ownerId, outsiderId]) await execute(`INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code='editor'`, [id]);
     await execute(`INSERT OR IGNORE INTO role_permissions(role_id,permission_id) SELECT r.id,p.id FROM roles r,permissions p WHERE r.code='member' AND p.code='analytics:view'`);
     const topicId = await executeInsert(`INSERT INTO topics(title,description,platform,creator_id,status) VALUES(?,?,?,?,?)`, ['协作看板权限', '', 'douyin', ownerId, 'production']);
     const productionId = await executeInsert(`INSERT INTO production(topic_id,version,content,status,operator_id) VALUES(?,?,?,?,?)`, [topicId, 'v1.0', '', 'draft', ownerId]);

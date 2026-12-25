@@ -231,6 +231,9 @@ test('read-only confirmation recognizes a saved target without resending the upd
   assert.equal(hook.get().data.script_content, '待保存的新剧本');
   assert.equal(hook.get().workflow.pendingScriptSaveVerification, null);
   assert.equal(dom.window.sessionStorage.length, 0);
+  await act(async () => { hook.get().setScriptContent('核实后的第三稿'); });
+  await act(async () => { await hook.get().workflow.handleSaveScript(); });
+  assert.equal(apiMocks.updatePublishing.mock.calls[1]?.[1].expected_content, '待保存的新剧本', 'verified content becomes the next edit baseline');
 });
 
 test('keeps an unchanged server value and the draft after an uncertain save, without automatic retry', async () => {

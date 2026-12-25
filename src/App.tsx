@@ -106,6 +106,7 @@ const Production = lazyWithRetry(() => import('@/pages/Production'), 'Production
 const ProductionDetail = lazyWithRetry(() => import('@/pages/ProductionDetail'), 'ProductionDetail');
 const DramaProjects = lazyWithRetry(() => import('@/pages/DramaProjects'), 'DramaProjects');
 const DramaStoryboard = lazyWithRetry(() => import('@/pages/DramaStoryboard'), 'DramaStoryboard');
+const DramaAssets = lazyWithRetry(() => import('@/pages/DramaAssets'), 'DramaAssets');
 const ProductionSourceSnapshot = lazyWithRetry(() => import('@/pages/ProductionSourceSnapshot'), 'ProductionSourceSnapshot');
 const Shooting = lazyWithRetry(() => import('@/pages/Shooting'), 'Shooting');
 const ShootingDetail = lazyWithRetry(() => import('@/pages/ShootingDetail'), 'ShootingDetail');
@@ -214,13 +215,21 @@ function AppRoutes() {
                   <Route path="/topics/add" element={mobileLayout ? <MobileAddTopic /> : <AddTopic />} />
                 </Route>
                 <Route path="/topics/:id" element={mobileLayout ? <MobileTopicDetail /> : <TopicDetail />} />
-                <Route path="/production" element={mobileLayout ? <MobileWorkHub /> : <Production />} />
-                <Route path="/production/content" element={mobileLayout ? <MobileProduction /> : <Production />} />
-                <Route path="/production/:id/source-snapshot" element={<ProductionSourceSnapshot />} />
-                <Route path="/production/content/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
-                <Route path="/production/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
-                <Route element={<RoleGuard permissions={['production:view']} />}>
+                {mobileLayout ? <Route path="/production" element={<MobileWorkHub />} /> : null}
+                <Route element={<RoleGuard permissions={['production:view']} preserveDuringRefresh />}>
+                  {!mobileLayout ? <Route path="/production" element={<Production />} /> : null}
+                  <Route path="/production/content" element={mobileLayout ? <MobileProduction /> : <Production />} />
+                  <Route path="/production/content/new" element={mobileLayout ? <MobileProductionEditor /> : <Navigate replace to="/production?action=write" />} />
+                  <Route path="/production/new" element={mobileLayout ? <MobileProductionEditor /> : <Navigate replace to="/production?action=write" />} />
+                  <Route path="/production/:id/source-snapshot" element={<ProductionSourceSnapshot />} />
+                  <Route path="/production/content/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
+                  <Route path="/production/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
+                </Route>
+                <Route element={<RoleGuard permissions={['production:view']} preserveDuringRefresh />}>
                   <Route path="/drama/:projectId/episodes/:episodeId/storyboard" element={<DramaStoryboard />} />
+                  <Route path="/drama/:projectId/assets" element={<DramaAssets />} />
+                </Route>
+                <Route element={<RoleGuard permissions={['production:view']} />}>
                   <Route path="/drama" element={<DramaProjects />} />
                   <Route path="/drama/:projectId" element={<DramaProjects />} />
                 </Route>

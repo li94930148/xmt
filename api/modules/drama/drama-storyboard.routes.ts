@@ -251,6 +251,55 @@ router.post('/scenes/:sceneId/shots', authenticate, requireAllPermissions('produ
   }
 });
 
+router.post('/scenes/:sceneId/shots/reorder', authenticate, requireAllPermissions('production:view', 'production:update'), async (req, res) => {
+  const sceneId = positiveId(req.params.sceneId);
+  const shotId = positiveId(req.body?.shot_id);
+  const revision = Number(req.body?.expected_layout_revision);
+  const direction = req.body?.direction;
+  if (!sceneId || !shotId || !Number.isSafeInteger(revision) || revision < 1 || !['up', 'down'].includes(direction)) {
+    return sendCompatibleApiError(res, '镜头排序参数无效', 400, 'VALIDATION_ERROR');
+  }
+  try {
+    const result = await runInTransaction(async (tx) => {
+      const scene = await tx.queryOne<SceneRow & { project_id: number; project_status: string; episode_status: string }>(
+        `SELECT s.id,s.episode_id,s.scene_no,s.title,s.location,s.time_of_day,s.notes,s.layout_revision,
+           e.project_id,p.status AS project_status,e.status AS episode_status
+         FROM drama_scenes s JOIN drama_episodes e ON e.id=s.episode_id JOIN drama_projects p ON p.id=e.project_id
+         WHERE s.id=? AND EXISTS(SELECT 1 FROM drama_project_members m WHERE m.project_id=e.project_id AND m.user_id=?)`,
+        [sceneId, req.user!.id],
+      );
+      if (!scene) return { kind: 'missing' as const };
+      if (scene.project_status !== 'active' || scene.episode_status !== 'active') return { kind: 'archived' as const };
+      if (!await canManageProject(tx, Number(scene.project_id), req.user!.id)) return { kind: 'forbidden' as const };
+      if (Number(scene.layout_revision) !== revision) return { kind: 'conflict' as const };
+      const shots = await tx.queryAll<{ id: number; sort_order: number }>(
+        'SELECT id,sort_order FROM drama_shots WHERE scene_id=? ORDER BY sort_order,id', [sceneId],
+      );
+      const index = shots.findIndex((shot) => Number(shot.id) === shotId);
+      const neighbor = index < 0 ? undefined : shots[index + (direction === 'up' ? -1 : 1)];
+      const shot = shots[index];
+      if (!shot || !neighbor) return { kind: 'position' as const };
+      const changed = await tx.execute(
+        'UPDATE drama_scenes SET layout_revision=layout_revision+1,updated_at=? WHERE id=? AND layout_revision=?',
+        [beijingNow(), sceneId, revision],
+      );
+      if (!changed) return { kind: 'conflict' as const };
+      await tx.execute('UPDATE drama_shots SET sort_order=? WHERE id=?', [-Number(shot.id), shot.id]);
+      await tx.execute('UPDATE drama_shots SET sort_order=? WHERE id=?', [shot.sort_order, neighbor.id]);
+      await tx.execute('UPDATE drama_shots SET sort_order=? WHERE id=?', [neighbor.sort_order, shot.id]);
+      return { kind: 'ok' as const, layout_revision: revision + 1 };
+    });
+    if (result.kind === 'missing') return sendCompatibleApiError(res, '场次不存在或当前账号不是项目成员', 404, 'RESOURCE_NOT_FOUND');
+    if (result.kind === 'archived') return sendCompatibleApiError(res, '已归档的剧集不能调整镜头顺序', 409, 'CONFLICT');
+    if (result.kind === 'forbidden') return sendCompatibleApiError(res, '仅制片负责人或导演可调整镜头顺序', 403, 'PERMISSION_DENIED');
+    if (result.kind === 'conflict') return sendCompatibleApiError(res, '分镜顺序已被他人更新，请刷新后重试。', 409, 'CONFLICT');
+    if (result.kind === 'position') return sendCompatibleApiError(res, '镜头不存在或已位于场次边界', 409, 'CONFLICT');
+    return sendSuccess(res, result, '镜头顺序已更新');
+  } catch (error) {
+    return sendSafeServerError(res, '调整镜头顺序失败', 'drama.storyboard.shots.reorder', error);
+  }
+});
+
 router.patch('/shots/:shotId', authenticate, requireAllPermissions('production:view', 'production:update'), async (req, res) => {
   const shotId = positiveId(req.params.shotId);
   const expectedRevision = Number(req.body?.expected_revision);

@@ -7,6 +7,7 @@ describe('kanban topic navigation', () => {
   const shooting = await getKanbanTopicDestination(
     { id: 17, status: 'shooting' },
     {
+      getProduction: async () => ({ data: [] }),
       getShooting: async (topicId) => {
         assert.equal(topicId, 17);
         return { data: [{ id: 204 }] };
@@ -19,6 +20,7 @@ describe('kanban topic navigation', () => {
   const publishing = await getKanbanTopicDestination(
     { id: 19, status: 'publishing' },
     {
+      getProduction: async () => ({ data: [] }),
       getShooting: async () => ({ data: [] }),
       getPublishing: async (topicId) => {
         assert.equal(topicId, 19);
@@ -30,14 +32,27 @@ describe('kanban topic navigation', () => {
 
   const missingStage = await getKanbanTopicDestination(
     { id: 21, status: 'shooting' },
-    { getShooting: async () => ({ data: [] }), getPublishing: async () => ({ data: [] }) },
+    { getProduction: async () => ({ data: [] }), getShooting: async () => ({ data: [] }), getPublishing: async () => ({ data: [] }) },
   );
   assert.equal(missingStage, null, '关联环节缺失时不可误用选题 ID 打开详情');
 
   const production = await getKanbanTopicDestination(
     { id: 23, status: 'production' },
-    { getShooting: async () => ({ data: [] }), getPublishing: async () => ({ data: [] }) },
+    {
+      getProduction: async (topicId) => {
+        assert.equal(topicId, 23);
+        return { data: [{ id: 412 }] };
+      },
+      getShooting: async () => ({ data: [] }),
+      getPublishing: async () => ({ data: [] }),
+    },
   );
-  assert.equal(production, '/production/23');
+  assert.equal(production, '/production/412', '创作详情必须使用创作记录 ID');
+
+  const missingProduction = await getKanbanTopicDestination(
+    { id: 24, status: 'production' },
+    { getProduction: async () => ({ data: [] }), getShooting: async () => ({ data: [] }), getPublishing: async () => ({ data: [] }) },
+  );
+  assert.equal(missingProduction, null, '缺少创作记录时不能把选题 ID 当成创作 ID');
   });
 });

@@ -323,6 +323,12 @@ async function seedTemporaryDatabase(databasePath: string) {
           VALUES (?, 'v1.0', ?, ?, ?, 'approved', ?)`,
     args: [dramaTopicId, 'CI-S1 已审核剧集稿正文', '# CI-S1 已审核剧集稿正文', '{"type":"doc","content":[]}', memberId],
   });
+  const dramaResourceTitle = `CI-S3-女主角色-${seedLabel}`;
+  await db.execute({
+    sql: `INSERT INTO resources(name,title,library_type,visibility,status,owner_id,created_by,uploader_id)
+          VALUES(?,?,'media','team','published',?,?,?)`,
+    args: [dramaResourceTitle, dramaResourceTitle, adminId, adminId, adminId],
+  });
   const scopeRelatedTopicId = 104;
   const scopeUnrelatedTopicId = 105;
   const scopeRelatedTopicTitle = 'CI-A4 本人范围内的选题';
@@ -358,6 +364,7 @@ async function seedTemporaryDatabase(databasePath: string) {
     auditTopicTitle,
     dramaTopicId,
     dramaTopicTitle,
+    dramaResourceTitle,
     dramaProductionId: Number(dramaProductionResult.lastInsertRowid),
     scopeRelatedTopicId,
     scopeUnrelatedTopicId,
@@ -518,6 +525,29 @@ async function verifyDramaProjectBrowser(
   const newTwelfthShot = adminPage.getByRole('article', { name: '镜头 12', exact: true });
   assert.equal(await newTwelfthShot.locator('textarea').first().inputValue(), '补充反应镜头');
   await adminPage.getByText('61 镜 · 合计 305.0 秒', { exact: true }).waitFor({ state: 'visible' });
+  const moveResponse = adminPage.waitForResponse((response) => (
+    new URL(response.url()).pathname === `/api/drama/scenes/${scene.id}/shots/reorder` && response.request().method() === 'POST'
+  ));
+  await newTwelfthShot.getByRole('button', { name: '镜头 12 下移' }).click();
+  assert.equal((await moveResponse).status(), 200, 'Director can move an existing shot');
+  await adminPage.getByRole('article', { name: '镜头 13', exact: true })
+    .getByRole('link', { name: `镜头链接 · #${insertedShot.id}`, exact: true }).waitFor({ state: 'visible' });
+  const restoreOrder = adminPage.waitForResponse((response) => (
+    new URL(response.url()).pathname === `/api/drama/scenes/${scene.id}/shots/reorder` && response.request().method() === 'POST'
+  ));
+  await adminPage.getByRole('article', { name: '镜头 13', exact: true })
+    .getByRole('button', { name: '镜头 13 上移' }).click();
+  assert.equal((await restoreOrder).status(), 200);
+  await adminPage.getByRole('article', { name: '镜头 12', exact: true })
+    .getByRole('link', { name: `镜头链接 · #${insertedShot.id}`, exact: true }).waitFor({ state: 'visible' });
+  await adminPage.getByRole('article', { name: '镜头 12', exact: true }).getByLabel('画面动作').fill('筛选期间保留的草稿');
+  await adminPage.getByLabel('处理状态').selectOption('completed');
+  await adminPage.getByText('0 镜 · 合计 0.0 秒', { exact: true }).waitFor({ state: 'visible' });
+  await adminPage.getByLabel('处理状态').selectOption('');
+  const restoredAction = adminPage.getByRole('article', { name: '镜头 12', exact: true }).getByLabel('画面动作');
+  await restoredAction.waitFor({ state: 'visible' });
+  assert.equal(await restoredAction.inputValue(), '筛选期间保留的草稿', 'Filtering must preserve unsaved shot edits');
+  await restoredAction.fill('补充反应镜头');
 
   const csvDownloadPromise = adminPage.waitForEvent('download');
   await adminPage.getByRole('button', { name: '导出 CSV', exact: true }).click();
@@ -535,6 +565,39 @@ async function verifyDramaProjectBrowser(
     await fs.promises.rm(csvPath, { force: true });
   }
 
+  await adminPage.goto(`${appBaseUrl}/drama/${project.id}/assets`, { waitUntil: 'domcontentloaded' });
+  await adminPage.getByLabel('搜索资料').fill(seeds.dramaResourceTitle);
+  const resourceSearchResponse = adminPage.waitForResponse((response) => new URL(response.url()).pathname === '/api/resource-center/resources');
+  await adminPage.getByRole('button', { name: '搜索资料', exact: true }).click();
+  const resourceSearch = await resourceSearchResponse;
+  const resourceSearchBody = await resourceSearch.json() as { data?: Array<{ title: string }>; message?: string; error?: string };
+  assert.equal(resourceSearch.status(), 200, `Resource search failed: ${JSON.stringify(resourceSearchBody)}`);
+  assert.ok(resourceSearchBody.data?.some((r) => r.title === seeds.dramaResourceTitle), `Resource search did not return the seeded title: ${JSON.stringify(resourceSearchBody)}`);
+  const resourceSelect = adminPage.getByLabel('选择资料', { exact: true });
+  await waitUntil(async () => (await resourceSelect.locator('option').allTextContents()).some((t) => t.includes(seeds.dramaResourceTitle)), 'drama resource search');
+  const resourceValue = await resourceSelect.locator('option').filter({ hasText: seeds.dramaResourceTitle }).getAttribute('value');
+  assert(resourceValue, 'Resource search returned a selectable ID');
+  await resourceSelect.selectOption(resourceValue);
+  await adminPage.getByLabel('资料类型').selectOption('character');
+  await adminPage.getByLabel('版本名称').fill('冬装 v1');
+  await adminPage.getByLabel('参考类型').selectOption('costume');
+  await adminPage.getByLabel('外部链接').fill('https://example.com/ci-costume');
+  await adminPage.getByRole('button', { name: '保存资料版本' }).click();
+  await adminPage.getByText('资料版本已保存，已有镜头引用保持不变。').waitFor({ state: 'visible' });
+  await adminPage.goto(`${appBaseUrl}/drama/${project.id}/episodes/${episode.id}/storyboard`, { waitUntil: 'domcontentloaded' });
+  const deliveryShot = adminPage.getByRole('article', { name: '镜头 1', exact: true });
+  await deliveryShot.getByRole('button', { name: '资料与交付', exact: true }).click();
+  await deliveryShot.getByLabel(new RegExp(`${seeds.dramaResourceTitle}.*冬装 v1`)).check();
+  await deliveryShot.getByRole('button', { name: '保存引用' }).click();
+  await deliveryShot.getByText('资料引用已保存。').waitFor({ state: 'visible' });
+  await deliveryShot.getByLabel('版本名称').fill('成片 v1');
+  await deliveryShot.getByLabel('交付链接').fill('https://example.com/ci-cut');
+  await deliveryShot.getByRole('button', { name: '提交交付' }).click();
+  await deliveryShot.getByText('交付版本已提交。').waitFor({ state: 'visible' });
+  await deliveryShot.getByRole('button', { name: '通过并采用' }).click();
+  await deliveryShot.getByText(/当前采用/).waitFor({ state: 'visible' });
+  await deliveryShot.getByText(/提交时引用的资料/).waitFor({ state: 'visible' });
+
   await memberPage.setViewportSize({ width: 390, height: 844 });
   await memberPage.goto(`${appBaseUrl}/drama/${project.id}/episodes/${episode.id}/storyboard`, { waitUntil: 'domcontentloaded' });
   await memberPage.getByRole('heading', { name: '第 1 集 · 第一集 · 分镜表', exact: true }).waitFor({ state: 'visible' });
@@ -548,6 +611,12 @@ async function verifyDramaProjectBrowser(
   await memberPage.getByLabel('我的镜头').check();
   await memberPage.getByLabel('处理状态').selectOption('in_progress');
   await memberPage.getByText('1 镜 · 合计 5.0 秒', { exact: true }).waitFor({ state: 'visible' });
+  await memberPage.getByLabel('处理状态').selectOption('todo');
+  await memberPage.getByText('60 镜 · 合计 300.0 秒', { exact: true }).waitFor({ state: 'visible' });
+  await memberPage.getByRole('article', { name: '镜头 2', exact: true })
+    .getByRole('link', { name: `镜头链接 · #${storyboardShots[1]!.id}`, exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await memberPage.getByRole('article', { name: '镜头 1', exact: true }).count(), 0,
+    'Filtered shots retain their scene display numbers instead of being renumbered');
   const mobileWidth = await memberPage.evaluate(() => ({
     viewport: window.innerWidth,
     document: document.documentElement.scrollWidth,
@@ -631,6 +700,25 @@ async function main() {
       login(adminPage, appBaseUrl, seeds.adminUsername, seeds.password),
       login(memberPage, appBaseUrl, seeds.memberUsername, seeds.password),
     ]);
+    console.info('Real API browser smoke: checking production detail with unavailable related reads');
+    const topicFailurePattern = `**/api/topics/${seeds.dramaTopicId}`;
+    const historyFailurePattern = `**/api/workflow/production/${seeds.dramaProductionId}/history?*`;
+    await adminPage.route(topicFailurePattern, (route) => route.fulfill({
+      status: 400, json: { success: false, message: '请求参数不合法' },
+    }));
+    await adminPage.route(historyFailurePattern, (route) => route.fulfill({
+      status: 400, json: { success: false, message: '请求参数不合法' },
+    }));
+    const topicFailure = adminPage.waitForResponse((response) => new URL(response.url()).pathname === `/api/topics/${seeds.dramaTopicId}`);
+    const historyFailure = adminPage.waitForResponse((response) => new URL(response.url()).pathname === `/api/workflow/production/${seeds.dramaProductionId}/history`);
+    await adminPage.goto(`${appBaseUrl}/production/${seeds.dramaProductionId}`, { waitUntil: 'domcontentloaded' });
+    assert.equal((await topicFailure).status(), 400);
+    assert.equal((await historyFailure).status(), 400);
+    await adminPage.getByRole('heading', { name: seeds.dramaTopicTitle, exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await adminPage.getByText('暂时无法读取创作详情', { exact: true }).count(), 0,
+      'Related read failures must not replace the successfully loaded production detail');
+    await adminPage.unroute(topicFailurePattern);
+    await adminPage.unroute(historyFailurePattern);
     console.info('Real API browser smoke: checking direct topic access for supplemental content permissions and mobile scope feedback');
     await verifyContentRecordScopeBrowser(scopePage, appBaseUrl, seeds);
     console.info('Real API browser smoke: changing only an enabled double-role member name, then logging in again');

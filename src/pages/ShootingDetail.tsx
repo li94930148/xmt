@@ -24,20 +24,13 @@ import GlassPanel from '../components/studio/GlassPanel';
 import { usePermission } from '../hooks/usePermission';
 import LoadingState from '../components/common/LoadingState';
 import { useShootingDetailStatusWorkflow, type ShootingDetailData } from './useShootingDetailStatusWorkflow';
-import { useShootingDetailScriptSaveWorkflow } from './useShootingDetailScriptSaveWorkflow';
+import { useShootingDetailScriptSaveWorkflow, type ShootingScriptEditBaseline } from './useShootingDetailScriptSaveWorkflow';
 import { classifyShootingDetailReadFailure } from './shootingDetailReadState';
 
 const ContentEditor = lazy(() => import('../components/ContentEditor'));
 const EditorLeaveFailureDialog = lazy(() => import('../components/editor/EditorLeaveFailureDialog'));
 const SanitizedTopicHtml = lazy(() => import('../components/topic/SanitizedTopicHtml'));
 const loadShootingWorkflowApi = () => import('../api/workflow');
-
-type ShootingScriptEditBaseline = {
-  shootingId: number;
-  content: string;
-  sourceProductionId: number | null;
-  sourceVersion: string | null;
-};
 
 const WORKFLOW_STEPS = [
   { key: 'topic', label: '选题提交', icon: FileText },
@@ -109,6 +102,7 @@ export default function ShootingDetail() {
     setShooting,
     currentShootingIdRef,
     scriptContent,
+    scriptEditBaselineRef,
     setScriptContent,
     setScriptVersions,
     setScriptVersionsLoading,

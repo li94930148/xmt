@@ -86,6 +86,25 @@ function hasJoinedRoom(socket: Socket, roomId: string) {
   return Boolean((socket.data.collaborationRooms as Set<string> | undefined)?.has(roomId));
 }
 
+async function broadcastDocumentEvent(io: Server, sender: Socket, roomId: string, event: string, payload: unknown) {
+  try {
+    const recipients = await io.in(roomId).fetchSockets();
+    for (const recipient of recipients) {
+      if (recipient.id === sender.id) continue;
+      const user = recipient.data.user as User | undefined;
+      if (!await collaborationAccessPolicy.canViewDocument(user, roomId)) {
+        await recipient.leave(roomId);
+        if (recipient.data.collaborationRooms instanceof Set) recipient.data.collaborationRooms.delete(roomId);
+        continue;
+      }
+      recipient.emit(event, payload);
+    }
+  } catch {
+    // A failed authorization lookup must never fall back to a room-wide send.
+    apiLogger.warn({ module: 'collaboration', operation: 'document.broadcast_unavailable' }, 'api.collaboration.broadcast_unavailable');
+  }
+}
+
 export async function joinRoom(io: Server, socket: Socket, payload: CollaborationRoomPayload) {
   const roomId = String(payload?.roomId || '');
   if (!roomId || !payload?.user?.id) return;
@@ -264,7 +283,7 @@ export async function handleDocumentUpdate(
 
   try {
     const version = await applyRuntimeDocumentUpdate(roomId, payload.update, { userId });
-    socket.to(roomId).emit(COLLABORATION_EVENTS.UPDATE, { ...payload, version });
+    await broadcastDocumentEvent(io, socket, roomId, COLLABORATION_EVENTS.UPDATE, { ...payload, version });
     acknowledge?.({ ok: true, version });
   } catch (error) {
     if (error instanceof RuntimeDocumentPersistenceError) {
@@ -327,10 +346,11 @@ export async function handleDocumentUpdate(
   }
 }
 
-export function handleAwarenessUpdate(socket: Socket, payload: CollaborationUpdatePayload) {
+export async function handleAwarenessUpdate(io: Server, socket: Socket, payload: CollaborationUpdatePayload) {
   const roomId = String(payload?.roomId || '');
   if (!isCollaborationCoordinationReady() || !roomId || !Array.isArray(payload?.update) || !hasJoinedRoom(socket, roomId)) return;
-  socket.to(roomId).emit(COLLABORATION_EVENTS.AWARENESS_UPDATE, payload);
+  if (!await collaborationAccessPolicy.canViewDocument(socketUser(socket), roomId)) return;
+  await broadcastDocumentEvent(io, socket, roomId, COLLABORATION_EVENTS.AWARENESS_UPDATE, payload);
 }
 
 export async function handleTyping(io: Server, socket: Socket, payload: CollaborationTypingPayload) {

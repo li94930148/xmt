@@ -72,6 +72,7 @@ import { rolePermissionSeedPersistenceMigration } from './070_role_permission_se
 import { dramaProjectFoundationMigration } from './071_drama_project_foundation';
 import { dramaStoryboardMigration } from './072_drama_storyboard';
 import { userUpdateIdentityOutcomeMigration } from './073_user_update_identity_outcome';
+import { dramaAssetDeliveriesMigration } from './074_drama_asset_deliveries';
 
 export const databaseMigrations: readonly DatabaseMigration[] = [
   resourceCenterFoundationMigration,
@@ -147,4 +148,5 @@ export const databaseMigrations: readonly DatabaseMigration[] = [
   dramaProjectFoundationMigration,
   dramaStoryboardMigration,
   userUpdateIdentityOutcomeMigration,
+  dramaAssetDeliveriesMigration,
 ];

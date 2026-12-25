@@ -5,6 +5,7 @@ import { useAuthStore } from '../../store';
 import type { Production as ProductionType, Topic } from '../../types';
 import type { VersionSupersededPayload } from '../../collaboration/core/events';
 import type { HistoryVersion } from './productionDetailVersions';
+import { INVALID_PRODUCTION_LINK_MESSAGE, parseProductionRouteId } from './productionRouteId';
 
 type ProductionEditorData = { content: string; status: string };
 type Notice = { title: string; message: string; type: 'success' | 'error' | 'warning' | 'info' };
@@ -19,6 +20,7 @@ type Setters = {
   setHistoryPage: Dispatch<SetStateAction<number>>;
   setHistoryTotal: Dispatch<SetStateAction<number>>;
   setHistoryLoading: Dispatch<SetStateAction<boolean>>;
+  setHistoryLoadError: Dispatch<SetStateAction<boolean>>;
   setLoading: Dispatch<SetStateAction<boolean>>;
   setDetailLoadError: Dispatch<SetStateAction<string>>;
   setRecoveryReadInFlight: Dispatch<SetStateAction<boolean>>;
@@ -76,6 +78,7 @@ export function useProductionDetailReadData(options: Options) {
     setHistoryPage,
     setHistoryTotal,
     setHistoryLoading,
+    setHistoryLoadError,
     setLoading,
     setDetailLoadError,
     setRecoveryReadInFlight,
@@ -98,6 +101,12 @@ export function useProductionDetailReadData(options: Options) {
 
   const fetchData = useCallback(async (fetchOptions?: { notifyOnFailure?: boolean; recovery?: boolean }) => {
     if (!id) return 'stale' as const;
+    const productionId = parseProductionRouteId(id);
+    if (productionId === null) {
+      setDetailLoadError(INVALID_PRODUCTION_LINK_MESSAGE);
+      setLoading(false);
+      return 'failed' as const;
+    }
 
     const requestId = ++detailRequestRef.current;
     const requestUserId = authUserIdRef.current;
@@ -116,10 +125,10 @@ export function useProductionDetailReadData(options: Options) {
     setLoading(true);
     setDetailLoadError('');
     setHistoryLoading(false);
+    setHistoryLoadError(false);
     setLinkedHistoryVersion(null);
 
     try {
-      const productionId = Number.parseInt(id, 10);
       const [workflowApi, topicApi] = await Promise.all([loadProductionApi(), loadTopicApi()]);
       const productionData = fetchOptions?.recovery
         ? await workflowApi.getProductionByIdForRecovery(productionId)
@@ -135,13 +144,15 @@ export function useProductionDetailReadData(options: Options) {
       const linkedTopicId = Number.isSafeInteger(productionData.topic_id) && productionData.topic_id > 0
         ? productionData.topic_id
         : null;
-      const [topicResult, historyData, exactHistoryVersion] = await Promise.all([
+      const [topicResult, historyResult, exactHistoryVersion] = await Promise.all([
         linkedTopicId === null
           ? Promise.resolve({ data: null as Topic | null, error: null as unknown })
           : topicApi.getTopic(linkedTopicId)
             .then((data) => ({ data, error: null as unknown }))
             .catch((error: unknown) => ({ data: null as Topic | null, error })),
-        workflowApi.getProductionHistory(productionId),
+        workflowApi.getProductionHistory(productionId)
+          .then((data) => ({ data, failed: false }))
+          .catch(() => ({ data: { data: [] as HistoryVersion[], total: 0, page: 1, limit: 20 }, failed: true })),
         exactHistoryRequest,
       ]);
       if (!isCurrentRequest()) return 'stale' as const;
@@ -152,6 +163,8 @@ export function useProductionDetailReadData(options: Options) {
       setEditData({ content: productionData.content || '', status: productionData.status });
       latestEditContentRef.current = productionData.content || '';
       setTopic(topicResult.data);
+      const historyData = historyResult.data;
+      setHistoryLoadError(historyResult.failed || Boolean(requestedVersion && requestedVersion !== currentVersion && !exactHistoryVersion));
       setHistory(historyData.data);
       setLinkedHistoryVersion(exactHistoryVersion);
       setHistoryPage(historyData.page);
@@ -225,6 +238,7 @@ export function useProductionDetailReadData(options: Options) {
     setEditData,
     setHistory,
     setHistoryLoading,
+    setHistoryLoadError,
     setHistoryPage,
     setHistoryTotal,
     setLinkedHistoryVersion,

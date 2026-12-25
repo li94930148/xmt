@@ -2,7 +2,7 @@ import { useState, useEffect, useMemo } from 'react';
 import PageHeading from '@/components/common/PageHeading';
 import { useNavigate } from 'react-router-dom';
 import { useAppStore } from '../store';
-import { getTopics, updateTopicStatus, getUsers, getShooting, getPublishing } from '../api';
+import { getTopics, updateTopicStatus, getUsers, getProduction, getShooting, getPublishing } from '../api';
 import { Topic, User } from '../types';
 import { useThemeStyles } from '../hooks/useThemeStyles';
 import { STATUS_COLORS, STATUS_TEXT } from '../constants';
@@ -103,6 +103,7 @@ export default function Kanban() {
   const handleTopicClick = async (topic: Topic) => {
     try {
       const path = await getKanbanTopicDestination(topic, {
+        getProduction: (topicId) => getProduction({ topic_id: topicId, page: 1, limit: 1 }),
         getShooting: (topicId) => getShooting({ topic_id: topicId, page: 1, limit: 1 }),
         getPublishing: (topicId) => getPublishing({ topic_id: topicId, page: 1, limit: 1 }),
       });

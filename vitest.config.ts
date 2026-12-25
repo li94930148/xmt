@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [tsconfigPaths()],
   test: {
     include: [
+      "tests/drama/shot-draft.test.ts",
       "tests/platform/platform-labels.test.ts",
       "tests/collaboration/collaborator-colors.test.ts",
       "tests/features/reactbits-appearance-defaults.test.ts",

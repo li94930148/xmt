@@ -558,6 +558,34 @@ async function verifyDramaProjectBrowser(
   assert.equal(await newTwelfthShot.locator('textarea').first().inputValue(), '补充反应镜头');
   await adminPage.getByText('61 镜 · 合计 305.0 秒', { exact: true }).waitFor({ state: 'visible' });
 
+  const moveResponse = adminPage.waitForResponse((response) => (
+    new URL(response.url()).pathname === `/api/drama/scenes/${scene.id}/shots/reorder` && response.request().method() === 'POST'
+  ));
+  await newTwelfthShot.getByRole('button', { name: '镜头 12 下移' }).click();
+  assert.equal((await moveResponse).status(), 200, 'Director can move an existing shot');
+  await adminPage.getByRole('article', { name: '镜头 13', exact: true })
+    .getByRole('link', { name: `镜头链接 · #${insertedShot.id}`, exact: true }).waitFor({ state: 'visible' });
+  const restoreOrder = adminPage.waitForResponse((response) => (
+    new URL(response.url()).pathname === `/api/drama/scenes/${scene.id}/shots/reorder` && response.request().method() === 'POST'
+  ));
+  await adminPage.getByRole('article', { name: '镜头 13', exact: true })
+    .getByRole('button', { name: '镜头 13 上移' }).click();
+  assert.equal((await restoreOrder).status(), 200);
+  await adminPage.getByRole('article', { name: '镜头 12', exact: true })
+    .getByRole('link', { name: `镜头链接 · #${insertedShot.id}`, exact: true }).waitFor({ state: 'visible' });
+  await adminPage.getByRole('article', { name: '镜头 12', exact: true }).getByLabel('画面动作').fill('筛选期间保留的草稿');
+  await refreshBrowserPermissions(adminPage);
+  const afterPermissionRefresh = adminPage.getByRole('article', { name: '镜头 12', exact: true }).getByLabel('画面动作');
+  await afterPermissionRefresh.waitFor({ state: 'visible' });
+  assert.equal(await afterPermissionRefresh.inputValue(), '筛选期间保留的草稿', 'Permission refresh must preserve unsaved shot edits');
+  await adminPage.getByLabel('处理状态').selectOption('completed');
+  await adminPage.getByText('0 镜 · 合计 0.0 秒', { exact: true }).waitFor({ state: 'visible' });
+  await adminPage.getByLabel('处理状态').selectOption('');
+  const restoredAction = adminPage.getByRole('article', { name: '镜头 12', exact: true }).getByLabel('画面动作');
+  await restoredAction.waitFor({ state: 'visible' });
+  assert.equal(await restoredAction.inputValue(), '筛选期间保留的草稿', 'Filtering must preserve unsaved shot edits');
+  await restoredAction.fill('补充反应镜头');
+
   const csvDownloadPromise = adminPage.waitForEvent('download');
   await adminPage.getByRole('button', { name: '导出 CSV', exact: true }).click();
   const csvDownload = await csvDownloadPromise;

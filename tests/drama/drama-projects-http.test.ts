@@ -363,6 +363,38 @@ test('drama projects keep episode scope and approved script snapshots isolated o
     assert.equal(batchAssign.status, 200, 'director can batch-assign selected shots in the scene');
     assert.deepEqual(objectData(await json(batchAssign)).shot_ids, [insertedShotId, Number(shots[12]?.id)]);
 
+    const reorder = (userId: number, revision: number, shotId: number, direction: string) => fetch(
+      `${base}/scenes/${sceneId}/shots/reorder`, {
+        method: 'POST', headers: headers(userId),
+        body: JSON.stringify({ expected_layout_revision: revision, shot_id: shotId, direction }),
+      },
+    );
+    const reorderRevision = currentLayoutRevision + 1;
+    assert.equal((await reorder(writerId, reorderRevision, insertedShotId, 'down')).status, 403,
+      'assigned members cannot reorder the scene');
+    assert.equal((await reorder(outsiderId, reorderRevision, insertedShotId, 'down')).status, 404);
+    assert.equal((await reorder(director.id, reorderRevision - 1, insertedShotId, 'down')).status, 409);
+    const moved = await reorder(director.id, reorderRevision, insertedShotId, 'down');
+    assert.equal(moved.status, 200);
+    assert.equal(Number(objectData(await json(moved)).layout_revision), reorderRevision + 1);
+    const reorderedResponse = await fetch(`${base}/episodes/${firstEpisode}/storyboard`, { headers: headers(writerId) });
+    const reorderedScenes = objectData(await json(reorderedResponse)).scenes as Array<{ shots: Array<Record<string, unknown>> }>;
+    assert.equal(Number(reorderedScenes[0]?.shots[11]?.id), originalTwelfthShotId);
+    assert.equal(Number(reorderedScenes[0]?.shots[11]?.comment_count), 1, 'moving keeps comments on the stable shot');
+    assert.equal(Number(reorderedScenes[0]?.shots[12]?.id), insertedShotId);
+    assert.equal((await reorder(director.id, reorderRevision + 1, insertedShotId, 'up')).status, 200);
+    const restoredRevision = reorderRevision + 2;
+    assert.equal((await reorder(director.id, restoredRevision, Number(shots[0]?.id), 'up')).status, 409,
+      'the first shot cannot move beyond the scene boundary');
+    assert.equal((await reorder(director.id, restoredRevision, insertedShotId, 'sideways')).status, 400);
+    const concurrentMoves = await Promise.all([
+      reorder(director.id, restoredRevision, insertedShotId, 'down'),
+      reorder(director.id, restoredRevision, insertedShotId, 'down'),
+    ]);
+    assert.deepEqual(concurrentMoves.map((response) => response.status).sort(), [200, 409],
+      'only one reorder may use a scene layout revision');
+    assert.equal((await reorder(director.id, restoredRevision + 1, insertedShotId, 'up')).status, 200);
+
     const racingShotId = Number(shots[1]?.id);
     assert.notEqual(writerId, director.id, 'the concurrent editors must be different people');
     const racingUpdates = await Promise.all([

@@ -89,7 +89,7 @@ export default function ProductionVersionSidebar({
           {historyLoadError ? (
             <div role="status" className="space-y-2 rounded-card border border-studio-border-soft p-3">
               <p className="text-sm text-studio-text-secondary">版本历史暂不可用，请重试读取。</p>
-              <ActionButton type="button" variant="secondary" disabled={historyLoading || hasProductionMutation} onClick={onRetryHistory} className="w-full">
+              <ActionButton type="button" variant="secondary" disabled={historyLoading} onClick={onRetryHistory} className="w-full">
                 {historyLoading ? '正在读取历史…' : '重新读取版本历史'}
               </ActionButton>
             </div>

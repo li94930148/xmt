@@ -135,6 +135,11 @@ function DramaStoryboardContent() {
 
   const totalSeconds = storyboard?.scenes.flatMap((scene) => scene.shots)
     .reduce((total, shot) => total + (Number(shot.target_seconds) || 0), 0) ?? 0;
+  const sceneOptions = storyboard?.scene_options ?? storyboard?.scenes ?? [];
+  const usedSceneNumbers = new Set(sceneOptions.map((scene) => scene.scene_no));
+  const highestSceneNumber = Math.max(0, ...usedSceneNumbers);
+  const nextSceneNumber = highestSceneNumber < 999 ? highestSceneNumber + 1
+    : Array.from({ length: 999 }, (_, index) => index + 1).find((number) => !usedSceneNumbers.has(number));
 
   const handleAddScene = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -284,7 +289,7 @@ function DramaStoryboardContent() {
             <GlassPanel className="grid gap-4 p-4 sm:grid-cols-2 lg:grid-cols-5 lg:items-end">
               <label className="flex items-center gap-2 text-sm font-medium text-studio-text-secondary"><input type="checkbox" checked={mineOnly} disabled={saving} onChange={(event) => setMineOnly(event.target.checked)} />我的镜头</label>
               <label className="grid gap-1.5 text-sm font-medium text-studio-text-secondary">场次
-                <select className="xmt-field" value={sceneFilter} disabled={saving} onChange={(event) => setSceneFilter(event.target.value)}><option value="">全部场次</option>{storyboard.scenes.map((scene) => <option key={scene.id} value={scene.id}>场 {scene.scene_no} · {scene.title}</option>)}</select>
+                <select aria-label="场次" className="xmt-field" value={sceneFilter} disabled={saving} onChange={(event) => setSceneFilter(event.target.value)}><option value="">全部场次</option>{sceneOptions.map((scene) => <option key={scene.id} value={scene.id}>场 {scene.scene_no} · {scene.title}</option>)}</select>
               </label>
               {!mineOnly ? <label className="grid gap-1.5 text-sm font-medium text-studio-text-secondary">负责人
                 <select className="xmt-field" value={ownerFilter} disabled={saving} onChange={(event) => setOwnerFilter(event.target.value)}><option value="">所有负责人</option>{uniqueMembers.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.username || `成员 ${member.user_id}`}</option>)}</select>
@@ -300,12 +305,12 @@ function DramaStoryboardContent() {
               <GlassPanel className="p-4">
                 <h2 className="mb-3 text-base font-semibold text-studio-text-primary">新增场次</h2>
                 <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6 lg:items-end" onSubmit={(event) => void handleAddScene(event)}>
-                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">场次号<input className="xmt-field" type="number" name="scene_no" min="1" max="999" defaultValue={storyboard.scenes.length + 1} required /></label>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">场次号<input key={nextSceneNumber ?? 'full'} className="xmt-field" type="number" name="scene_no" min="1" max="999" defaultValue={nextSceneNumber ?? ''} required /></label>
                   <label className="grid gap-1.5 text-sm text-studio-text-secondary">场次名称<input className="xmt-field" name="title" maxLength={160} required placeholder="例：老宅·夜·内" /></label>
                   <label className="grid gap-1.5 text-sm text-studio-text-secondary">地点<input className="xmt-field" name="location" maxLength={240} /></label>
                   <label className="grid gap-1.5 text-sm text-studio-text-secondary">日夜<select className="xmt-field" name="time_of_day"><option value="unspecified">未指定</option><option value="day">日</option><option value="night">夜</option><option value="dawn">晨</option><option value="dusk">暮</option></select></label>
                   <label className="grid gap-1.5 text-sm text-studio-text-secondary lg:col-span-2">场次备注<input className="xmt-field" name="notes" maxLength={4000} /></label>
-                  <ActionButton type="submit" variant="primary" disabled={saving}><Plus className="h-4 w-4" />创建场次</ActionButton>
+                  <ActionButton type="submit" variant="primary" disabled={saving || nextSceneNumber === undefined}><Plus className="h-4 w-4" />创建场次</ActionButton>
                 </form>
               </GlassPanel>
             ) : null}

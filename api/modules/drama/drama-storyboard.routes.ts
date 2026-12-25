@@ -106,18 +106,20 @@ router.get('/episodes/:episodeId/storyboard', authenticate, requirePermission('p
     );
     if (!episode) return sendCompatibleApiError(res, '剧集不存在或当前账号不是项目成员', 404, 'RESOURCE_NOT_FOUND');
     const ownerId = mineOnly ? req.user!.id : requestedOwner;
-    const scenes = await queryAll<SceneRow>(
+    const allScenes = await queryAll<SceneRow>(
       `SELECT s.id,s.episode_id,s.scene_no,s.title,s.location,s.time_of_day,s.notes,s.layout_revision
-       FROM drama_scenes s WHERE s.episode_id=? ${sceneId ? 'AND s.id=?' : ''}
+       FROM drama_scenes s WHERE s.episode_id=?
        ORDER BY s.scene_no,s.id`,
-      sceneId ? [episodeId, sceneId] : [episodeId],
+      [episodeId],
     );
+    const scenes = sceneId ? allScenes.filter((scene) => Number(scene.id) === sceneId) : allScenes;
     const shots = await scopedShots(episodeId, req.user!.id, { sceneId: sceneId ?? undefined, ownerId: ownerId ?? undefined, status });
     const grouped = scenes.map((scene) => ({
       ...scene,
       shots: shots.filter((shot) => Number(shot.scene_id) === Number(scene.id)),
     }));
-    return sendSuccess(res, { episode, scenes: grouped, total_shots: shots.length });
+    const sceneOptions = allScenes.map(({ id, scene_no, title }) => ({ id, scene_no, title }));
+    return sendSuccess(res, { episode, scenes: grouped, scene_options: sceneOptions, total_shots: shots.length });
   } catch (error) {
     return sendSafeServerError(res, '读取分镜表失败', 'drama.storyboard.read', error);
   }

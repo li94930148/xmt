@@ -131,6 +131,7 @@ export default defineConfig({
       "tests/messages/message-localization.test.ts",
       "tests/mobile/mobile-daily-report-status.test.ts",
       "tests/workflow-ui-language.test.ts",
+      "tests/notifications/feedback-notice.test.tsx",
       "tests/notifications/message-notification.test.ts",
       "tests/resource-center/api-error.test.ts",
       "tests/ops/studio-token-usage.test.mjs",

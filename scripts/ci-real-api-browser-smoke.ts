@@ -358,6 +358,7 @@ async function seedTemporaryDatabase(databasePath: string) {
     roleOnlyUsername,
     disabledUsername,
     password,
+    adminId,
     productionTopicTitle,
     productionTopicId: Number(productionTopic.lastInsertRowid),
     productionId: Number(productionRecord.lastInsertRowid),
@@ -653,6 +654,11 @@ async function main() {
     await adminPage.waitForURL((url) => url.pathname === `/production/${seeds.productionId}`);
     await adminPage.getByRole('heading', { name: seeds.productionTopicTitle, exact: true }).waitFor({ state: 'visible' });
     const historyFailurePattern = `**/api/workflow/production/${seeds.productionId}/history?*`;
+    // An unsaved local draft locks writes but must not prevent a read-only history retry.
+    const draftStorageKey = `xmt:safe-draft:v1:user:${seeds.adminId}:production:${seeds.productionId}`;
+    await adminPage.evaluate((key) => {
+      localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), value: 'CI 保留的本机草稿' }));
+    }, draftStorageKey);
     await adminPage.route(historyFailurePattern, (route) => route.fulfill({
       status: 400, json: { success: false, message: '请求参数不合法' },
     }));
@@ -660,8 +666,11 @@ async function main() {
     await adminPage.getByRole('heading', { name: seeds.productionTopicTitle, exact: true }).waitFor({ state: 'visible' });
     await adminPage.getByText('版本历史暂不可用，请重试读取。', { exact: true }).waitFor({ state: 'visible' });
     await adminPage.unroute(historyFailurePattern);
-    await adminPage.getByRole('button', { name: '重新读取版本历史' }).click();
+    await adminPage.getByRole('button', { name: '重新读取版本历史' }).click({ timeout: 5_000 });
     await adminPage.getByText('版本历史暂不可用，请重试读取。', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(await adminPage.evaluate((key) => JSON.parse(localStorage.getItem(key) || '{}').value, draftStorageKey),
+      'CI 保留的本机草稿', 'Reading history must preserve the unsaved draft');
+    await adminPage.evaluate((key) => localStorage.removeItem(key), draftStorageKey);
     await adminPage.goto(`${appBaseUrl}/production/12abc`, { waitUntil: 'domcontentloaded' });
     await adminPage.getByText('创作链接中的编号无效，请返回创作管理重新选择。', { exact: true }).waitFor({ state: 'visible' });
     await adminPage.getByRole('button', { name: '返回创作管理' }).click();

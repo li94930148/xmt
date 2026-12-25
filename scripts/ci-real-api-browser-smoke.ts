@@ -602,6 +602,21 @@ async function verifyDramaProjectBrowser(
     await fs.promises.rm(csvPath, { force: true });
   }
 
+  const secondScene = responseData<{ id: number }>(
+    await apiFetch(adminPage, `/api/drama/episodes/${episode.id}/scenes`, 'POST', { scene_no: 7, title: '山路' }),
+    'Create second storyboard scene',
+  );
+  const sceneSelect = adminPage.getByLabel('场次', { exact: true });
+  await sceneSelect.selectOption(String(scene.id));
+  await sceneSelect.locator(`option[value="${secondScene.id}"]`).waitFor({ state: 'attached' });
+  await adminPage.getByRole('heading', { name: '场 1 · 老宅·夜·内', exact: true }).waitFor({ state: 'visible' });
+  assert.ok((await sceneSelect.locator('option').allTextContents()).includes('场 7 · 山路'), 'Other scenes remain selectable');
+  await sceneSelect.selectOption(String(secondScene.id));
+  await adminPage.getByRole('heading', { name: '场 7 · 山路', exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await adminPage.getByLabel('场次号', { exact: true }).inputValue(), '8', 'New scene number uses the whole episode');
+  await sceneSelect.selectOption('');
+  await adminPage.getByRole('heading', { name: '场 1 · 老宅·夜·内', exact: true }).waitFor({ state: 'visible' });
+
   await memberPage.setViewportSize({ width: 390, height: 844 });
   await memberPage.goto(`${appBaseUrl}/drama/${project.id}/episodes/${episode.id}/storyboard`, { waitUntil: 'domcontentloaded' });
   await memberPage.getByRole('heading', { name: '第 1 集 · 第一集 · 分镜表', exact: true }).waitFor({ state: 'visible' });

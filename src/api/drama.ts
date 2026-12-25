@@ -114,6 +114,7 @@ export type DramaStoryboardScene = {
 export type DramaStoryboard = {
   episode: Pick<DramaEpisode, 'id' | 'episode_no' | 'title' | 'project_id' | 'status'> & { project_status: DramaProjectStatus };
   scenes: DramaStoryboardScene[];
+  scene_options?: Array<Pick<DramaStoryboardScene, 'id' | 'scene_no' | 'title'>>;
   total_shots: number;
 };
 

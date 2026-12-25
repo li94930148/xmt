@@ -438,6 +438,32 @@ test('drama projects keep episode scope and approved script snapshots isolated o
     assert.ok(csvRows.at(-1)?.startsWith('"总时长"') && csvRows.at(-1)?.includes(',"305"'),
       'CSV total duration equals 61 shots at five seconds each');
 
+    const additionalSceneResponse = await fetch(`${base}/episodes/${firstEpisode}/scenes`, {
+      method: 'POST', headers: headers(director.id), body: JSON.stringify({ scene_no: 7, title: '山路' }),
+    });
+    assert.equal(additionalSceneResponse.status, 201);
+    const additionalSceneId = Number(objectData(await json(additionalSceneResponse)).id);
+    const otherEpisodeScene = await fetch(`${base}/episodes/${secondEpisode}/scenes`, {
+      method: 'POST', headers: headers(director.id), body: JSON.stringify({ scene_no: 1, title: '第二集专属场次' }),
+    });
+    assert.equal(otherEpisodeScene.status, 201);
+    const filteredSceneResponse = await fetch(`${base}/episodes/${firstEpisode}/storyboard?scene_id=${additionalSceneId}`, {
+      headers: headers(writerId),
+    });
+    assert.equal(filteredSceneResponse.status, 200);
+    const filteredSceneBoard = objectData(await json(filteredSceneResponse));
+    assert.deepEqual(filteredSceneBoard.scene_options, [
+      { id: sceneId, scene_no: 1, title: '老宅·夜·内' },
+      { id: additionalSceneId, scene_no: 7, title: '山路' },
+    ], 'scene choices remain available across filters and exclude other episodes');
+    assert.deepEqual((filteredSceneBoard.scenes as Array<{ id: number }>).map((item) => item.id), [additionalSceneId]);
+    assert.equal(filteredSceneBoard.total_shots, 0);
+    const firstSceneBoard = objectData(await json(await fetch(`${base}/episodes/${firstEpisode}/storyboard?scene_id=${sceneId}`, {
+      headers: headers(writerId),
+    })));
+    assert.deepEqual(firstSceneBoard.scene_options, filteredSceneBoard.scene_options);
+    assert.equal(firstSceneBoard.total_shots, 61);
+
     const removeAssignedWriter = await fetch(`${base}/projects/${projectId}/members/${writerId}/writer`, {
       method: 'DELETE', headers: headers(director.id),
     });

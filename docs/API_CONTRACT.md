@@ -256,3 +256,8 @@ v1 错误响应统一为：
 - `GET /api/workflow/production/{id}/source-snapshot?version={version}` 需要 `production:view`，并要求当前账号可访问服务端从该精确版本记录推导出的来源选题。当前稿来源取 `production.topic_id`；历史稿只取唯一匹配的 `production_history.source_topic_id`。历史来源为 `NULL`、选题不存在或版本匹配不唯一时返回 `404`，不会从当前创作稿回退或推测来源。
 - 可选 `source_topic_id` 仅用于校验客户端持有的来源 ID 与服务端记录一致；它不能选择、重定向或扩大读取范围。当前 production 仍属于来源选题时，现有稿件参与者范围保持一致；稿件改关联到其他选题后，历史版本操作者不会因此自动取得原选题访问权。
 - 响应只返回命中的一个版本快照及来源选题标题，所有成功和错误响应均带 `Cache-Control: no-store`。此接口只读，不扩展旧创作详情/历史接口的访问范围，也不授予编辑、审核或版本创建权限。
+
+### 短剧分镜场次筛选（Legacy）
+
+- `GET /api/drama/episodes/{id}/storyboard` 在项目成员权限校验后返回可选字段 `scene_options`，包含本集全部场次的 `id`、`scene_no`、`title`。
+- `scenes` 和 `total_shots` 继续遵循场次、负责人和状态筛选。

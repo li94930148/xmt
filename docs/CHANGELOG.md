@@ -24,8 +24,8 @@
 
 ### 测试情况
 
-- 本地三项独立合同全部通过：`test:drama-foundation-migration`、`test:drama-storyboard-migration`、`test:drama-projects-http`。版本治理、测试入口分类和远端 CI 将在候选 PR 中核验。
-- 本地候选 v10.1.274，未部署；生产仍为 v10.1.273。
+- 本地三项独立合同全部通过：`test:drama-foundation-migration`、`test:drama-storyboard-migration`、`test:drama-projects-http`。版本治理、测试入口分类和远端 CI 结果见 PR #123。
+- 候选 v10.1.274 已推送至 PR #123，未部署；生产仍为 v10.1.273。
 
 ## v10.1.273 - 2026-12-14
 

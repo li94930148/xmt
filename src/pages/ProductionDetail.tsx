@@ -40,6 +40,7 @@ import ProductionDetailDialogs from './production/ProductionDetailDialogs';
 import { ProductionDetailActorScope } from './production/ProductionDetailActorScope';
 import { useProductionMaterialDraftLeaveGuard } from './production/useProductionMaterialDraftLeaveGuard';
 import { useProductionDetailReadData } from './production/useProductionDetailReadData';
+import { parseProductionRouteId } from './production/productionRouteId';
 import { useProductionAutosaveRecovery } from './production/useProductionAutosaveRecovery';
 import { useProductionTransitionRecovery } from './production/useProductionTransitionRecovery';
 import { createProductionDetailMutationHandlers } from './production/productionDetailMutationHandlers';
@@ -589,8 +590,8 @@ function ProductionDetailPage() {
             <ErrorState
               title="暂时无法读取创作详情"
               description={detailLoadError}
-              actionText={loading ? '正在重新读取…' : '重新读取创作详情'}
-              onRetry={() => void fetchData({ notifyOnFailure: false })}
+              actionText={parseProductionRouteId(id) === null ? '返回创作管理' : loading ? '正在重新读取…' : '重新读取创作详情'}
+              onRetry={() => parseProductionRouteId(id) === null ? navigate('/production') : void fetchData({ notifyOnFailure: false })}
             />
           </Suspense>
         </PageShell>

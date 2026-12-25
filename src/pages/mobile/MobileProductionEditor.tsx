@@ -22,6 +22,7 @@ import { useRouteNavigationGuard, type RouteNavigationAttempt } from '@/hooks/us
 import { isWeb } from '@/platform/runtime';
 import AccessDeniedState from '@/components/AccessDeniedState';
 import { getUserFacingErrorMessage } from '@/lib/userFacingError';
+import { INVALID_PRODUCTION_LINK_MESSAGE, parseProductionRouteId } from '../production/productionRouteId';
 import {
   persistMobileProductionWriteRecovery,
   readMobileProductionWriteRecovery,
@@ -151,6 +152,7 @@ export default function MobileProductionEditor() {
   const runtimeHandleRef = useRef<ContentEditorRuntimeHandle | null>(null);
   const savingRef = useRef(false);
   const skipSafeDraftWriteRef = useRef(false);
+  const lastSafeDraftWriteRef = useRef<{ key: string; content: string } | null>(null);
   const pendingCreateRecoveryRef = useRef<MobileProductionCreateRecovery | null>(null);
   const createRecoveryInvalidRef = useRef(false);
   const createRecoveryLockRef = useRef(false);
@@ -228,7 +230,9 @@ export default function MobileProductionEditor() {
       if (isNewProduction && !canEditPermission) throw new Error('当前账号没有新建创作稿件的权限。');
       if (id && id !== 'new' && !canView) throw new Error('当前账号没有查看这份创作稿件的权限。');
       if (id && id !== 'new') {
-        const recovery = readMobileProductionWriteRecovery(userId, Number(id));
+        const productionId = parseProductionRouteId(id);
+        if (productionId === null) throw new Error(INVALID_PRODUCTION_LINK_MESSAGE);
+        const recovery = readMobileProductionWriteRecovery(userId, productionId);
         if (recovery === 'invalid') {
           updateWriteRecoveryInvalid(true);
           updatePendingWriteRecovery(null);
@@ -237,7 +241,7 @@ export default function MobileProductionEditor() {
           updatePendingWriteRecovery(recovery);
         }
         const [result, topicResult] = await Promise.all([
-          getProductionById(Number(id)),
+          getProductionById(productionId),
           canEditPermission ? getTopics({ page: 1, limit: 100 }) : Promise.resolve(null),
         ]);
         if (requestId !== loadRequestRef.current) return;
@@ -453,7 +457,7 @@ export default function MobileProductionEditor() {
   }, [completedCreateDraftKey, isNewProduction, userId]);
 
   useEffect(() => {
-    if (!canEdit || !draftKey || loading || !content) return;
+    if (!canEdit || !draftKey || loading) return;
     if (skipSafeDraftWriteRef.current) {
       skipSafeDraftWriteRef.current = false;
       if (content === persistedContentRef.current) {
@@ -461,7 +465,13 @@ export default function MobileProductionEditor() {
         return;
       }
     }
-    writeSafeDraft(draftKey, content);
+    if (content === persistedContentRef.current) {
+      const previous = lastSafeDraftWriteRef.current;
+      if (previous?.key === draftKey && readSafeDraftValue<string>(draftKey) === previous.content) clearSafeDraft(draftKey);
+      lastSafeDraftWriteRef.current = null;
+      return;
+    }
+    if (writeSafeDraft(draftKey, content)) lastSafeDraftWriteRef.current = { key: draftKey, content };
   }, [canEdit, content, draftKey, loading]);
 
   const handleRouteNavigationAttempt = useCallback(({ proceed, stay }: RouteNavigationAttempt) => {
@@ -955,8 +965,8 @@ export default function MobileProductionEditor() {
         <ErrorState
           title="暂时无法读取创作详情"
           description={notice || '稿件加载失败，请检查连接后重试。'}
-          actionText="重新读取创作详情"
-          onRetry={() => void load()}
+          actionText={!isNewProduction && parseProductionRouteId(id) === null ? '返回创作管理' : '重新读取创作详情'}
+          onRetry={() => !isNewProduction && parseProductionRouteId(id) === null ? navigate('/production') : void load()}
         />
       ) : null}
       {!routeDataLoading && !loadFailed && historyUnavailable && isHistoricalView ? (

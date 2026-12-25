@@ -18,6 +18,7 @@ const mcpMobileDailyErrorFixtureMode = process.argv.includes('--mcp-mobile-daily
 const mcpProfileRecoveryFixtureMode = process.argv.includes('--mcp-profile-recovery-fixture');
 const mcpMobileTopicStatusRecoveryFixtureMode = process.argv.includes('--mcp-mobile-topic-status-recovery-fixture');
 const mobileTopicAuditAssigneeTestMode = process.argv.includes('--mobile-topic-audit-assignee-test');
+const productionEntryTestMode = process.argv.includes('--production-entry-test');
 const mcpFixtureMode = process.argv.includes('--mcp-fixture') || mcpMessageReadAllFixtureMode || mcpMessageLoadingFixtureMode || mcpMobileLoadingStatusesFixtureMode || mcpTopicLoadingFixtureMode || mcpTouchTargetFixtureMode || mcpContentLabFixtureMode || mcpTopicCreateRecoveryFixtureMode || mcpMobileDailyErrorFixtureMode || mcpProfileRecoveryFixtureMode || mcpMobileTopicStatusRecoveryFixtureMode;
 const mobileViewportFilter = process.env.XMT_MOBILE_WORK_CENTER_WIDTH;
 const mobileResponsiveWidths = mobileViewportFilter ? [Number(mobileViewportFilter)] : [320, 390];
@@ -1446,7 +1447,55 @@ async function assertMobileLayout(page: Page, width: number, screenshotName: str
 }
 
 try {
-  if (mobileTopicAuditAssigneeTestMode) {
+  if (productionEntryTestMode) {
+    const editorUser = { ...user, id: 3, username: 'production-entry-editor', name: '创作入口验收', role: 'editor' };
+    fixtureUser = editorUser;
+    fixturePermissions = ['production:view', 'production:update'];
+    const { context, page, errors } = await openMobilePage(390, editorUser);
+    try {
+      const invalidRequests: string[] = [];
+      page.on('request', (request) => {
+        if (/\/api\/workflow\/production\/(?:NaN|12abc)/.test(request.url())) invalidRequests.push(request.url());
+      });
+      const readDraftState = (key: string) => page.evaluate(async (draftKey) => {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const event = new Event('beforeunload', { cancelable: true });
+        window.dispatchEvent(event);
+        return { warns: event.defaultPrevented, draft: localStorage.getItem(draftKey) };
+      }, key);
+      await page.goto(`${baseUrl}/production/content/${mobileProductionFixture.id}`);
+      await page.locator('.ProseMirror[contenteditable="true"]').waitFor();
+      assert.deepEqual(await readDraftState(`xmt:safe-draft:v1:user:3:production:${mobileProductionFixture.id}`), { warns: false, draft: null });
+      await page.goto(`${baseUrl}/production/content/new`);
+      const editor = page.locator('.ProseMirror[contenteditable="true"]');
+      await editor.waitFor();
+      assert.deepEqual(await readDraftState('xmt:safe-draft:v1:user:3:production:new'), { warns: false, draft: null });
+      await editor.fill('本地创作回归修改');
+      const edited = await readDraftState('xmt:safe-draft:v1:user:3:production:new');
+      assert.equal(edited.warns, true);
+      assert.ok(edited.draft, 'an actual edit remains recoverable');
+      await page.close({ runBeforeUnload: false });
+      const invalidPage = await context.newPage();
+      await invalidPage.goto(`${baseUrl}/production/content/12abc`);
+      await invalidPage.getByText('创作链接中的编号无效，请返回创作管理重新选择。').waitFor();
+      await invalidPage.getByRole('button', { name: '返回创作管理' }).click();
+      await invalidPage.waitForURL('**/production');
+      assert.deepEqual(invalidRequests, []);
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+    const desktop = await openMobilePage(1440, editorUser);
+    try {
+      await desktop.page.goto(`${baseUrl}/production/content/new`);
+      await desktop.page.getByRole('dialog').getByText('添加创作记录').waitFor();
+      assert.equal(new URL(desktop.page.url()).pathname, '/production');
+      assert.deepEqual(desktop.errors, []);
+    } finally {
+      await desktop.context.close();
+    }
+    console.log('Production entry browser test passed: desktop creation, unchanged drafts, real edits and invalid links.');
+  } else if (mobileTopicAuditAssigneeTestMode) {
     const topicAuditor = { ...user, id: 6, username: 'mobile-topic-auditor', name: '独立审核验收', role: 'director' };
     fixtureUser = topicAuditor;
     fixturePermissions = ['topic:audit'];
@@ -2791,6 +2840,13 @@ try {
         await page.getByRole('button', { name: '保存草稿' }).waitFor();
         assert.equal(await page.getByText('只读模式：当前账号仅可查看。').count(), 0);
         assert.equal(await editor.getAttribute('contenteditable'), 'true');
+        const initialDraftState = await page.evaluate(async (draftKey) => {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+          const event = new Event('beforeunload', { cancelable: true });
+          window.dispatchEvent(event);
+          return { warns: event.defaultPrevented, draft: localStorage.getItem(draftKey) };
+        }, `xmt:safe-draft:v1:user:${roleCase.id}:production:${mobileProductionFixture.id}`);
+        assert.deepEqual(initialDraftState, { warns: false, draft: null }, 'opening an unchanged mobile production does not create a dirty draft');
       } else {
         await page.getByText('只读模式：当前账号仅可查看。').waitFor();
         assert.equal(await page.getByRole('button', { name: '保存草稿' }).count(), 0);
@@ -2931,9 +2987,15 @@ try {
     await productionAuthorPage.getByRole('button', { name: '重试加载', exact: true }).click();
     const topicSelector = productionAuthorPage.getByLabel('关联选题');
     await topicSelector.waitFor();
-    await topicSelector.selectOption(String(linkedTopic.id));
     const editor = productionAuthorPage.locator('.ProseMirror');
     await editor.waitFor();
+    const emptyDraftState = await productionAuthorPage.evaluate(() => {
+      const event = new Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return { warns: event.defaultPrevented, draft: localStorage.getItem('xmt:safe-draft:v1:user:32:production:new') };
+    });
+    assert.deepEqual(emptyDraftState, { warns: false, draft: null }, 'opening an empty mobile production does not create a draft');
+    await topicSelector.selectOption(String(linkedTopic.id));
     const draftContent = '移动创作稿快速双击与失败重试验收';
     await editor.fill(draftContent);
     expectCreateFailure();

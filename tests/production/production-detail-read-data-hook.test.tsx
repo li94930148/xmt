@@ -182,6 +182,23 @@ afterEach(async () => {
 
 afterAll(() => dom.window.close());
 
+test('rejects malformed production links before issuing any detail requests', async () => {
+  useAuthStore.setState({ user: { id: 71 } as never, token: 'actor-71' });
+  for (const productionId of ['new', 'undefined', '12abc', '0', '9007199254740992']) {
+    const modules = makeModules();
+    const mounted = mount({ userId: 71, productionId }, modules);
+    let outcome: string | undefined;
+    await act(async () => { outcome = await mounted.state.readData.fetchData(); });
+    assert.equal(outcome, 'failed');
+    assert.match(mounted.state.detailLoadError, /创作链接中的编号无效/);
+    assert.equal(modules.workflow.getProductionById.mock.calls.length, 0);
+    assert.equal(modules.workflow.getProductionHistory.mock.calls.length, 0);
+    assert.equal(modules.topics.getTopic.mock.calls.length, 0);
+    await act(async () => mounted.root.unmount());
+    root = null;
+  }
+});
+
 test('loads the production, related topic, and exact linked version through read-only API methods', async () => {
   useAuthStore.setState({ user: { id: 71 } as never, token: 'actor-71' });
   const modules = makeModules();

@@ -5,6 +5,7 @@ import { useAuthStore } from '../../store';
 import type { Production as ProductionType, Topic } from '../../types';
 import type { VersionSupersededPayload } from '../../collaboration/core/events';
 import type { HistoryVersion } from './productionDetailVersions';
+import { INVALID_PRODUCTION_LINK_MESSAGE, parseProductionRouteId } from './productionRouteId';
 
 type ProductionEditorData = { content: string; status: string };
 type Notice = { title: string; message: string; type: 'success' | 'error' | 'warning' | 'info' };
@@ -98,6 +99,12 @@ export function useProductionDetailReadData(options: Options) {
 
   const fetchData = useCallback(async (fetchOptions?: { notifyOnFailure?: boolean; recovery?: boolean }) => {
     if (!id) return 'stale' as const;
+    const productionId = parseProductionRouteId(id);
+    if (productionId === null) {
+      setDetailLoadError(INVALID_PRODUCTION_LINK_MESSAGE);
+      setLoading(false);
+      return 'failed' as const;
+    }
 
     const requestId = ++detailRequestRef.current;
     const requestUserId = authUserIdRef.current;
@@ -119,7 +126,6 @@ export function useProductionDetailReadData(options: Options) {
     setLinkedHistoryVersion(null);
 
     try {
-      const productionId = Number.parseInt(id, 10);
       const [workflowApi, topicApi] = await Promise.all([loadProductionApi(), loadTopicApi()]);
       const productionData = fetchOptions?.recovery
         ? await workflowApi.getProductionByIdForRecovery(productionId)

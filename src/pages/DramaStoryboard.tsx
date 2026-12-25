@@ -13,6 +13,7 @@ import {
   updateDramaShot,
   reorderDramaShot,
   downloadDramaStoryboardCsv,
+  downloadDramaDeliveriesCsv,
   DramaApiError,
   type DramaProjectDetail,
   type DramaShot,
@@ -32,6 +33,7 @@ import { usePermission } from '@/hooks/usePermission';
 import { formatBeijingTime } from '@/lib/utils';
 import { useAuthStore } from '@/store';
 import { createShotDraft, isShotDraftDirty, shotDraftPatch, shotDraftReducer, type ShotDraftState } from './drama/shotDraft';
+import ShotDeliveryPanel from './drama/ShotDeliveryPanel';
 
 const STATUS_LABELS: Record<DramaShotStatus, string> = {
   todo: '待处理',
@@ -73,6 +75,9 @@ function DramaStoryboardContent() {
   const reloadSequence = useRef(0);
   const shotDrafts = useRef(new Map<number, ShotDraftState>());
   const canManage = Boolean(project && isProjectManager(project, actorId) && canWrite);
+  const activeProject = Boolean(project?.status === 'active' && storyboard?.episode.status === 'active' && canWrite);
+  const canLinkAssets = Boolean(activeProject && actorId && (project?.created_by === actorId || project?.members.some((m) => m.user_id === actorId && ['producer','director','art'].includes(m.project_role))));
+  const canSubmitDelivery = Boolean(activeProject && actorId && (project?.created_by === actorId || project?.members.some((m) => m.user_id === actorId && ['producer','director','art','post'].includes(m.project_role))));
   const canReorder = !mineOnly && !ownerFilter && !statusFilter;
 
   const filters = useMemo(() => ({
@@ -272,6 +277,8 @@ function DramaStoryboardContent() {
           actions={<>
             <ActionButton onClick={() => navigate(`/drama/${projectId}`)}><ArrowLeft className="h-4 w-4" />返回剧目</ActionButton>
             <ActionButton onClick={() => void handleExport()} disabled={!storyboard || totalShots(storyboard) === 0}><Download className="h-4 w-4" />导出 CSV</ActionButton>
+            <ActionButton onClick={() => void downloadDramaDeliveriesCsv(episodeId).catch((reason) => setActionError(reason instanceof Error ? reason.message : '导出采用版本失败'))} disabled={!storyboard}><Download className="h-4 w-4" />导出采用版</ActionButton>
+            <Link className="xmt-btn xmt-btn-secondary" to={`/drama/${projectId}/assets`}>剧目资料</Link>
             <ActionButton onClick={() => void reload()}><RefreshCw className="h-4 w-4" />刷新</ActionButton>
           </>}
         />
@@ -317,6 +324,7 @@ function DramaStoryboardContent() {
                 scene={scene}
                 canManage={canManage && project.status === 'active' && storyboard.episode.status === 'active'}
                 canWrite={canWrite && project.status === 'active' && storyboard.episode.status === 'active'}
+                deliveryAccess={{ canLink: canLinkAssets, canSubmit: canSubmitDelivery, canReview: activeProject && canManage, onChanged: reload }}
                 actorId={actorId}
                 members={uniqueMembers}
                 eligibleMembers={eligibleMembers}
@@ -339,11 +347,12 @@ function DramaStoryboardContent() {
 function totalShots(storyboard: DramaStoryboard) { return storyboard.total_shots; }
 
 function SceneBoard({
-  scene, canManage, canWrite, canReorder, actorId, members, eligibleMembers, saving, shotDrafts, onAddShot, onUpdateShot, onBatchAssign, onMove,
+  scene, canManage, canWrite, canReorder, actorId, members, eligibleMembers, saving, shotDrafts, onAddShot, onUpdateShot, onBatchAssign, onMove, deliveryAccess,
 }: {
   scene: DramaStoryboardScene;
   canManage: boolean;
   canWrite: boolean;
+  deliveryAccess: { canLink: boolean; canSubmit: boolean; canReview: boolean; onChanged: () => Promise<void> };
   canReorder: boolean;
   actorId: number | undefined;
   members: DramaProjectDetail['members'];
@@ -420,6 +429,7 @@ function SceneBoard({
             selected={visibleSelectedShotIds.includes(shot.id)}
             onSelect={toggleShot}
             onSave={onUpdateShot}
+            deliveryAccess={deliveryAccess}
           />
         ))}
       </div>
@@ -442,7 +452,7 @@ function SceneBoard({
   );
 }
 
-function ShotRow({ shot, number, canManage, canEdit, canReorder, isLast, saving, shotDrafts, onMove, members, selected, onSelect, onSave }: {
+function ShotRow({ shot, number, canManage, canEdit, canReorder, isLast, saving, shotDrafts, onMove, members, selected, onSelect, onSave, deliveryAccess }: {
   shot: DramaShot;
   number: number;
   canManage: boolean;
@@ -450,6 +460,7 @@ function ShotRow({ shot, number, canManage, canEdit, canReorder, isLast, saving,
   canReorder: boolean;
   isLast: boolean;
   saving: boolean;
+  deliveryAccess: { canLink: boolean; canSubmit: boolean; canReview: boolean; onChanged: () => Promise<void> };
   shotDrafts: MutableRefObject<Map<number, ShotDraftState>>;
   onMove: (direction: 'up' | 'down') => void;
   members: DramaProjectDetail['members'];
@@ -526,6 +537,7 @@ function ShotRow({ shot, number, canManage, canEdit, canReorder, isLast, saving,
           <ActionButton onClick={() => { const opening = !commentsOpen; setCommentsOpen(opening); if (opening) void loadComments(); }}><MessageSquare className="h-4 w-4" />批注 {shot.comment_count ?? comments.length}</ActionButton>
         </div>
       </div>
+      <ShotDeliveryPanel shotId={shot.id} {...deliveryAccess} />
       {commentsOpen ? (
         <div className="mt-4 grid gap-3 border-t border-studio-border-soft pt-3">
           {commentError ? <p role="alert" className="text-xs text-studio-coral-contrast">{commentError}</p> : null}

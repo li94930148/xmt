@@ -273,3 +273,56 @@ export async function downloadDramaStoryboardCsv(episodeId: number, filters: { m
     URL.revokeObjectURL(url);
   }
 }
+
+export type DramaAssetKind = 'character' | 'scene' | 'prop';
+export type DramaAssetReference = { kind: string; url: string; caption: string };
+export type DramaAssetVersion = {
+  id: number; project_id: number; resource_id: number; resource_title: string;
+  kind: DramaAssetKind; version_label: string; references: DramaAssetReference[];
+  created_by: number; created_at: string;
+};
+export type DramaDelivery = {
+  id: number; shot_id: number; version_label: string; external_url: string; notes: string;
+  submitted_by: number; submitter_name: string | null; submitted_at: string;
+  decision: 'accepted' | 'rejected' | null; review_notes: string | null;
+  reviewed_at: string | null; reviewer_name: string | null; is_adopted: number;
+  asset_versions: DramaAssetVersion[];
+};
+export type DramaShotDeliveries = {
+  project_id: number; revision: number; assets: DramaAssetVersion[]; deliveries: DramaDelivery[];
+};
+export function getDramaAssets(projectId: number) {
+  return request<DramaAssetVersion[]>(`/projects/${projectId}/assets`, '读取剧目资料失败');
+}
+export function createDramaAsset(projectId: number, input: {
+  resource_id: number; kind: DramaAssetKind; version_label: string; references: DramaAssetReference[];
+}) {
+  return request<{ id: number }>(`/projects/${projectId}/assets`, '保存资料版本失败', 'POST', input);
+}
+export function getDramaShotDeliveries(shotId: number) {
+  return request<DramaShotDeliveries>(`/shots/${shotId}/deliveries`, '读取镜头资料和交付失败');
+}
+export function setDramaShotAssets(shotId: number, revision: number, ids: number[]) {
+  return request<{ revision: number }>(`/shots/${shotId}/assets`, '保存镜头资料失败', 'PUT',
+    { expected_revision: revision, asset_version_ids: ids });
+}
+export function submitDramaDelivery(shotId: number, input: { version_label: string; external_url: string; notes: string }) {
+  return request<{ id: number }>(`/shots/${shotId}/deliveries`, '提交交付失败', 'POST', input);
+}
+export function reviewDramaDelivery(deliveryId: number, decision: 'accepted' | 'rejected', notes: string) {
+  return request<{ decision: string }>(`/deliveries/${deliveryId}/review`, '保存审核结果失败', 'POST', { decision, notes });
+}
+export async function downloadDramaDeliveriesCsv(episodeId: number) {
+  const response = await fetch(`${BASE_URL}/episodes/${episodeId}/deliveries.csv`, { cache: 'no-store', headers: getAuthHeader() });
+  if (!response.ok) {
+    await readApiResponse(response, '导出采用版本失败');
+    throw new Error('导出采用版本失败');
+  }
+  const url = URL.createObjectURL(await response.blob());
+  try {
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `drama-episode-${episodeId}-deliveries.csv`;
+    anchor.click();
+  } finally { URL.revokeObjectURL(url); }
+}

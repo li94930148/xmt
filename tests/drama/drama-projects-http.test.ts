@@ -438,6 +438,73 @@ test('drama projects keep episode scope and approved script snapshots isolated o
     assert.ok(csvRows.at(-1)?.startsWith('"总时长"') && csvRows.at(-1)?.includes(',"305"'),
       'CSV total duration equals 61 shots at five seconds each');
 
+    // S3 uses the existing resource center and keeps delivery-time references immutable.
+    const resourceId = await executeInsert(
+      `INSERT INTO resources(name,title,library_type,visibility,status,owner_id,created_by,uploader_id)
+       VALUES(?,?,'media','team','published',?,?,?)`, ['女主角色', '女主角色', director.id, director.id, director.id]);
+    const assetInput = (version: string, kind = 'costume') => ({ resource_id: resourceId, kind: 'character',
+      version_label: version, references: [{ kind, url: 'https://example.com/reference/' + version, caption: '服装参考' }] });
+    const post = (url: string, user: number, body: unknown) => fetch(url, {
+      method: 'POST', headers: headers(user), body: JSON.stringify(body),
+    });
+    const assetUrl = `${base}/projects/${projectId}/assets`;
+    assert.equal((await post(assetUrl, director.id, assetInput('冬装 v1', 'angle'))).status, 400);
+    const firstAsset = await post(assetUrl, director.id, assetInput('冬装 v1'));
+    assert.equal(firstAsset.status, 200);
+    const assetOne = Number(objectData(await json(firstAsset)).id);
+    assert.equal((await post(assetUrl, director.id, assetInput('冬装 v1'))).status, 409, 'duplicate labels cannot overwrite history');
+    const secondAsset = await post(assetUrl, director.id, assetInput('冬装 v2'));
+    assert.equal(secondAsset.status, 200);
+    const assetTwo = Number(objectData(await json(secondAsset)).id);
+    const shotId = Number(shots[0]!.id);
+    const deliveryUrl = `${base}/shots/${shotId}/deliveries`;
+    const readDelivery = () => fetch(deliveryUrl, { headers: headers(director.id) });
+    const setAssets = (id: number, revision: number, ids: number[]) => fetch(`${base}/shots/${id}/assets`, {
+      method: 'PUT', headers: headers(director.id), body: JSON.stringify({ expected_revision: revision, asset_version_ids: ids }),
+    });
+    const initial = objectData(await json(await readDelivery()));
+    const revision = Number(initial.revision);
+    assert.equal((await setAssets(shotId, revision, [assetOne])).status, 200);
+    assert.equal((await setAssets(shotId, revision, [assetTwo])).status, 409, 'stale edits cannot replace newer references');
+    assert.equal((await post(deliveryUrl, director.id, { version_label: 'v1', external_url: 'javascript:alert(1)' })).status, 400);
+    const firstDelivery = await post(deliveryUrl, director.id, { version_label: 'v1', external_url: 'https://example.com/cut/1', notes: '初稿' });
+    assert.equal(firstDelivery.status, 200);
+    const deliveryOne = Number(objectData(await json(firstDelivery)).id);
+    assert.equal((await setAssets(shotId, revision + 1, [assetTwo])).status, 200);
+    const secondDelivery = await post(deliveryUrl, director.id, { version_label: 'v2', external_url: 'https://example.com/cut/2', notes: '=1+1' });
+    assert.equal(secondDelivery.status, 200);
+    const deliveryTwo = Number(objectData(await json(secondDelivery)).id);
+    assert.equal((await post(`${base}/deliveries/${deliveryOne}/review`, director.id, { decision: 'rejected', notes: '调整服装' })).status, 200);
+    assert.equal((await post(`${base}/deliveries/${deliveryTwo}/review`, director.id, { decision: 'accepted' })).status, 200);
+    assert.equal((await post(`${base}/deliveries/${deliveryTwo}/review`, director.id, { decision: 'rejected' })).status, 409);
+    const deliveryData = objectData(await json(await readDelivery()));
+    const deliveryRows = deliveryData.deliveries as Array<Record<string, unknown>>;
+    assert.equal(deliveryRows.length, 2);
+    assert.equal(Number(objectValue((deliveryRows.find((d) => d.id === deliveryOne)?.asset_versions as unknown[])[0]).id), assetOne,
+      'historical delivery retains its original costume after the shot changes');
+    assert.equal(Number(objectValue((deliveryRows.find((d) => d.id === deliveryTwo)?.asset_versions as unknown[])[0]).id), assetTwo);
+    assert.equal(deliveryRows.find((d) => d.id === deliveryTwo)?.is_adopted, 1);
+    assert.equal((await fetch(deliveryUrl, { headers: headers(outsiderId) })).status, 404);
+    assert.equal((await post(`${base}/deliveries/${deliveryOne}/review`, viewerId, { decision: 'accepted' })).status, 403);
+    await assert.rejects(() => execute('UPDATE drama_asset_versions SET version_label=? WHERE id=?', ['changed', assetOne]), /DRAMA_HISTORY_IMMUTABLE/);
+    await assert.rejects(() => execute('DELETE FROM drama_shot_deliveries WHERE id=?', [deliveryOne]), /DRAMA_HISTORY_IMMUTABLE/);
+    const adoptedCsv = await fetch(`${base}/episodes/${firstEpisode}/deliveries.csv`, { headers: headers(director.id) });
+    assert.equal(adoptedCsv.status, 200);
+    const adoptedText = await adoptedCsv.text();
+    assert.ok(adoptedText.includes('https://example.com/cut/2') && !adoptedText.includes('https://example.com/cut/1'));
+    assert.ok(adoptedText.includes("'=1+1"), 'adopted export neutralizes formulas');
+
+    const sceneTwo = await post(`${base}/episodes/${secondEpisode}/scenes`, director.id, { scene_no: 1, title: '第二集场景' });
+    assert.equal(sceneTwo.status, 201);
+    const sceneTwoData = objectData(await json(sceneTwo));
+    const shotTwo = await post(`${base}/scenes/${Number(sceneTwoData.id)}/shots`, director.id, {
+      expected_layout_revision: Number(sceneTwoData.layout_revision), action: '第二集镜头', target_seconds: 5,
+    });
+    assert.equal(shotTwo.status, 201);
+    const secondShot = objectValue(objectData(await json(shotTwo)).shot);
+    assert.equal((await setAssets(Number(secondShot.id), Number(secondShot.revision), [assetOne])).status, 200,
+      'a specific character version can be reused across episodes');
+
     const removeAssignedWriter = await fetch(`${base}/projects/${projectId}/members/${writerId}/writer`, {
       method: 'DELETE', headers: headers(director.id),
     });

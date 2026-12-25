@@ -323,6 +323,12 @@ async function seedTemporaryDatabase(databasePath: string) {
           VALUES (?, 'v1.0', ?, ?, ?, 'approved', ?)`,
     args: [dramaTopicId, 'CI-S1 已审核剧集稿正文', '# CI-S1 已审核剧集稿正文', '{"type":"doc","content":[]}', memberId],
   });
+  const dramaResourceTitle = `CI-S3-女主角色-${seedLabel}`;
+  await db.execute({
+    sql: `INSERT INTO resources(name,title,library_type,visibility,status,owner_id,created_by,uploader_id)
+          VALUES(?,?,'media','team','published',?,?,?)`,
+    args: [dramaResourceTitle, dramaResourceTitle, adminId, adminId, adminId],
+  });
   const scopeRelatedTopicId = 104;
   const scopeUnrelatedTopicId = 105;
   const scopeRelatedTopicTitle = 'CI-A4 本人范围内的选题';
@@ -358,6 +364,7 @@ async function seedTemporaryDatabase(databasePath: string) {
     auditTopicTitle,
     dramaTopicId,
     dramaTopicTitle,
+    dramaResourceTitle,
     dramaProductionId: Number(dramaProductionResult.lastInsertRowid),
     scopeRelatedTopicId,
     scopeUnrelatedTopicId,
@@ -557,6 +564,39 @@ async function verifyDramaProjectBrowser(
   } finally {
     await fs.promises.rm(csvPath, { force: true });
   }
+
+  await adminPage.goto(`${appBaseUrl}/drama/${project.id}/assets`, { waitUntil: 'domcontentloaded' });
+  await adminPage.getByLabel('搜索资料').fill(seeds.dramaResourceTitle);
+  const resourceSearchResponse = adminPage.waitForResponse((response) => new URL(response.url()).pathname === '/api/resource-center/resources');
+  await adminPage.getByRole('button', { name: '搜索资料', exact: true }).click();
+  const resourceSearch = await resourceSearchResponse;
+  const resourceSearchBody = await resourceSearch.json() as { data?: Array<{ title: string }>; message?: string; error?: string };
+  assert.equal(resourceSearch.status(), 200, `Resource search failed: ${JSON.stringify(resourceSearchBody)}`);
+  assert.ok(resourceSearchBody.data?.some((r) => r.title === seeds.dramaResourceTitle), `Resource search did not return the seeded title: ${JSON.stringify(resourceSearchBody)}`);
+  const resourceSelect = adminPage.getByLabel('选择资料', { exact: true });
+  await waitUntil(async () => (await resourceSelect.locator('option').allTextContents()).some((t) => t.includes(seeds.dramaResourceTitle)), 'drama resource search');
+  const resourceValue = await resourceSelect.locator('option').filter({ hasText: seeds.dramaResourceTitle }).getAttribute('value');
+  assert(resourceValue, 'Resource search returned a selectable ID');
+  await resourceSelect.selectOption(resourceValue);
+  await adminPage.getByLabel('资料类型').selectOption('character');
+  await adminPage.getByLabel('版本名称').fill('冬装 v1');
+  await adminPage.getByLabel('参考类型').selectOption('costume');
+  await adminPage.getByLabel('外部链接').fill('https://example.com/ci-costume');
+  await adminPage.getByRole('button', { name: '保存资料版本' }).click();
+  await adminPage.getByText('资料版本已保存，已有镜头引用保持不变。').waitFor({ state: 'visible' });
+  await adminPage.goto(`${appBaseUrl}/drama/${project.id}/episodes/${episode.id}/storyboard`, { waitUntil: 'domcontentloaded' });
+  const deliveryShot = adminPage.getByRole('article', { name: '镜头 1', exact: true });
+  await deliveryShot.getByRole('button', { name: '资料与交付', exact: true }).click();
+  await deliveryShot.getByLabel(new RegExp(`${seeds.dramaResourceTitle}.*冬装 v1`)).check();
+  await deliveryShot.getByRole('button', { name: '保存引用' }).click();
+  await deliveryShot.getByText('资料引用已保存。').waitFor({ state: 'visible' });
+  await deliveryShot.getByLabel('版本名称').fill('成片 v1');
+  await deliveryShot.getByLabel('交付链接').fill('https://example.com/ci-cut');
+  await deliveryShot.getByRole('button', { name: '提交交付' }).click();
+  await deliveryShot.getByText('交付版本已提交。').waitFor({ state: 'visible' });
+  await deliveryShot.getByRole('button', { name: '通过并采用' }).click();
+  await deliveryShot.getByText(/当前采用/).waitFor({ state: 'visible' });
+  await deliveryShot.getByText(/提交时引用的资料/).waitFor({ state: 'visible' });
 
   await memberPage.setViewportSize({ width: 390, height: 844 });
   await memberPage.goto(`${appBaseUrl}/drama/${project.id}/episodes/${episode.id}/storyboard`, { waitUntil: 'domcontentloaded' });

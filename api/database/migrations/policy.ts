@@ -106,4 +106,6 @@ export const migrationPolicies: Readonly<Record<string, MigrationPolicy>> = {
   '072': 'SAFE_EXPAND',
   // Nullable auth outcome metadata preserves old replay rows while new updates record invalidation intent.
   '073': 'SAFE_EXPAND',
+  // Project resource versions and delivery reviews are additive; older binaries ignore these tables.
+  '074': 'SAFE_EXPAND',
 };

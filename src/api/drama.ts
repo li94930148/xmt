@@ -122,6 +122,13 @@ function getAuthHeader(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+export class DramaApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'DramaApiError';
+  }
+}
+
 async function request<T>(path: string, fallback: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(`${BASE_URL}${path}`, {
     method,
@@ -132,7 +139,12 @@ async function request<T>(path: string, fallback: string, method = 'GET', body?:
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
-  return readApiResponse<T>(response, fallback);
+  try {
+    return await readApiResponse<T>(response, fallback);
+  } catch (error) {
+    if (!response.ok) throw new DramaApiError(error instanceof Error ? error.message : fallback, response.status);
+    throw error;
+  }
 }
 
 export async function getDramaProjects(page = 1, limit = 50) {

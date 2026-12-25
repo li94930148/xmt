@@ -219,8 +219,10 @@ function AppRoutes() {
                 <Route path="/production/:id/source-snapshot" element={<ProductionSourceSnapshot />} />
                 <Route path="/production/content/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
                 <Route path="/production/:id" element={mobileLayout ? <MobileProductionEditor /> : <ProductionDetail />} />
-                <Route element={<RoleGuard permissions={['production:view']} />}>
+                <Route element={<RoleGuard permissions={['production:view']} preserveDuringRefresh />}>
                   <Route path="/drama/:projectId/episodes/:episodeId/storyboard" element={<DramaStoryboard />} />
+                </Route>
+                <Route element={<RoleGuard permissions={['production:view']} />}>
                   <Route path="/drama" element={<DramaProjects />} />
                   <Route path="/drama/:projectId" element={<DramaProjects />} />
                 </Route>

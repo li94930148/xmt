@@ -228,3 +228,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   systemSettings: defaultSystemSettings,
   setSystemSettings: (systemSettings) => set({ systemSettings }),
 }));
+
+// Pending notices belong to the account that produced them.
+useAuthStore.subscribe((state, previous) => {
+  if (state.user?.id !== previous.user?.id) useAppStore.setState({ notifications: [] });
+});

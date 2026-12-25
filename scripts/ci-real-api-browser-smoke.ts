@@ -715,10 +715,10 @@ async function main() {
     await adminPage.locator('form:visible button[type="submit"]').click();
     await adminPage.getByRole('alert').filter({ hasText: '登录未完成' }).waitFor({ state: 'visible' });
     await Promise.all([
+      adminPage.getByText('登录成功', { exact: true }).waitFor({ state: 'visible', timeout: 20000 }),
       login(adminPage, appBaseUrl, seeds.adminUsername, seeds.password),
       login(memberPage, appBaseUrl, seeds.memberUsername, seeds.password),
     ]);
-    await adminPage.getByText('登录成功', { exact: true }).waitFor({ state: 'visible' });
     assert.equal(await adminPage.getByText('登录未完成', { exact: true }).count(), 0, 'Failed login must not leave a stale toast after success');
     console.info('Real API browser smoke: checking production navigation and independent history recovery');
     await adminPage.goto(`${appBaseUrl}/topics?view=board`, { waitUntil: 'domcontentloaded' });

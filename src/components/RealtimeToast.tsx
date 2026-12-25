@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import FeedbackToast from './studio/FeedbackToast';
+import { useAuthStore } from '../store';
 
 interface ToastItem {
   id: string;
@@ -28,7 +29,13 @@ export default function RealtimeToast() {
       setToasts((prev) => [...prev, item]);
       setAnnouncement(item);
     };
-    return () => { toastListener = null; };
+    const unsubscribe = useAuthStore.subscribe((state, previous) => {
+      if (state.user?.id !== previous.user?.id) {
+        setToasts([]);
+        setAnnouncement(null);
+      }
+    });
+    return () => { toastListener = null; unsubscribe(); };
   }, []);
 
   return (

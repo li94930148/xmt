@@ -5,7 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import FeedbackNotice from '../../src/components/studio/FeedbackNotice';
 import FeedbackToast from '../../src/components/studio/FeedbackToast';
-import { useAppStore } from '../../src/store';
+import { useAppStore, useAuthStore } from '../../src/store';
 
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://xmt.test/' });
 Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
@@ -49,4 +49,16 @@ test('repeated pending notifications are deduplicated even when another notice i
   add({ title: '已连接', message: '连接恢复', type: 'info' });
   add(error);
   assert.equal(useAppStore.getState().notifications.length, 2);
+});
+
+test('account changes clear pending notices from the previous account', () => {
+  const previous = useAuthStore.getState();
+  try {
+    useAuthStore.setState({ user: { id: 101 } as never });
+    useAppStore.getState().addNotification({ title: '保存失败', message: '账号 A 的内容', type: 'error' });
+    useAuthStore.setState({ user: { id: 102 } as never });
+    assert.deepEqual(useAppStore.getState().notifications, []);
+  } finally {
+    useAuthStore.setState(previous);
+  }
 });

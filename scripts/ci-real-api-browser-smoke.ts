@@ -669,7 +669,150 @@ async function verifyDramaProjectBrowser(
     projectId: project.id, episodeId: episode.id, sceneId: scene.id,
     otherSceneId: secondScene.id, beforeShotId: originalTwelfthShotId, memberId: seeds.memberId,
   });
+  await verifyStoryboardConflictAndAssignment(adminPage, memberPage, appBaseUrl, {
+    projectId: project.id, episodeId: episode.id, sceneId: scene.id,
+    shotId: storyboardShots[2]!.id, otherShotId: originalTwelfthShotId, memberId: seeds.memberId,
+  });
   await memberPage.setViewportSize({ width: 1_440, height: 1_000 });
+}
+
+async function verifyStoryboardConflictAndAssignment(
+  adminPage: Page,
+  memberPage: Page,
+  appBaseUrl: string,
+  ids: { projectId: number; episodeId: number; sceneId: number; shotId: number; otherShotId: number; memberId: number },
+) {
+  type Shot = { id: number; revision: number; action: string; camera_move: string; owner_user_id: number | null; comment_count: number };
+  type Board = { total_shots: number; scenes: Array<{ id: number; shots: Shot[] }> };
+  const url = `${appBaseUrl}/drama/${ids.projectId}/episodes/${ids.episodeId}/storyboard`;
+  const shotPath = `/api/drama/shots/${ids.shotId}`;
+  const memberWrites: string[] = [];
+  const observeWrite = (request: PlaywrightRequest) => {
+    if (new URL(request.url()).pathname === shotPath && request.method() === 'PATCH') memberWrites.push(request.method());
+  };
+  const readBoard = async () => responseData<Board>(await apiFetch(adminPage, `/api/drama/episodes/${ids.episodeId}/storyboard`), 'Read storyboard for two-account acceptance');
+  const save = async (page: Page, status: number) => {
+    const responsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === shotPath && response.request().method() === 'PATCH');
+    await page.locator(`#shot-${ids.shotId}`).getByRole('button', { name: '保存', exact: true }).press('Enter');
+    const response = await responsePromise;
+    assert.equal(response.status(), status, 'Storyboard saves use the actual API and its revision check');
+    return { status: response.status(), body: await response.json() };
+  };
+  memberPage.on('request', observeWrite);
+  try {
+    await Promise.all([
+      adminPage.goto(url, { waitUntil: 'domcontentloaded' }),
+      memberPage.goto(url, { waitUntil: 'domcontentloaded' }),
+    ]);
+    const adminRow = adminPage.locator(`#shot-${ids.shotId}`);
+    const memberRow = memberPage.locator(`#shot-${ids.shotId}`);
+    await adminRow.waitFor({ state: 'visible' });
+    await memberRow.waitFor({ state: 'visible' });
+    const baseline = (await readBoard()).scenes.flatMap((scene) => scene.shots).find((shot) => shot.id === ids.shotId);
+    assert(baseline);
+    assert.equal(await adminRow.getByLabel('画面动作').inputValue(), baseline.action);
+    assert.equal(await memberRow.getByLabel('画面动作').inputValue(), baseline.action);
+    await memberRow.getByLabel('画面动作').fill('编剧保留的本地画面');
+    await adminRow.getByLabel('画面动作').fill('导演先保存的画面');
+    await adminRow.getByLabel('运镜').fill('缓慢推镜');
+    const firstSave = responseData<Shot>(await save(adminPage, 200), 'Director saves the first revision');
+    assert.equal(firstSave.revision, baseline.revision + 1);
+    await save(memberPage, 409);
+    await memberRow.getByText('服务器已有新版本，草稿已保留。请选择如何继续。', { exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await memberRow.getByLabel('画面动作').inputValue(), '编剧保留的本地画面');
+    assert.equal(await memberRow.getByRole('button', { name: '保存', exact: true }).count(), 0);
+    assert.equal(memberWrites.length, 1, 'A stale write is not automatically resubmitted');
+    await memberRow.getByRole('button', { name: '保留修改并基于新版本', exact: true }).press('Enter');
+    assert.equal(await memberRow.getByLabel('画面动作').inputValue(), '编剧保留的本地画面');
+    assert.equal(await memberRow.getByLabel('运镜').inputValue(), '缓慢推镜', 'Rebase keeps the other editor’s untouched field');
+    assert.equal(memberWrites.length, 1, 'Choosing rebase only changes the local draft');
+    const merged = responseData<Shot>(await save(memberPage, 200), 'Writer explicitly saves the rebased draft');
+    assert.equal(merged.revision, baseline.revision + 2);
+    assert.equal(merged.action, '编剧保留的本地画面');
+    assert.equal(merged.camera_move, '缓慢推镜');
+    await waitUntil(async () => await memberRow.getByRole('button', { name: '保存', exact: true }).count() === 0, 'confirmed rebased draft to become clean');
+
+    await adminPage.getByRole('button', { name: '刷新', exact: true }).press('Enter');
+    await waitUntil(async () => (await adminRow.getByLabel('画面动作').inputValue()) === merged.action, 'director to read the rebased result');
+    await memberRow.getByLabel('画面动作').fill('准备放弃的本地画面');
+    await adminRow.getByLabel('画面动作').fill('导演第二次确认的画面');
+    const finalServer = responseData<Shot>(await save(adminPage, 200), 'Director saves a second revision');
+    await save(memberPage, 409);
+    await memberRow.getByRole('button', { name: '采用服务器版本', exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await memberRow.getByLabel('画面动作').inputValue(), '准备放弃的本地画面');
+    await memberRow.getByRole('button', { name: '采用服务器版本', exact: true }).press('Enter');
+    assert.equal(await memberRow.getByLabel('画面动作').inputValue(), finalServer.action);
+    assert.equal(await memberRow.getByRole('button', { name: '保存', exact: true }).count(), 0);
+    assert.equal(memberWrites.length, 3, 'Adopting the server version does not send an extra save');
+    const afterConflict = (await readBoard()).scenes.flatMap((scene) => scene.shots).find((shot) => shot.id === ids.shotId);
+    assert.equal(afterConflict?.revision, baseline.revision + 3);
+    assert.equal(afterConflict?.action, finalServer.action);
+    assert.equal(afterConflict?.camera_move, '缓慢推镜');
+    console.info('PASS: two storyboard accounts detect stale saves, preserve and rebase local edits, or adopt the server without automatic writes');
+
+    const beforeAssignment = (await readBoard()).scenes.flatMap((scene) => scene.shots);
+    const selectedIds = [ids.shotId, ids.otherShotId];
+    assert(selectedIds.every((id) => beforeAssignment.find((shot) => shot.id === id)?.owner_user_id === ids.memberId));
+    const batchForm = adminPage.locator('main form').filter({ has: adminPage.getByRole('button', { name: '批量分派', exact: true }) }).first();
+    const selectShots = async () => {
+      for (const id of selectedIds) await adminPage.locator(`#shot-${id} input[type="checkbox"]`).check();
+    };
+    const assign = async (owner: string) => {
+      await selectShots();
+      await batchForm.locator('select').selectOption(owner);
+      const responsePromise = adminPage.waitForResponse((response) => new URL(response.url()).pathname === `/api/drama/scenes/${ids.sceneId}/shots/batch-assign` && response.request().method() === 'POST');
+      await batchForm.getByRole('button', { name: '批量分派', exact: true }).press('Enter');
+      const response = await responsePromise;
+      assert.equal(response.status(), 200);
+      const result = responseData<{ shot_ids: number[] }>({ status: response.status(), body: await response.json() }, 'Batch assignment through browser');
+      assert.deepEqual([...result.shot_ids].sort((a, b) => a - b), [...selectedIds].sort((a, b) => a - b));
+    };
+    await assign('');
+    const afterUnassign = (await readBoard()).scenes.flatMap((scene) => scene.shots);
+    for (const shot of afterUnassign) {
+      const previous = beforeAssignment.find((item) => item.id === shot.id);
+      assert(previous);
+      assert.equal(shot.owner_user_id, selectedIds.includes(shot.id) ? null : previous.owner_user_id);
+      assert.equal(shot.revision, previous.revision + (selectedIds.includes(shot.id) ? 1 : 0));
+      assert.equal(shot.action, previous.action);
+      assert.equal(shot.comment_count, previous.comment_count);
+    }
+    const ownerFilter = adminPage.getByRole('combobox', { name: '负责人', exact: true }).first();
+    await ownerFilter.selectOption(String(ids.memberId));
+    const remainingAssigned = afterUnassign.filter((shot) => shot.owner_user_id === ids.memberId).length;
+    await waitUntil(async () => await adminPage.locator('main article').count() === remainingAssigned, 'owner filter to exclude the unassigned shots');
+    for (const id of selectedIds) assert.equal(await adminPage.locator(`#shot-${id}`).count(), 0);
+    await memberPage.reload({ waitUntil: 'domcontentloaded' });
+    await memberRow.waitFor({ state: 'visible' });
+    assert.equal(await memberRow.getByLabel('画面动作').evaluate((input) => (input as HTMLTextAreaElement).readOnly), true, 'Member loses shot edit scope after unassignment');
+    const unassignedShot = afterUnassign.find((shot) => shot.id === ids.shotId);
+    assert(unassignedShot);
+    const deniedWrite = await apiFetch(memberPage, shotPath, 'PATCH', { expected_revision: unassignedShot.revision, action: '取消分派后不得写入' });
+    assert.equal(deniedWrite.status, 403, 'The actual API rejects a project member’s write after shot unassignment');
+    const afterDeniedWrite = (await readBoard()).scenes.flatMap((scene) => scene.shots).find((shot) => shot.id === ids.shotId);
+    assert.equal(afterDeniedWrite?.revision, unassignedShot.revision);
+    assert.equal(afterDeniedWrite?.action, unassignedShot.action);
+    await ownerFilter.selectOption('');
+    await waitUntil(async () => await adminPage.locator('main article').count() === beforeAssignment.length, 'clear owner filter to restore every shot');
+    await assign(String(ids.memberId));
+    const restored = (await readBoard()).scenes.flatMap((scene) => scene.shots);
+    for (const shot of restored) {
+      const previous = beforeAssignment.find((item) => item.id === shot.id);
+      assert(previous);
+      assert.equal(shot.owner_user_id, previous.owner_user_id);
+      assert.equal(shot.revision, previous.revision + (selectedIds.includes(shot.id) ? 2 : 0));
+      assert.equal(shot.action, previous.action);
+      assert.equal(shot.comment_count, previous.comment_count);
+    }
+    await memberPage.reload({ waitUntil: 'domcontentloaded' });
+    await memberRow.waitFor({ state: 'visible' });
+    await waitUntil(() => memberRow.getByLabel('画面动作').evaluate((input) => !(input as HTMLTextAreaElement).readOnly), 'assignment to restore the member’s shot edit scope');
+    assert.equal(await memberRow.getByLabel('画面动作').inputValue(), finalServer.action);
+    assert.equal(memberWrites.length, 4, 'Only the explicit rejected scope probe adds a request; assignment refreshes do not submit member edits');
+    console.info('PASS: storyboard batch assignment updates only selected stable IDs, owner filtering follows persisted scope, and mobile edit access follows assignment');
+  } finally {
+    memberPage.off('request', observeWrite);
+  }
 }
 
 async function verifyStoryboardCreateDrafts(

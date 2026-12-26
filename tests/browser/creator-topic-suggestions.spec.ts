@@ -20,11 +20,6 @@ let feedbackReadbackOverride: 'normal' | 'stale-evidence' | 'other-outcome' = 'n
 let topicWrites = 0;
 const topicCreateReceipts = new Map<string, { actorId: number; topicId: number }>();
 const topicRequestIds: string[] = [];
-let bindingCodeMode: 'ready' | 'delayed' | 'failed' | 'committed-response-lost' = 'ready';
-let bindingCodeRequests = 0;
-let lastBindingAccountId = '';
-const bindingDelayByAccount = new Map<string, number>();
-const bindingReceipts = new Map<string, { accountId: string; code: string; expiresAt: string; active: boolean }>();
 let failNextUserDirectoryRead = false;
 let userDirectoryReads = 0;
 let delayedDashboardAccount = '';
@@ -46,7 +41,7 @@ app.get('/__qa', (req, res) => {
   res.type('html').send(`<script>localStorage.setItem('xmt_user',${JSON.stringify(JSON.stringify(user))});localStorage.setItem('xmt_token','browser-fixture');localStorage.setItem('xmt_theme',${JSON.stringify(theme)});localStorage.setItem('xmt_last_version_seen',${JSON.stringify(version)});location.replace('/analytics/creator-center');</script>`);
 });
 app.get('/api/auth/me', (_req, res) => res.json(mode === 'no-create' || mode === 'no-view' ? { ...user, role: 'reporter' } : user));
-app.get('/api/permissions/my', (_req, res) => res.json(mode === 'no-view' ? ['topic:create', 'topic:view'] : ['creator:data:view', 'topic:view']));
+app.get('/api/permissions/my', (_req, res) => res.json(mode === 'no-view' ? ['topic:create', 'topic:view'] : mode === 'no-create' ? ['creator:data:view', 'topic:view'] : ['creator:data:view', 'topic:view', 'topic:create']));
 app.get('/api/messages/unread', (_req, res) => res.json({ unreadCount: 0 }));
 app.get(['/api/system-settings', '/api/system-settings/public'], (_req, res) => res.json({}));
 app.get('/api/users', (_req, res) => {
@@ -73,38 +68,7 @@ app.post('/api/topics', (req, res) => {
   topicCreateReceipts.set(requestId, { actorId: user.id, topicId: 906 });
   return res.json({ message: '选题创建成功', data: { topicId: 906 } });
 });
-app.get('/api/creator-agent/status', (_req, res) => res.json({ agents: [], protocol_version: 1 }));
 app.get('/api/creator-agent/douyin/sync-logs', (_req, res) => res.json([]));
-app.post('/api/creator-agent/binding-codes', async (req, res) => {
-  bindingCodeRequests++;
-  const requestNumber = bindingCodeRequests;
-  const accountId = String(req.body?.account_id || '');
-  lastBindingAccountId = accountId;
-  const requestId = String(req.body?.request_id || '');
-  if (bindingCodeMode === 'delayed') await new Promise(resolve => setTimeout(resolve, bindingDelayByAccount.get(accountId) ?? 150));
-  if (bindingCodeMode === 'failed') { res.status(503).json({ message: '验收模拟：绑定码创建暂不可用' }); return; }
-  const existing = requestId ? bindingReceipts.get(requestId) : undefined;
-  if (existing && existing.accountId !== accountId) { res.status(409).json({ message: '请求编号账号范围不匹配' }); return; }
-  if (existing && !existing.active) { res.status(410).json({ message: '绑定码已使用或过期' }); return; }
-  let receipt = existing;
-  if (!receipt) {
-    for (const saved of bindingReceipts.values()) if (saved.accountId === accountId) saved.active = false;
-    receipt = { accountId, code: `ONE_TIME_${requestNumber}`, expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(), active: true };
-    if (requestId) bindingReceipts.set(requestId, receipt);
-  }
-  if (bindingCodeMode === 'committed-response-lost') {
-    bindingCodeMode = 'ready';
-    res.socket?.destroy();
-    return;
-  }
-  res.status(201).json({ binding_code: receipt.code, expires_at: receipt.expiresAt, one_time: true });
-});
-app.get('/api/creator-agent/binding-codes/requests/:requestId', (req, res) => {
-  const receipt = bindingReceipts.get(String(req.params.requestId || ''));
-  if (!receipt || receipt.accountId !== String(req.query.account_id || '')) { res.json({ status: 'not_found' }); return; }
-  if (!receipt.active) { res.json({ status: 'used', expires_at: receipt.expiresAt }); return; }
-  res.json({ status: 'active', binding_code: receipt.code, expires_at: receipt.expiresAt, one_time: true });
-});
 app.get('/api/creator-agent/douyin/works/:id/review', (req, res) => {
   if (req.query.account_id !== data.account_uid) { res.status(404).json({ message: '样本账号范围未保留' }); return; }
   const work = analyzeDouyinWorks(works).works.find(row => row.id === Number(req.params.id));
@@ -143,7 +107,8 @@ app.post('/api/creator-agent/douyin/suggestions/:id/feedback', async (req, res) 
   if (responseMode === 'not-committed') { res.status(503).json({ message: '验收模拟：反馈明确未写入' }); return; }
   if (req.params.id !== data.items[0]?.id || req.body?.evidence_id !== data.items[0]?.evidence_id) { res.status(409).json({ message: '样本已更新' }); return; }
   feedbackOutcome = req.body.outcome;
-  if (responseMode === 'committed-response-lost') { res.socket?.destroy(); return; }
+  // An error after the write leaves its result unknown without a browser-level TCP retry.
+  if (responseMode === 'committed-response-lost') { res.status(503).json({ message: '验收模拟：保存后响应未确认' }); return; }
   res.json({ feedback: { my_outcome: feedbackOutcome, adopted_count: feedbackOutcome === 'adopted' ? 1 : 0, not_adopted_count: feedbackOutcome === 'not_adopted' ? 1 : 0 } });
 });
 const server = http.createServer(app);
@@ -178,32 +143,11 @@ async function installDashboardCacheSpy(page: Page) {
     target.__xmtDashboardFetchCaches = [];
     const originalFetch = window.fetch.bind(window);
     window.fetch = (input, init) => {
-      if (String(input).includes('/api/creator-agent/douyin/dashboard')) target.__xmtDashboardFetchCaches?.push(init?.cache);
+      const url = input instanceof Request ? input.url : String(input);
+      const cache = init?.cache ?? (input instanceof Request ? input.cache : undefined);
+      if (url.includes('/api/creator-agent/douyin/dashboard')) target.__xmtDashboardFetchCaches?.push(cache);
       return originalFetch(input, init);
     };
-  });
-}
-async function suppressSessionStorageMarkerWrite(page: Page, key: string) {
-  await page.evaluate((targetKey) => {
-    const original = Storage.prototype.setItem;
-    Object.defineProperty(window, '__xmtOriginalSessionStorageSetItem', { configurable: true, value: original });
-    Object.defineProperty(Storage.prototype, 'setItem', {
-      configurable: true,
-      writable: true,
-      value(this: Storage, itemKey: string, value: string) {
-        if (this === window.sessionStorage && itemKey === targetKey) return;
-        return original.call(this, itemKey, value);
-      },
-    });
-  }, key);
-}
-async function restoreSessionStorageMarkerWrite(page: Page) {
-  await page.evaluate(() => {
-    const target = window as Window & { __xmtOriginalSessionStorageSetItem?: typeof Storage.prototype.setItem };
-    if (target.__xmtOriginalSessionStorageSetItem) {
-      Object.defineProperty(Storage.prototype, 'setItem', { configurable: true, writable: true, value: target.__xmtOriginalSessionStorageSetItem });
-      delete target.__xmtOriginalSessionStorageSetItem;
-    }
   });
 }
 async function assertCreatorDashboardLayout(page: Page, width: number) {
@@ -238,6 +182,7 @@ async function assertCreatorDashboardLayout(page: Page, width: number) {
 
   const dataStatus = await page.getByTestId('creator-data-source-status').innerText();
   assert(!dataStatus.includes('6 条作品'), 'data source status does not repeat the account work count');
+  assert.equal(await page.getByTestId('creator-agent-panel').count(), 0, 'retired client controls are absent');
   const dimensions = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
   assert(dimensions.scrollWidth <= dimensions.clientWidth, `${width}px dashboard has no horizontal overflow`);
 
@@ -246,8 +191,8 @@ async function assertCreatorDashboardLayout(page: Page, width: number) {
     const maximumOverviewHeight = width < 360 ? 280 : 240;
     assert(overviewBox && overviewBox.height < maximumOverviewHeight, `compact account overview stays short, received ${overviewBox?.height ?? 'no box'}px at ${width}px`);
     const engagementBox = await engagement.boundingBox();
-    const agentBox = await page.getByTestId('creator-agent-panel').boundingBox();
-    assert(engagementBox && agentBox && agentBox.y > engagementBox.y, 'primary engagement data precedes the Creator Agent panel');
+    assert(engagementBox, 'engagement metrics stay visible in the mobile browser');
+    assert.equal(await page.getByTestId('creator-agent-panel').count(), 0, 'retired client controls are absent');
   }
 }
 if (process.env.XMT_TOPIC_QA_SERVE === '1') {
@@ -255,9 +200,11 @@ if (process.env.XMT_TOPIC_QA_SERVE === '1') {
   await new Promise(() => {});
 }
 const browser = await chromium.launch({ headless: true });
+const retirementOnly = process.env.XMT_CREATOR_RETIREMENT_SMOKE === '1';
 try {
+  suite: {
   for (const width of [1440, 390, 320]) {
-    mode = 'ready'; topicWrites = 0; topicCreateReceipts.clear(); topicRequestIds.length = 0; feedbackOutcome = null; feedbackPostMode = 'ready'; feedbackReadFailures = 0; feedbackReadbackOverride = 'normal'; feedbackRequests = 0; bindingCodeMode = 'ready'; bindingCodeRequests = 0; lastBindingAccountId = ''; bindingReceipts.clear(); bindingDelayByAccount.clear();
+    mode = 'ready'; topicWrites = 0; topicCreateReceipts.clear(); topicRequestIds.length = 0; feedbackOutcome = null; feedbackPostMode = 'ready'; feedbackReadFailures = 0; feedbackReadbackOverride = 'normal'; feedbackRequests = 0;
     const context = await browser.newContext({ viewport: { width, height: 1000 } });
     const errors: string[] = [];
     const page = await context.newPage();
@@ -267,58 +214,18 @@ try {
     await page.goto(`${base}/__qa`);
     await page.getByRole('heading', { name: '数据指导创作', exact: true }).waitFor();
     await assertCreatorDashboardLayout(page, width);
+    if (retirementOnly) {
+      await page.goto(`${base}/__qa?theme=dark`);
+      await page.getByRole('heading', { name: '数据指导创作', exact: true }).waitFor();
+      await assertCreatorDashboardLayout(page, width);
+      assert.equal(await page.getByRole('button', { name: /绑定码/ }).count(), 0);
+      assert.deepEqual(errors, []);
+      await context.close();
+      continue;
+    }
     await page.getByText('约 3 倍。', { exact: false }).waitFor();
     const notAdopted = page.getByRole('button', { name: '暂不采用', exact: true });
     if (width === 1440) {
-      const bindingRecoveryKey = `xmt.creator-agent.binding-recovery.v1:1:${encodeURIComponent(data.account_uid)}`;
-      const bindingRequestCountBeforeStorageFailure = bindingCodeRequests;
-      await suppressSessionStorageMarkerWrite(page, bindingRecoveryKey);
-      await page.getByRole('button', { name: '创建一次性绑定码', exact: true }).click();
-      await page.getByText('浏览器无法保留安全重试编号，未发送绑定码请求。请允许此站点使用会话存储后重试。', { exact: true }).waitFor();
-      assert.equal(bindingCodeRequests, bindingRequestCountBeforeStorageFailure, 'a silent recovery-marker drop prevents the binding-code POST');
-      assert.equal(await page.evaluate((key) => sessionStorage.getItem(key), bindingRecoveryKey), null, 'a dropped binding recovery marker remains absent');
-      await restoreSessionStorageMarkerWrite(page);
-
-      bindingCodeMode = 'delayed';
-      const binding = page.getByRole('button', { name: '创建一次性绑定码', exact: true });
-      const bindingBefore = bindingCodeRequests;
-      await binding.evaluate(button => {
-        button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-      });
-      const createdBindingCode = page.getByRole('status').filter({ hasText: 'ONE_TIME_1' });
-      await createdBindingCode.waitFor();
-      assert.equal(bindingCodeRequests, bindingBefore + 1, 'one-time binding code cannot be created twice by a rapid double trigger');
-      assert.equal(lastBindingAccountId, data.account_uid, 'binding code is requested only for the selected Creator account');
-      assert.match(await createdBindingCode.innerText(), /有效期至 .* · 仅可使用一次/, 'binding status shows the server-returned expiry rather than a fixed relative duration');
-      bindingCodeMode = 'failed';
-      const createAnotherBinding = page.getByRole('button', { name: '创建新绑定码（原码将失效）', exact: true });
-      await createAnotherBinding.click();
-      const ambiguousBindingMessage = '服务端是否已创建尚未确认；已保留原请求编号，请按原请求安全重试，不要另行重复签发。';
-      await page.getByText(ambiguousBindingMessage, { exact: true }).waitFor();
-      assert.equal(await page.getByText('ONE_TIME_1', { exact: true }).count(), 0, 'a new issuance attempt hides the prior code because server-side invalidation is uncertain');
-      const safeRetry = page.getByRole('button', { name: '按原请求安全重试', exact: true });
-      bindingCodeMode = 'ready';
-      await safeRetry.click();
-      await page.getByText('ONE_TIME_3', { exact: true }).waitFor();
-      assert.equal(bindingCodeRequests, bindingBefore + 3, 'only the explicit retry creates another binding code');
-      assert.equal(await page.getByText(ambiguousBindingMessage, { exact: true }).count(), 0, 'retry clears the previous binding error');
-      const postCountBeforeLostResponse = bindingCodeRequests;
-      bindingCodeMode = 'committed-response-lost';
-      await page.getByRole('button', { name: '创建新绑定码（原码将失效）', exact: true }).click();
-      await page.getByText(ambiguousBindingMessage, { exact: true }).waitFor();
-      assert.equal(bindingCodeRequests, postCountBeforeLostResponse + 1, 'the lost-response scenario commits only one create request');
-      const recoveryMarkers = await page.evaluate(() => Object.entries(window.sessionStorage)
-        .filter(([key]) => key.startsWith('xmt.creator-agent.binding-recovery.v1:'))
-        .map(([key, value]) => ({ key, value: JSON.parse(value) as Record<string, unknown> })));
-      assert.equal(recoveryMarkers.length, 1, 'the browser stores one request marker for the current actor/account scope');
-      assert.deepEqual(recoveryMarkers[0].value, {
-        actorId: 1, accountId: data.account_uid, requestId: recoveryMarkers[0].value.requestId, ttlMinutes: 15,
-      });
-      assert(!JSON.stringify(recoveryMarkers).includes('ONE_TIME_'), 'the browser session marker never stores the plaintext binding code');
-      await page.reload();
-      await page.getByText(`ONE_TIME_${postCountBeforeLostResponse + 1}`, { exact: true }).waitFor();
-      assert.equal(bindingCodeRequests, postCountBeforeLostResponse + 1, 'reload recovers the committed code through GET without issuing a duplicate POST');
       mode = 'feedback-delayed';
       feedbackPostMode = 'committed-response-lost';
       const before = feedbackRequests;
@@ -395,50 +302,11 @@ try {
       assert(currentDashboardText.includes('快速账号') && currentDashboardText.includes('222'), 'the latest account scope is displayed after fast response');
       assert(!currentDashboardText.includes('慢速账号') && !currentDashboardText.includes('111'), 'a slower response from the previous account cannot replace current dashboard data');
 
-      const scopeRaceBefore = bindingCodeRequests;
-      bindingCodeMode = 'delayed';
-      bindingDelayByAccount.set('slow-account', 300);
-      bindingDelayByAccount.set('fast-account', 1000);
-      const slowDashboard = page.waitForResponse(response => response.url().includes('/api/creator-agent/douyin/dashboard?account_id=slow-account'));
-      await page.evaluate(() => { history.pushState({}, '', '/analytics/creator-center?account_id=slow-account'); dispatchEvent(new PopStateEvent('popstate')); });
-      await slowDashboard;
-      const slowBindingCode = `ONE_TIME_${scopeRaceBefore + 1}`;
-      const slowBindingResponse = page.waitForResponse(response => response.url().includes('/api/creator-agent/binding-codes')
-        && response.request().method() === 'POST' && response.request().postDataJSON()?.account_id === 'slow-account');
-      await page.getByRole('button', { name: '创建一次性绑定码', exact: true }).click();
-      const fastDashboard = page.waitForResponse(response => response.url().includes('/api/creator-agent/douyin/dashboard?account_id=fast-account'));
-      const slowBindingRequest = page.waitForRequest(request => request.url().includes('/api/creator-agent/binding-codes')
-        && request.method() === 'POST' && request.postDataJSON()?.account_id === 'slow-account');
-      await slowBindingRequest;
-      await page.evaluate(() => { history.pushState({}, '', '/analytics/creator-center?account_id=fast-account'); dispatchEvent(new PopStateEvent('popstate')); });
-      await fastDashboard;
-      const fastBindingResponse = page.waitForResponse(response => response.url().includes('/api/creator-agent/binding-codes')
-        && response.request().method() === 'POST' && response.request().postDataJSON()?.account_id === 'fast-account');
-      await page.getByRole('button', { name: '创建一次性绑定码', exact: true }).click();
-      await slowBindingResponse;
-      assert.equal(await page.getByText(slowBindingCode, { exact: true }).count(), 0, 'a delayed code response is never shown for a different account');
-      const pendingFastButton = page.getByRole('button', { name: '正在核实绑定码…', exact: true });
-      await pendingFastButton.evaluate(button => {
-        button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-      });
-      await page.waitForTimeout(50);
-      assert.equal(bindingCodeRequests, scopeRaceBefore + 2, 'an old account request completing cannot unlock and duplicate the current account operation');
-      await fastBindingResponse;
-      await page.getByText(`ONE_TIME_${scopeRaceBefore + 2}`, { exact: true }).waitFor();
-      const scopedMarkers = await page.evaluate(() => Object.entries(window.sessionStorage)
-        .filter(([key]) => key.startsWith('xmt.creator-agent.binding-recovery.v1:'))
-        .map(([, value]) => JSON.parse(value) as { accountId: string }));
-      assert(scopedMarkers.some(marker => marker.accountId === 'slow-account') && scopedMarkers.some(marker => marker.accountId === 'fast-account'), 'switching accounts preserves each actor/account recovery marker independently');
-      const returnToSlow = page.waitForResponse(response => response.url().includes('/api/creator-agent/douyin/dashboard?account_id=slow-account'));
-      await page.evaluate(() => { history.pushState({}, '', '/analytics/creator-center?account_id=slow-account'); dispatchEvent(new PopStateEvent('popstate')); });
-      await returnToSlow;
-      await page.getByText(slowBindingCode, { exact: true }).waitFor();
-      assert.equal(bindingCodeRequests, scopeRaceBefore + 2, 'returning to the original account recovers its code without another create request');
     }
     assert.deepEqual(errors, []);
     await context.close();
   }
+  if (retirementOnly) { console.log('PASS: retired client controls absent, dashboard data readable at 1440/390/320px in light and dark themes'); break suite; }
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await context.newPage();
   await installDashboardCacheSpy(page);
@@ -466,22 +334,30 @@ try {
   await page.getByText('已记录：这条依据已加入选题草稿。', { exact: true }).waitFor();
   assert.equal(feedbackRequests, adoptionPostsBeforeRetry + 2, 'the second adoption POST occurs only after the user explicitly retries');
   assert((await backgroundInput.inputValue()).includes(appliedMarker), 'explicit feedback retry keeps the already appended draft content');
-  await page.goto(`${base}/analytics/creator-center`);
-  await page.getByRole('heading', { name: '数据指导创作', exact: true }).waitFor();
-  await page.getByRole('button', { name: '以此新建选题', exact: true }).click();
-  const applyEvidence = page.getByRole('button', { name: '将依据加入项目背景', exact: true });
-  await applyEvidence.waitFor();
-  mode = 'feedback-delayed'; feedbackPostMode = 'committed-response-lost';
-  const beforeAdoption = feedbackRequests;
-  const dashboardBeforeAdoption = dashboardRequests;
-  await applyEvidence.evaluate(button => {
-    button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-    button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-  });
-  await page.getByText('已记录：这条依据已加入选题草稿。', { exact: true }).waitFor();
-  assert.equal(feedbackRequests, beforeAdoption + 1, 'same suggestion adoption cannot submit twice while delayed');
-  assert.equal(dashboardRequests, dashboardBeforeAdoption + 1, 'the AddTopic adoption flow recovers a committed response loss with one dashboard read');
-  assert((await page.getByPlaceholder('请详细描述项目背景，包括选题的由来、市场背景、竞品分析、为什么要做这个选题等...').inputValue()).includes(appliedMarker), 'a lost adoption response does not remove evidence already appended to the draft');
+  // Use a new browser session so a previous adopted-feedback acknowledgement
+  // cannot satisfy the success wait for this independent response-loss case.
+  {
+    mode = 'ready'; feedbackOutcome = null;
+    const lossContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const page = await lossContext.newPage();
+    await page.goto(`${base}/__qa`);
+    await page.getByRole('heading', { name: '数据指导创作', exact: true }).waitFor();
+    await page.getByRole('button', { name: '以此新建选题', exact: true }).click();
+    const applyEvidence = page.getByRole('button', { name: '将依据加入项目背景', exact: true });
+    await applyEvidence.waitFor();
+    mode = 'feedback-delayed'; feedbackPostMode = 'committed-response-lost';
+    const beforeAdoption = feedbackRequests;
+    const dashboardBeforeAdoption = dashboardRequests;
+    await applyEvidence.evaluate(button => {
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+    });
+    await page.getByText('已记录：这条依据已加入选题草稿。', { exact: true }).waitFor();
+    assert.equal(feedbackRequests, beforeAdoption + 1, 'same suggestion adoption cannot submit twice while delayed');
+    assert.equal(dashboardRequests, dashboardBeforeAdoption + 1, 'the AddTopic adoption flow recovers a committed response loss with one dashboard read');
+    assert((await page.getByPlaceholder('请详细描述项目背景，包括选题的由来、市场背景、竞品分析、为什么要做这个选题等...').inputValue()).includes(appliedMarker), 'a lost adoption response does not remove evidence already appended to the draft');
+    await lossContext.close();
+  }
   mode = 'ready';
   mode = 'empty'; await page.reload();
   await page.getByText('这条建议已不满足当前样本条件或不可用', { exact: false }).waitFor();
@@ -501,8 +377,8 @@ try {
   for (const theme of ['light', 'dark'] as const) {
     await page.goto(`${base}/__qa?theme=${theme}`);
     await page.getByRole('heading', { name: '抖音数据驾驶舱', exact: true }).waitFor();
-    const agentStatus = page.getByText('采集端离线', { exact: true }).first();
-    const colors = await agentStatus.evaluate(element => {
+    const dataStatus = page.getByTestId('creator-data-source-status').getByText('数据不完整', { exact: true });
+    const colors = await dataStatus.evaluate(element => {
       const backgrounds: string[] = [];
       for (let current: Element | null = element; current; current = current.parentElement) {
         backgrounds.push(getComputedStyle(current).backgroundColor);
@@ -518,7 +394,7 @@ try {
       background = layer.rgb.map((channel, index) => channel * layer.alpha + background[index] * (1 - layer.alpha));
     }
     const ratio = foreground ? contrastRatio(foreground, background) : 0;
-    assert.ok(foreground && ratio >= 4.5, `${theme} Creator Center agent status contrast is ${ratio.toFixed(2)}:1; expected at least 4.5:1`);
+    assert.ok(foreground && ratio >= 4.5, `${theme} Creator Center data status contrast is ${ratio.toFixed(2)}:1; expected at least 4.5:1`);
   }
   const userDirectoryReadsBefore = userDirectoryReads;
   const topicWritesBeforeUserDirectoryRecovery = topicWrites;
@@ -614,6 +490,7 @@ try {
   assert.equal(await page.getByRole('button', { name: '确认后重试暂不采用', exact: true }).count(), 0, 'another outcome does not expose a retry action');
   await context.close();
   console.log('Creator topic suggestions browser passed: evidence → authorized handoff → draft-preserving apply/adoption feedback, explicit non-adoption feedback and retry; failed submit recovery, stale evidence, sample gates and permissions; 1440/390/320px; AddTopic owner-list 503 and read-only retry.');
+  }
 } finally {
   await browser.close(); await vite.close(); await new Promise<void>(resolve => io.close(() => resolve()));
 }

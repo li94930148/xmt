@@ -4,6 +4,17 @@ import { toAuthV1User } from './login-response-adapter';
 import type { User } from '../../types';
 import { emitAuthLoginDebugTrace } from './auth-login-debug';
 
+declare global {
+  interface Window {
+    __xmtAuthRuntime?: {
+      getAccessToken: () => string | null;
+      refresh: () => Promise<string | null>;
+      getExpiresAt: () => number | null;
+      getTraceSnapshot: () => unknown;
+    };
+  }
+}
+
 const CSRF_COOKIE_NAME = '__Host-xmt_csrf';
 
 function readCookie(name: string): string | null {

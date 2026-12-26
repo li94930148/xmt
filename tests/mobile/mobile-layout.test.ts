@@ -3,13 +3,12 @@ import { mobileFallbackReturnPath, mobileNavigationPath, shouldUseMobileLayout }
 import { describe, it } from 'vitest';
 
 describe('mobile layout and navigation', () => {
-  it('selects mobile layout by viewport and device capability', () => {
-    assert.equal(shouldUseMobileLayout(false, 390), true);
-    assert.equal(shouldUseMobileLayout(false, 767), true);
-    assert.equal(shouldUseMobileLayout(false, 768), false);
-    assert.equal(shouldUseMobileLayout(false, 1366), false);
-    assert.equal(shouldUseMobileLayout(true, 1366), true);
-    assert.equal(shouldUseMobileLayout(false, 0), false);
+  it('selects mobile layout by browser viewport', () => {
+    assert.equal(shouldUseMobileLayout(390), true);
+    assert.equal(shouldUseMobileLayout(767), true);
+    assert.equal(shouldUseMobileLayout(768), false);
+    assert.equal(shouldUseMobileLayout(1366), false);
+    assert.equal(shouldUseMobileLayout(0), false);
   });
 
   it('maps known mobile routes and rejects prefix collisions', () => {

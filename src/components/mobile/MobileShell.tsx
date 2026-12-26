@@ -1,11 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { App } from '@capacitor/app';
 import { ArrowLeft, Bell, FileText, Home, LogOut, Settings, BriefcaseBusiness } from 'lucide-react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import type { User } from '@/types';
-import { handleBackButton, isAndroid } from '@/platform/runtime';
 import { useNetworkState } from '@/platform/network';
-import { resolveMobileDeepLink } from '@/platform/deep-link';
 import { mobileFallbackReturnPath, mobileNavigationPath } from '@/platform/mobile-layout';
 import { observeAppHeaderHeight } from '@/lib/app-header-offset';
 import { MobileShellProvider } from './MobileShellContext';
@@ -42,22 +39,6 @@ export function MobileShell({ user, unreadCount, onLogout }: { user: User | null
   }, []);
 
   useEffect(() => {
-    if (!isAndroid()) return;
-    let lastBack = 0;
-    const listener = App.addListener('backButton', () => {
-      const decision = handleBackButton(location.pathname, lastBack);
-      lastBack = decision.nextBackAt;
-      if (decision.action === 'navigate-back') {
-        navigate(-1);
-        return;
-      }
-      if (decision.action === 'exit-app') { void App.exitApp(); return; }
-      window.dispatchEvent(new CustomEvent('xmt-toast', { detail: { message: '再次返回将退出 XMT' } }));
-    });
-    return () => { void listener.then((handle) => handle.remove()); };
-  }, [location.pathname, navigate]);
-
-  useEffect(() => {
     const previousPathname = previousPathnameRef.current;
     previousPathnameRef.current = location.pathname;
     const pathnameChanged = previousPathname !== null && previousPathname !== location.pathname;
@@ -79,14 +60,6 @@ export function MobileShell({ user, unreadCount, onLogout }: { user: User | null
     return () => window.cancelAnimationFrame(frame);
   }, [location.key, location.pathname]);
 
-  useEffect(() => {
-    const onDeepLink = (event: Event) => {
-      const path = resolveMobileDeepLink((event as CustomEvent<{ url?: string }>).detail?.url ?? '');
-      if (path) navigate(path);
-    };
-    window.addEventListener('xmt-deep-link', onDeepLink);
-    return () => window.removeEventListener('xmt-deep-link', onDeepLink);
-  }, [navigate]);
 
   return <MobileShellProvider><div ref={shellRef} className="min-h-dvh bg-studio-bg text-theme-text" style={{ paddingTop: 'env(safe-area-inset-top)', paddingLeft: 'env(safe-area-inset-left)', paddingRight: 'env(safe-area-inset-right)' }}>
     <header className="sticky top-0 z-sticky flex min-h-14 items-center justify-between border-b border-studio-border-soft bg-studio-surface/95 px-4 backdrop-blur">

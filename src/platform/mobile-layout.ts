@@ -1,6 +1,6 @@
 /** Choose once per app mount so resizing never discards an open editor. */
-export function shouldUseMobileLayout(android: boolean, viewportWidth: number): boolean {
-  return android || (viewportWidth > 0 && viewportWidth < 768);
+export function shouldUseMobileLayout(viewportWidth: number): boolean {
+  return viewportWidth > 0 && viewportWidth < 768;
 }
 
 export function mobileNavigationPath(pathname: string): string | undefined {

@@ -303,7 +303,7 @@ export default function MobileNotificationSettings() {
       <button type="button" disabled={loading || saving || !loaded || Boolean(loadError) || Boolean(recovery)} onClick={() => void save()} className="xmt-btn xmt-btn-primary inline-flex min-h-11 items-center gap-2 px-4 text-sm disabled:opacity-50">
         <Save className="h-4 w-4" />{saving ? '保存中…' : '保存通知偏好'}
       </button>
-      <p className="flex items-center gap-2 text-xs text-studio-text-muted"><Bell className="h-4 w-4" />Android 系统推送需由管理员配置推送服务后启用。</p>
+      <p className="flex items-center gap-2 text-xs text-studio-text-muted"><Bell className="h-4 w-4" />通知偏好适用于站内提醒，可在消息中心查看。</p>
       <ConfirmModal
         open={pendingLeaveAttempt !== null}
         title={recovery?.kind === 'conflict' ? '通知偏好与服务器设置不同' : recovery ? '通知偏好结果尚未核实' : '通知偏好尚未保存'}

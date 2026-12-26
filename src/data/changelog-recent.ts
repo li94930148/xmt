@@ -4,6 +4,17 @@ import type { ChangelogEntry } from './changelog-types';
 export const recentChangelogEntries: ChangelogEntry[] = [
   latestChangelogEntry,
   {
+    version: '10.1.279',
+    date: '2026-12-25',
+    title: '创作查看与协作权限一致性',
+    impactScope: ['创作管理', '协作编辑', '移动端'],
+    changes: [
+      { type: 'fix', description: '创作入口、正文和历史读取统一核验查看权限，授权变化后同步生效。' },
+      { type: 'fix', description: '撤回查看权限后，已连接的协作成员停止接收新稿件和写入。' },
+      { type: 'improvement', description: '权限重新读取时保留当前会话的未保存内容，确认后恢复页面。' },
+    ],
+  },
+  {
     version: '10.1.278',
     date: '2026-12-25',
     title: '短剧分镜与操作提醒优化',
@@ -13,14 +24,5 @@ export const recentChangelogEntries: ChangelogEntry[] = [
       { type: 'improvement', description: '登录失败在表单内提示，操作提醒区分类型，错误保留至关闭。' },
     ],
   },
-  {
-    version: '10.1.277',
-    date: '2026-12-25',
-    title: '短剧分镜调序与草稿保留',
-    impactScope: ['短剧分镜'],
-    changes: [
-      { type: 'improvement', description: '导演可调整场次内已有镜头的顺序，镜头链接和批注保持关联。' },
-      { type: 'fix', description: '筛选或刷新分镜表时保留未保存修改，遇到版本冲突可选择处理方式。' },
-    ],
-  },
+
 ];

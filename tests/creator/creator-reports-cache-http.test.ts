@@ -166,7 +166,6 @@ test('creator private GET clients bypass the browser cache', async () =>
     vi.stubGlobal('fetch', fetchMock);
     try {
       const creatorApi = await import('../../src/api/creatorCenter.js');
-      await creatorApi.getCreatorAgentStatus();
       await creatorApi.getCreatorCenterData();
       await creatorApi.getCreatorWorkAnalysis('1', '7d');
       await creatorApi.getCreatorTrends('30d');
@@ -178,7 +177,7 @@ test('creator private GET clients bypass the browser cache', async () =>
       await creatorApi.getDouyinTrends('30d');
       await creatorApi.getDouyinSyncLogs();
 
-      assert.equal(requests.length, 11);
+      assert.equal(requests.length, 10);
       for (const request of requests) assert.equal(request.init?.cache, 'no-store', String(request.input));
     } finally {
       vi.unstubAllGlobals();

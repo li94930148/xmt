@@ -7,14 +7,14 @@
         "namePrefix": "test:",
         "commandPrefix": "vitest run --config vitest.config.ts"
       },
-      "expectedCount": 265,
+      "expectedCount": 257,
       "category": "vitest-core",
       "execution": {
         "mode": "workflow",
         "job": "core-security-contract",
         "via": "test:coverage"
       },
-      "expectedNameSetSha256": "c9c8b35306e86fede225578dd4c303ac4b2fd73070bb5c25251833ccc1e9a8d9"
+      "expectedNameSetSha256": "536e166bab6fb2ea94e74b1b1b4e8fe423d6ddeb7fe2f76813de53e1cf26261c"
     },
     {
       "id": "browser-specs",
@@ -86,24 +86,6 @@
       }
     },
     {
-      "name": "test:android-build-endpoints",
-      "category": "artifact",
-      "execution": {
-        "mode": "workflow",
-        "job": "android-debug-apk",
-        "via": "test:android-build-endpoints"
-      }
-    },
-    {
-      "name": "test:apk-endpoint-artifact",
-      "category": "artifact",
-      "execution": {
-        "mode": "workflow",
-        "job": "android-debug-apk",
-        "via": "test:apk-endpoint-artifact"
-      }
-    },
-    {
       "name": "test:vitest-pilot",
       "category": "aggregate",
       "execution": {
@@ -124,58 +106,6 @@
         "reason": "Local integrity umbrella; its leaves are already present in the shared Vitest include.",
         "requires": [
           "Node.js 22 and installed project dependencies"
-        ]
-      }
-    },
-    {
-      "name": "test:creator-agent-export-quality",
-      "category": "agent-package",
-      "execution": {
-        "mode": "manual",
-        "owner": "creator-agent maintainer",
-        "reason": "This root alias is not invoked by a matching GitHub Actions job; the workflow currently runs different package-runtime contracts.",
-        "requires": [
-          "Install the agent workspace dependencies",
-          "Use a supported desktop build environment where required"
-        ]
-      }
-    },
-    {
-      "name": "test:creator-agent:cross-platform",
-      "category": "agent-package",
-      "execution": {
-        "mode": "manual",
-        "owner": "creator-agent maintainer",
-        "reason": "This root alias is not invoked by a matching GitHub Actions job; the workflow currently runs different package-runtime contracts.",
-        "requires": [
-          "Install the agent workspace dependencies",
-          "Use a supported desktop build environment where required"
-        ]
-      }
-    },
-    {
-      "name": "test:creator-agent:binding-client",
-      "category": "agent-package",
-      "execution": {
-        "mode": "manual",
-        "owner": "creator-agent maintainer",
-        "reason": "This root alias is not invoked by a matching GitHub Actions job; the workflow currently runs different package-runtime contracts.",
-        "requires": [
-          "Install the agent workspace dependencies",
-          "Use a supported desktop build environment where required"
-        ]
-      }
-    },
-    {
-      "name": "test:creator-agent:binding-recovery-store",
-      "category": "agent-package",
-      "execution": {
-        "mode": "manual",
-        "owner": "creator-agent maintainer",
-        "reason": "This root alias is not invoked by a matching GitHub Actions job; the workflow currently runs different package-runtime contracts.",
-        "requires": [
-          "Install the agent workspace dependencies",
-          "Use a supported desktop build environment where required"
         ]
       }
     },
@@ -243,19 +173,6 @@
         "requires": [
           "Sanitized Creator Agent network.json capture",
           "No live account or service is required"
-        ]
-      }
-    },
-    {
-      "name": "test:official-export-real-http",
-      "category": "integration",
-      "execution": {
-        "mode": "manual",
-        "owner": "developer",
-        "reason": "Standalone contract uses a temporary SQLite database and a 127.0.0.1 HTTP server; it is not an external production HTTP test and has not been migrated to Vitest.",
-        "requires": [
-          "Node TSX runtime",
-          "Loopback binding and writable temporary directory"
         ]
       }
     },

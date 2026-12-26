@@ -4,7 +4,7 @@
 
 XMT 将选题策划、内容创作、拍摄排期、发布执行、数据复盘、团队协作与权限管理整合到同一套系统中，帮助内容团队减少信息分散、流程断层和多人协作中的重复沟通。
 
-当前版本：**v10.1.279**
+当前版本：**v10.1.280**
 
 项目采用前后端同仓的全栈架构，当前主要面向内部生产环境使用，并持续向可复用、可扩展的内容协作平台演进。
 
@@ -21,7 +21,7 @@ XMT 将选题策划、内容创作、拍摄排期、发布执行、数据复盘�
 - [环境变量](#环境变量)
 - [常用命令](#常用命令)
 - [目录结构](#目录结构)
-- [Creator Agent](#creator-agent)
+- [支持范围与已退役客户端](#支持范围与已退役客户端)
 - [开发账号安全](#开发账号安全)
 - [API 与实时协作](#api-与实时协作)
 - [测试与质量检查](#测试与质量检查)
@@ -471,7 +471,6 @@ XMT_TOKEN_ENCRYPTION_KEY=
 
 ```text
 xmt/
-├── agent/                     # Creator Agent 独立桌面端项目
 ├── api/                       # Express 后端
 │   ├── collaboration/         # 协作运行时与 Yjs 逻辑
 │   ├── database/              # 数据库连接、初始化和迁移
@@ -515,15 +514,13 @@ xmt/
 
 ---
 
-## Creator Agent
+## 支持范围与已退役客户端
 
-`agent/` 是独立的 Creator Agent 桌面端项目，不是主 Web 项目的运行依赖。当前支持 Windows 与 macOS；采集运行时、浏览器配置和安装包分别按平台构建与验证。当前自动同步以抖音官方导出为主。
+XMT 继续作为网页应用维护，支持桌面与手机浏览器。手机浏览器沿用响应式工作台、编辑、审核和消息功能。
 
-在 macOS 上开发和运行主 Web 项目时：
+自 2026-12-26 起，Creator Agent 桌面采集客户端及其配套本地采集器、Android 原生应用已退役。仓库移除对应源码、依赖、安装包构建命令和 CI 任务，后续不再开发或扩展这两个方向。
 
-- 不需要安装 `agent/` 下的依赖
-- 不要复用 Windows 二进制文件或安装包
-- macOS Agent 需使用对应平台的 Collector Runtime 与安装包，并验证浏览器和本机凭据状态
+现有抖音数据驾驶舱、作品、趋势、报表和既有数据继续由网页端提供。服务端保留旧客户端的数据和兼容接口，以便读取既有记录及维护历史安全边界；这些兼容代码不代表继续开发客户端。历史文档和 Git 提交中的端侧说明仅用于追溯。
 
 ---
 
@@ -649,16 +646,16 @@ npm run lint
 
 ### CI（GitHub Actions）
 
-推送到 `main` 或向 `main` 发起 Pull Request 时，`.github/workflows/ci.yml` 会执行 6 个 Job。
+推送到 `main` 或向 `main` 发起 Pull Request 时，`.github/workflows/ci.yml` 会执行 2 个 Job。
 
 **合并 `main` 的必需状态检查（2 项）：**
 
 | 检查 | 内容 |
 |------|------|
-| `fast-gate` | `npm ci` · 入口完整性 · `npm audit --audit-level=high` · 版本一致性 · `npm run check` · `npm run build` |
-| `core-security-contract` | Auth / RBAC / Socket / Origin / 错误脱敏 / 移动端与原生 / 运维备份与迁移等契约与安全回归 |
+| `fast-gate` | `npm ci` · 入口完整性 · `npm audit --omit=dev --audit-level=high` · 版本一致性 · `npm run lint` · `npm run check` · `npm run build` |
+| `core-security-contract` | Auth / RBAC / Socket / Origin / 错误脱敏 / 手机浏览器 / 运维备份与迁移等契约与安全回归 |
 
-其余 Job：`android-debug-apk`、`creator-agent-package-contract`、`creator-agent-macos-arm64-package-contract`、`collector-contract`（端上与采集器契约，失败会标红 workflow）。
+CI 仅保留网页端快速检查和核心安全测试，另由真实 API 浏览器工作流验证桌面及窄屏行为。客户端和采集器构建任务已移除。
 
 分支保护禁止直推 `main`；变更必须通过 PR，并等待上述 2 项检查通过后合并。
 
@@ -979,7 +976,7 @@ DATABASE_URL=
 - [ ] 完善内容版本和时间线
 - [ ] 统一任务、日历与消息联动
 - [ ] 完善角色与权限矩阵
-- [x] 提供 Android 便携办公、深链与本机安全凭据能力
+- [x] 支持手机浏览器办公；Android 原生客户端已于 2026-12-26 退役
 - [ ] 完善抖音开放平台数据链路
 
 ### 长期方向：平台化
@@ -1063,7 +1060,7 @@ chore: 清理无用测试脚本
 
 MITNC-1.1 是自定义的源码可用许可证。符合协议条件的使用者可使用、修改、分发和商业使用；被协议定义为 Excluded Party 的主体受其排除条款约束。具体授权、保留权利及免责条款以许可证全文为准。
 
-协议采用 [MITNC 官方固定提交的原文](https://github.com/the-shop/mitnc/blob/8dea197056e82416279401cd7223d6ff8ad0f198/LICENSE)，仅替换版权署名。自定义 SPDX 标识为 `LicenseRef-MITNC-1.1`。根项目与 Creator Agent 的 npm 元数据使用 `SEE LICENSE IN LICENSE`，采集器使用相同 SPDX 标识并附带协议文件。
+协议采用 [MITNC 官方固定提交的原文](https://github.com/the-shop/mitnc/blob/8dea197056e82416279401cd7223d6ff8ad0f198/LICENSE)，仅替换版权署名。自定义 SPDX 标识为 `LicenseRef-MITNC-1.1`。根项目的 npm 元数据使用 `SEE LICENSE IN LICENSE`。
 
 第三方依赖、`vendor/` 中的第三方组件及另有版权声明的内容继续遵循各自原有许可证。本次调整不修改第三方授权，也不改写历史提交的协议声明。
 

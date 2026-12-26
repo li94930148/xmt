@@ -1,5 +1,5 @@
 // 统一导出入口 - 保持向后兼容
-export { login, mobileLogin, mobileRefresh, getMe, updateMyProfile, changePassword } from './auth';
+export { login, getMe, updateMyProfile, changePassword } from './auth';
 export { getMobileDeviceId, registerMobileDevice, revokeMobileDevice } from './mobileDevices';
 export { getTopics, getTopic, getTopicDeleteStatus, getTopicOutlineVersions, getAssignableTopicUsers, repairCurrentTopicStageRecord, createTopic, updateTopic, deleteTopic, auditTopic, updateTopicStatus } from './topics';
 export type { AssignableTopicUser, GetTopicsParams } from './topics';

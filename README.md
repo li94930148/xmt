@@ -1059,9 +1059,13 @@ chore: 清理无用测试脚本
 
 ## 许可证
 
-当前 `package.json` 声明为 **ISC License**。
+本项目自有代码与文档采用 [MIT + No Capture License（MITNC-1.1）](./LICENSE)，版权署名为 `XMT contributors`。
 
-在仓库补充独立 `LICENSE` 文件前，具体授权范围应以仓库所有者的最终声明为准。
+MITNC-1.1 是自定义的源码可用许可证。符合协议条件的使用者可使用、修改、分发和商业使用；被协议定义为 Excluded Party 的主体受其排除条款约束。具体授权、保留权利及免责条款以许可证全文为准。
+
+协议采用 [MITNC 官方固定提交的原文](https://github.com/the-shop/mitnc/blob/8dea197056e82416279401cd7223d6ff8ad0f198/LICENSE)，仅替换版权署名。自定义 SPDX 标识为 `LicenseRef-MITNC-1.1`。根项目与 Creator Agent 的 npm 元数据使用 `SEE LICENSE IN LICENSE`，采集器使用相同 SPDX 标识并附带协议文件。
+
+第三方依赖、`vendor/` 中的第三方组件及另有版权声明的内容继续遵循各自原有许可证。本次调整不修改第三方授权，也不改写历史提交的协议声明。
 
 ---
 

@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { DramaShot } from '../../src/api/drama';
 import { createShotDraft, isShotDraftDirty, shotDraftPatch, shotDraftReducer } from '../../src/pages/drama/shotDraft';
+import {
+  confirmNewSceneCreated, confirmNewShotCreated, emptyNewSceneDraft, emptyNewShotDraft,
+  isNewSceneDraftDirty, isNewShotDraftDirty,
+} from '../../src/pages/drama/createDrafts';
 
 const shot: DramaShot = {
   id: 12, scene_id: 2, sort_order: 12, action: '开门', shot_size: '近景', camera_move: '固定',
@@ -55,5 +59,72 @@ describe('分镜草稿账户范围', () => {
     expect(cache.get(undefined, 2, 1).current.size).toBe(0);
     cache.clear();
     expect(cache.get(7, 2, 1).current.size).toBe(0);
+  });
+});
+
+describe('新场次与镜头草稿', () => {
+  it('创建期间重挂载共享等待状态，确认结果通知新页面，账号清理隔离迟到完成', async () => {
+    const { createDramaShotDraftCache } = await import('../../src/pages/drama/shotDraftCache');
+    const cache = createDramaShotDraftCache();
+    const scope = cache.get(7, 2, 1);
+    const snapshots: Array<[boolean, number, string]> = [];
+    const unsubscribe = scope.subscribe(() => snapshots.push([scope.isCreating(), scope.getCreationRevision(), scope.newScene.title]));
+    scope.newScene = { ...emptyNewSceneDraft(), title: '创建中的场次' };
+    expect(scope.beginCreate('scene')).toBe(true);
+    const remounted = cache.get(7, 2, 1);
+    expect(remounted.isCreating()).toBe(true);
+    expect(remounted.beginCreate(2)).toBe(false);
+    remounted.newScene = confirmNewSceneCreated(remounted.newScene, scope.newScene);
+    remounted.finishCreate('scene', true);
+    expect(snapshots).toEqual([[true, 0, '创建中的场次'], [false, 1, '']]);
+    expect(remounted.beginCreate(2)).toBe(true);
+    remounted.finishCreate(2, false);
+    expect(remounted.getCreationRevision()).toBe(1);
+    expect(remounted.beginCreate(2)).toBe(true);
+    cache.clear();
+    expect(scope.isCreating()).toBe(false);
+    scope.finishCreate(2, true);
+    expect(scope.getCreationRevision()).toBe(0);
+    expect(cache.get(7, 2, 1).getCreationRevision()).toBe(0);
+    unsubscribe();
+    const count = snapshots.length;
+    scope.publish();
+    expect(snapshots.length).toBe(count);
+  });
+
+  it('权限复核、筛选或重挂载后保留输入与展开状态，按账号和剧集隔离', async () => {
+    const { createDramaShotDraftCache } = await import('../../src/pages/drama/shotDraftCache');
+    const cache = createDramaShotDraftCache();
+    const scope = cache.get(7, 2, 1);
+    scope.newScene = { sceneNo: '9', title: '待提交场次', location: '老宅', timeOfDay: 'night', notes: '场次备注' };
+    scope.newShots.set(2, {
+      expanded: true, insertBeforeId: '12', action: '待提交动作', shotSize: '近景',
+      cameraMove: '固定', dialogueSound: '第一行\n第二行', targetSeconds: '4.5', ownerUserId: '7',
+    });
+    expect(cache.get(7, 2, 1).newScene).toEqual(scope.newScene);
+    expect(cache.get(7, 2, 1).newShots.get(2)).toEqual(scope.newShots.get(2));
+    expect(cache.get(7, 2, 3).newScene).toEqual(emptyNewSceneDraft());
+    expect(cache.get(8, 2, 1).newShots.size).toBe(0);
+    expect(cache.get(undefined, 2, 1).newShots.size).toBe(0);
+    cache.clear();
+    expect(scope.newScene).toEqual(emptyNewSceneDraft());
+    expect(scope.newShots.size).toBe(0);
+    expect(cache.get(7, 2, 1).newScene).toEqual(emptyNewSceneDraft());
+  });
+
+  it('确认创建仅清理已提交输入，保留请求期间的新修改与当前展开选择', () => {
+    const scene = { ...emptyNewSceneDraft(), title: '提交的场次' };
+    expect(isNewSceneDraftDirty(scene)).toBe(true);
+    expect(confirmNewSceneCreated({ ...scene }, scene)).toEqual(emptyNewSceneDraft());
+    const changedScene = { ...scene, notes: '请求期间的新备注' };
+    expect(confirmNewSceneCreated(changedScene, scene)).toBe(changedScene);
+
+    const submitted = { ...emptyNewShotDraft(), expanded: true, action: '提交的镜头', targetSeconds: '5' };
+    const collapsed = { ...submitted, expanded: false };
+    const confirmed = confirmNewShotCreated(collapsed, submitted);
+    expect(isNewShotDraftDirty(confirmed)).toBe(false);
+    expect(confirmed.expanded).toBe(false);
+    const changedShot = { ...submitted, dialogueSound: '请求期间的新台词' };
+    expect(confirmNewShotCreated(changedShot, submitted)).toBe(changedShot);
   });
 });

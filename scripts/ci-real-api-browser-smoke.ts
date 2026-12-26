@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Page, type Request as PlaywrightRequest } from 'playwright';
 
 const API_PORT = 3001;
 const VITE_PORT = 5174;
@@ -665,7 +665,139 @@ async function verifyDramaProjectBrowser(
   await memberPage.getByRole('button', { name: '保存不可变定稿', exact: true }).click();
   assert.equal((await writerFinalizationPromise).status(), 200, 'Project writer can finalize an approved episode script at the mobile viewport');
   await memberPage.getByText('第 1 集定稿快照已保存。', { exact: true }).waitFor({ state: 'visible' });
+  await verifyStoryboardCreateDrafts(adminPage, memberPage, appBaseUrl, {
+    projectId: project.id, episodeId: episode.id, sceneId: scene.id,
+    otherSceneId: secondScene.id, beforeShotId: originalTwelfthShotId, memberId: seeds.memberId,
+  });
   await memberPage.setViewportSize({ width: 1_440, height: 1_000 });
+}
+
+async function verifyStoryboardCreateDrafts(
+  adminPage: Page,
+  page: Page,
+  appBaseUrl: string,
+  ids: { projectId: number; episodeId: number; sceneId: number; otherSceneId: number; beforeShotId: number; memberId: number },
+) {
+  responseData(await apiFetch(adminPage, `/api/drama/projects/${ids.projectId}/members`, 'PUT', {
+    user_id: ids.memberId, project_role: 'director',
+  }), 'Temporarily assign project director for draft acceptance');
+  let directorAssigned = true;
+  const writes: string[] = [];
+  const observeWrite = (request: PlaywrightRequest) => {
+    if (new URL(request.url()).pathname.startsWith('/api/drama/') && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method())) writes.push(request.method());
+  };
+  page.on('request', observeWrite);
+  let releasePending: (() => void) | undefined;
+  let pendingRoute: string | undefined;
+  try {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(`${appBaseUrl}/drama/${ids.projectId}/episodes/${ids.episodeId}/storyboard`, { waitUntil: 'domcontentloaded' });
+    const sceneTitle = page.getByLabel('场次名称', { exact: true });
+    await sceneTitle.fill('权限复核期间保留的新场次');
+    await page.getByLabel('场次号', { exact: true }).fill('9');
+    await page.getByLabel('场次备注', { exact: true }).fill('未提交场次备注');
+    const createForm = page.locator('main details').first();
+    await createForm.locator('summary').press('Enter');
+    await createForm.locator('textarea[name="action"]').fill('权限复核期间保留的新镜头');
+    await createForm.getByLabel('目标时长（秒）', { exact: true }).fill('7.5');
+    await createForm.getByRole('combobox', { name: '负责人', exact: true }).selectOption(String(ids.memberId));
+    await createForm.getByRole('combobox', { name: '插入位置', exact: true }).selectOption(String(ids.beforeShotId));
+    let expectedSceneNo = '9';
+    const assertDrafts = async () => {
+      await waitUntil(async () => (await sceneTitle.inputValue()) === '权限复核期间保留的新场次'
+        && (await createForm.locator('textarea[name="action"]').inputValue()) === '权限复核期间保留的新镜头'
+        && await createForm.getAttribute('open') !== null, 'new scene and shot drafts to survive refresh or remount');
+      assert.equal(await page.getByLabel('场次号', { exact: true }).inputValue(), expectedSceneNo);
+      assert.equal(await page.getByLabel('场次备注', { exact: true }).inputValue(), '未提交场次备注');
+      assert.equal(await createForm.getByLabel('目标时长（秒）', { exact: true }).inputValue(), '7.5');
+      assert.equal(await createForm.getByRole('combobox', { name: '负责人', exact: true }).inputValue(), String(ids.memberId));
+      assert.equal(await createForm.getByRole('combobox', { name: '插入位置', exact: true }).inputValue(), String(ids.beforeShotId));
+    };
+    await refreshBrowserPermissions(page);
+    await assertDrafts();
+    await page.getByLabel('场次', { exact: true }).selectOption(String(ids.otherSceneId));
+    await page.getByRole('heading', { name: '场 7 · 山路', exact: true }).waitFor({ state: 'visible' });
+    await page.getByLabel('场次', { exact: true }).selectOption('');
+    await assertDrafts();
+    await page.getByRole('button', { name: '返回剧目', exact: true }).press('Enter');
+    await page.getByRole('button', { name: '分镜表', exact: true }).press('Enter');
+    await assertDrafts();
+    assert.equal(await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches), true);
+    assert.equal(await page.locator('[data-page-transition]').first().evaluate((element) => getComputedStyle(element).animationName), 'none');
+    const createAcrossRemount = async (endpoint: string, submit: () => Promise<unknown>) => {
+      let paused = false;
+      const gate = new Promise<void>((resolve) => { releasePending = resolve; });
+      pendingRoute = `**${endpoint}`;
+      await page.route(pendingRoute, async (route) => {
+        if (route.request().method() === 'POST') {
+          paused = true;
+          await gate;
+        }
+        await route.continue();
+      });
+      const createdResponse = page.waitForResponse((response) => new URL(response.url()).pathname === endpoint && response.request().method() === 'POST');
+      await submit();
+      await waitUntil(async () => paused, 'create request held before the real API');
+      await page.getByRole('button', { name: '返回剧目', exact: true }).press('Enter');
+      await page.getByRole('button', { name: '分镜表', exact: true }).press('Enter');
+      await assertDrafts();
+      assert.equal(await page.getByRole('button', { name: '创建场次', exact: true }).isDisabled(), true);
+      assert.equal(await createForm.getByRole('button', { name: '添加镜头', exact: true }).isDisabled(), true);
+      releasePending?.();
+      const response = await createdResponse;
+      assert.equal(response.status(), 201, 'Creation reaches the actual API exactly once after the navigation');
+      const result = { status: response.status(), body: await response.json() };
+      await page.unroute(pendingRoute);
+      pendingRoute = undefined;
+      releasePending = undefined;
+      return result;
+    };
+    await createAcrossRemount(`/api/drama/episodes/${ids.episodeId}/scenes`, async () => {
+      await page.getByRole('button', { name: '创建场次', exact: true }).press('Enter');
+    });
+    await page.getByRole('heading', { name: '场 9 · 权限复核期间保留的新场次', exact: true }).waitFor({ state: 'visible' });
+    await waitUntil(async () => (await sceneTitle.inputValue()) === '', 'confirmed scene draft to clear in the remounted route');
+    expectedSceneNo = '10';
+    await sceneTitle.fill('权限复核期间保留的新场次');
+    await page.getByLabel('场次号', { exact: true }).fill(expectedSceneNo);
+    await page.getByLabel('场次备注', { exact: true }).fill('未提交场次备注');
+    const createdShot = responseData<{ shot: { id: number; action: string; owner_user_id: number; target_seconds: number } }>(await createAcrossRemount(`/api/drama/scenes/${ids.sceneId}/shots`, async () => {
+      await createForm.getByRole('combobox', { name: '负责人', exact: true }).focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await createForm.getByRole('button', { name: '添加镜头', exact: true }).evaluate((element) => element === document.activeElement), true);
+      await page.keyboard.press('Enter');
+    }), 'Create new shot across a route remount');
+    assert.equal(createdShot.shot.action, '权限复核期间保留的新镜头');
+    assert.equal(createdShot.shot.owner_user_id, ids.memberId);
+    assert.equal(createdShot.shot.target_seconds, 7.5);
+    await waitUntil(async () => (await createForm.locator('textarea[name="action"]').inputValue()) === '', 'confirmed shot draft to clear in the remounted route');
+    const createdShotRow = page.locator(`#shot-${createdShot.shot.id}`);
+    await createdShotRow.waitFor({ state: 'visible' });
+    assert.equal(await createdShotRow.getByLabel('画面动作').inputValue(), '权限复核期间保留的新镜头');
+    await createForm.locator('textarea[name="action"]').fill('权限复核期间保留的新镜头');
+    await createForm.getByLabel('目标时长（秒）', { exact: true }).fill('7.5');
+    await createForm.getByRole('combobox', { name: '负责人', exact: true }).selectOption(String(ids.memberId));
+    await createForm.getByRole('combobox', { name: '插入位置', exact: true }).selectOption(String(ids.beforeShotId));
+    responseData(await apiFetch(adminPage, `/api/drama/projects/${ids.projectId}/members/${ids.memberId}/director`, 'DELETE'), 'Revoke temporary project director');
+    directorAssigned = false;
+    await refreshBrowserPermissions(page);
+    await assertDrafts();
+    await waitUntil(() => sceneTitle.evaluate((input) => (input as HTMLInputElement).readOnly), 'new scene draft to become read-only after manager revoke');
+    assert.equal(await createForm.locator('textarea[name="action"]').evaluate((input) => (input as HTMLTextAreaElement).readOnly), true);
+    assert.equal(await page.getByRole('button', { name: '创建场次', exact: true }).isDisabled(), true);
+    assert.equal(await createForm.getByRole('button', { name: '添加镜头', exact: true }).isDisabled(), true);
+    await page.getByRole('button', { name: '清空场次草稿', exact: true }).press('Enter');
+    await createForm.getByRole('button', { name: '清空镜头草稿', exact: true }).press('Enter');
+    assert.equal(await createForm.locator('textarea[name="action"]').inputValue(), '');
+    assert.deepEqual(writes, ['POST', 'POST'], 'Only the two explicit creates write; refresh, filtering, manager revoke and local discard never write');
+    console.info('PASS: new storyboard drafts survive permission refresh and remount; pending keyboard creates remain locked across navigation and clear on confirmation; reduced motion, revoke and local discard preserve safety');
+  } finally {
+    releasePending?.();
+    if (pendingRoute) await page.unroute(pendingRoute);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    page.off('request', observeWrite);
+    if (directorAssigned) responseData(await apiFetch(adminPage, `/api/drama/projects/${ids.projectId}/members/${ids.memberId}/director`, 'DELETE'), 'Restore project writer scope');
+  }
 }
 
 async function verifyMobileTopicAuditBrowser(

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type MutableRefObject } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowDown, ArrowLeft, ArrowUp, Download, MessageSquare, Plus, RefreshCw, Save, Send, Video } from 'lucide-react';
 import {
@@ -32,7 +32,11 @@ import { usePermission } from '@/hooks/usePermission';
 import { formatBeijingTime } from '@/lib/utils';
 import { useAuthStore } from '@/store';
 import { createShotDraft, isShotDraftDirty, shotDraftPatch, shotDraftReducer, type ShotDraftState } from './drama/shotDraft';
-import { getDramaShotDraftCache } from './drama/shotDraftCache';
+import { getDramaShotDraftCache, type DramaShotDraftCache } from './drama/shotDraftCache';
+import {
+  confirmNewSceneCreated, confirmNewShotCreated, emptyNewSceneDraft, emptyNewShotDraft,
+  isNewSceneDraftDirty, isNewShotDraftDirty, type NewSceneDraft, type NewShotDraft,
+} from './drama/createDrafts';
 
 const STATUS_LABELS: Record<DramaShotStatus, string> = {
   todo: '待处理',
@@ -66,14 +70,26 @@ function DramaStoryboardContent() {
   const [error, setError] = useState('');
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [actionSaving, setSaving] = useState(false);
   const [mineOnly, setMineOnly] = useState(false);
   const [sceneFilter, setSceneFilter] = useState('');
   const [ownerFilter, setOwnerFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const reloadSequence = useRef(0);
   const shotDrafts = useMemo(() => getDramaShotDraftCache(actorId, projectId, episodeId), [actorId, projectId, episodeId]);
+  const newSceneDraft = useSyncExternalStore(shotDrafts.subscribe, () => shotDrafts.newScene);
+  const creating = useSyncExternalStore(shotDrafts.subscribe, shotDrafts.isCreating);
+  const creationRevision = useSyncExternalStore(shotDrafts.subscribe, shotDrafts.getCreationRevision);
+  const saving = actionSaving || creating;
+  const setNewSceneDraft = (draft: NewSceneDraft) => {
+    shotDrafts.newScene = draft;
+    shotDrafts.publish();
+  };
+  const updateNewSceneDraft = (patch: Partial<NewSceneDraft>) => {
+    setNewSceneDraft({ ...shotDrafts.newScene, ...patch });
+  };
   const canManage = Boolean(project && isProjectManager(project, actorId) && canWrite);
+  const canCreate = canManage && project?.status === 'active' && storyboard?.episode.status === 'active';
   const canReorder = !mineOnly && !ownerFilter && !statusFilter;
 
   const filters = useMemo(() => ({
@@ -122,7 +138,7 @@ function DramaStoryboardContent() {
     }
   }, [actorId, canWrite, episodeId, filters, projectId]);
 
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => { void reload(); }, [creationRevision, reload]);
 
   const uniqueMembers = useMemo(() => {
     const seen = new Set<number>();
@@ -143,26 +159,28 @@ function DramaStoryboardContent() {
 
   const handleAddScene = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!storyboard || !canManage || saving) return;
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
+    if (!storyboard || !canCreate || saving) return;
+    const submitted = shotDrafts.newScene;
+    if (!shotDrafts.beginCreate('scene')) return;
+    let created = false;
     setSaving(true);
     setActionError('');
     setNotice('');
     try {
       await createDramaScene(episodeId, {
-        scene_no: Number(form.get('scene_no')),
-        title: String(form.get('title') ?? ''),
-        location: String(form.get('location') ?? ''),
-        time_of_day: String(form.get('time_of_day') ?? 'unspecified') as DramaStoryboardScene['time_of_day'],
-        notes: String(form.get('notes') ?? ''),
+        scene_no: Number(submitted.sceneNo ?? nextSceneNumber),
+        title: submitted.title,
+        location: submitted.location,
+        time_of_day: submitted.timeOfDay,
+        notes: submitted.notes,
       });
-      formElement.reset();
+      created = true;
+      setNewSceneDraft(confirmNewSceneCreated(shotDrafts.newScene, submitted));
       setNotice('场次已创建。');
-      await reload();
     } catch (reason) {
       setActionError(reason instanceof Error ? reason.message : '创建场次失败');
     } finally {
+      shotDrafts.finishCreate('scene', created);
       setSaving(false);
     }
   };
@@ -171,7 +189,7 @@ function DramaStoryboardContent() {
     beforeShotId?: number | null; action: string; shotSize: string; cameraMove: string;
     dialogueSound: string; targetSeconds: number | null; ownerUserId: number | null;
   }): Promise<boolean> => {
-    if (!canManage || saving) return false;
+    if (!canManage || actionSaving) return false;
     setSaving(true);
     setActionError('');
     setNotice('');
@@ -187,7 +205,6 @@ function DramaStoryboardContent() {
         owner_user_id: input.ownerUserId,
       });
       setNotice(input.beforeShotId ? '新镜头已插入，原镜头编号和批注保持关联。' : '镜头已添加。');
-      await reload();
       return true;
     } catch (reason) {
       setActionError(reason instanceof Error ? reason.message : '添加镜头失败');
@@ -301,16 +318,18 @@ function DramaStoryboardContent() {
             </GlassPanel>
             {canManage && !canReorder ? <p className="text-sm text-studio-text-secondary">清除我的镜头、负责人和状态筛选后，可新增、插入或调整镜头顺序。</p> : null}
 
-            {canManage && project.status === 'active' && storyboard.episode.status === 'active' ? (
+            {canCreate || isNewSceneDraftDirty(newSceneDraft) ? (
               <GlassPanel className="p-4">
                 <h2 className="mb-3 text-base font-semibold text-studio-text-primary">新增场次</h2>
+                {!canCreate ? <p role="status" className="mb-3 text-sm text-studio-amber-contrast">当前不可新增场次，未提交内容已保留。可复制或清空草稿，恢复可编辑状态后可继续。</p> : null}
                 <form className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6 lg:items-end" onSubmit={(event) => void handleAddScene(event)}>
-                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">场次号<input key={nextSceneNumber ?? 'full'} className="xmt-field" type="number" name="scene_no" min="1" max="999" defaultValue={nextSceneNumber ?? ''} required /></label>
-                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">场次名称<input className="xmt-field" name="title" maxLength={160} required placeholder="例：老宅·夜·内" /></label>
-                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">地点<input className="xmt-field" name="location" maxLength={240} /></label>
-                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">日夜<select className="xmt-field" name="time_of_day"><option value="unspecified">未指定</option><option value="day">日</option><option value="night">夜</option><option value="dawn">晨</option><option value="dusk">暮</option></select></label>
-                  <label className="grid gap-1.5 text-sm text-studio-text-secondary lg:col-span-2">场次备注<input className="xmt-field" name="notes" maxLength={4000} /></label>
-                  <ActionButton type="submit" variant="primary" disabled={saving || nextSceneNumber === undefined}><Plus className="h-4 w-4" />创建场次</ActionButton>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">场次号<input className="xmt-field" type="number" name="scene_no" min="1" max="999" value={newSceneDraft.sceneNo ?? nextSceneNumber ?? ''} onChange={(event) => updateNewSceneDraft({ sceneNo: event.target.value })} readOnly={!canCreate || saving} required /></label>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">场次名称<input className="xmt-field" name="title" maxLength={160} value={newSceneDraft.title} onChange={(event) => updateNewSceneDraft({ title: event.target.value })} readOnly={!canCreate || saving} required placeholder="例：老宅·夜·内" /></label>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">地点<input className="xmt-field" name="location" maxLength={240} value={newSceneDraft.location} onChange={(event) => updateNewSceneDraft({ location: event.target.value })} readOnly={!canCreate || saving} /></label>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary">日夜<select className="xmt-field" name="time_of_day" value={newSceneDraft.timeOfDay} onChange={(event) => updateNewSceneDraft({ timeOfDay: event.target.value as NewSceneDraft['timeOfDay'] })} disabled={!canCreate || saving}><option value="unspecified">未指定</option><option value="day">日</option><option value="night">夜</option><option value="dawn">晨</option><option value="dusk">暮</option></select></label>
+                  <label className="grid gap-1.5 text-sm text-studio-text-secondary lg:col-span-2">场次备注<input className="xmt-field" name="notes" maxLength={4000} value={newSceneDraft.notes} onChange={(event) => updateNewSceneDraft({ notes: event.target.value })} readOnly={!canCreate || saving} /></label>
+                  <ActionButton type="submit" variant="primary" disabled={!canCreate || saving || nextSceneNumber === undefined}><Plus className="h-4 w-4" />创建场次</ActionButton>
+                  {isNewSceneDraftDirty(newSceneDraft) ? <ActionButton type="button" variant="ghost" disabled={saving} onClick={() => setNewSceneDraft(emptyNewSceneDraft())}>清空场次草稿</ActionButton> : null}
                 </form>
               </GlassPanel>
             ) : null}
@@ -355,13 +374,22 @@ function SceneBoard({
   members: DramaProjectDetail['members'];
   eligibleMembers: EligibleDramaMember[];
   saving: boolean;
-  shotDrafts: MutableRefObject<Map<number, ShotDraftState>>;
+  shotDrafts: DramaShotDraftCache;
   onAddShot: (scene: DramaStoryboardScene, input: { beforeShotId?: number | null; action: string; shotSize: string; cameraMove: string; dialogueSound: string; targetSeconds: number | null; ownerUserId: number | null }) => Promise<boolean>;
   onUpdateShot: (shot: DramaShot, patch: Partial<Pick<DramaShot, 'action' | 'shot_size' | 'camera_move' | 'dialogue_sound' | 'target_seconds' | 'owner_user_id' | 'status'>>) => Promise<DramaShot | null>;
   onBatchAssign: (scene: DramaStoryboardScene, shotIds: number[], ownerUserId: number | null) => Promise<void>;
   onMove: (scene: DramaStoryboardScene, shotId: number, direction: 'up' | 'down') => Promise<void>;
 }) {
-  const [insertBeforeId, setInsertBeforeId] = useState('');
+  const emptyDraft = useMemo(() => emptyNewShotDraft(), []);
+  const newShotDraft = useSyncExternalStore(shotDrafts.subscribe, () => shotDrafts.newShots.get(scene.id) ?? emptyDraft);
+  const setNewShotDraft = (draft: NewShotDraft) => {
+    shotDrafts.newShots.set(scene.id, draft);
+    shotDrafts.publish();
+  };
+  const updateNewShotDraft = (patch: Partial<NewShotDraft>) => {
+    setNewShotDraft({ ...(shotDrafts.newShots.get(scene.id) ?? newShotDraft), ...patch });
+  };
+  const canCreate = canManage && canReorder;
   const [selectedShotIds, setSelectedShotIds] = useState<number[]>([]);
   const [batchOwnerId, setBatchOwnerId] = useState('');
   const visibleSelectedShotIds = selectedShotIds.filter((id) => scene.shots.some((shot) => shot.id === id));
@@ -372,23 +400,29 @@ function SceneBoard({
     });
   }, [scene.shots]);
   const shotSeconds = scene.shots.reduce((total, shot) => total + (Number(shot.target_seconds) || 0), 0);
-  const handleCreate = (event: React.FormEvent<HTMLFormElement>) => {
+  const handleCreate = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const formElement = event.currentTarget;
-    const form = new FormData(formElement);
-    void onAddShot(scene, {
-      beforeShotId: insertBeforeId ? Number(insertBeforeId) : null,
-      action: String(form.get('action') ?? ''),
-      shotSize: String(form.get('shot_size') ?? ''),
-      cameraMove: String(form.get('camera_move') ?? ''),
-      dialogueSound: String(form.get('dialogue_sound') ?? ''),
-      targetSeconds: form.get('target_seconds') ? Number(form.get('target_seconds')) : null,
-      ownerUserId: form.get('owner_user_id') ? Number(form.get('owner_user_id')) : null,
-    }).then((created) => {
-      if (!created) return;
-      formElement.reset();
-      setInsertBeforeId('');
-    });
+    if (!canCreate || saving) return;
+    const submitted = shotDrafts.newShots.get(scene.id) ?? newShotDraft;
+    if (!shotDrafts.beginCreate(scene.id)) return;
+    let created = false;
+    try {
+      created = await onAddShot(scene, {
+        beforeShotId: submitted.insertBeforeId ? Number(submitted.insertBeforeId) : null,
+        action: submitted.action,
+        shotSize: submitted.shotSize,
+        cameraMove: submitted.cameraMove,
+        dialogueSound: submitted.dialogueSound,
+        targetSeconds: submitted.targetSeconds ? Number(submitted.targetSeconds) : null,
+        ownerUserId: submitted.ownerUserId ? Number(submitted.ownerUserId) : null,
+      });
+      if (created) {
+        const next = confirmNewShotCreated(shotDrafts.newShots.get(scene.id) ?? newShotDraft, submitted);
+        setNewShotDraft(next);
+      }
+    } finally {
+      shotDrafts.finishCreate(scene.id, created);
+    }
   };
 
   const toggleShot = (shotId: number, checked: boolean) => setSelectedShotIds((current) => (
@@ -429,18 +463,20 @@ function SceneBoard({
           />
         ))}
       </div>
-      {canManage && canReorder ? (
-        <details className="border-t border-studio-border-soft p-4">
+      {canCreate || newShotDraft.expanded || isNewShotDraftDirty(newShotDraft) ? (
+        <details className="border-t border-studio-border-soft p-4" open={newShotDraft.expanded} onToggle={(event) => updateNewShotDraft({ expanded: event.currentTarget.open })}>
           <summary className="cursor-pointer text-sm font-medium text-studio-primary">新增或插入镜头</summary>
+          {!canCreate ? <p role="status" className="mt-3 text-sm text-studio-amber-contrast">当前不可新增镜头，未提交内容已保留。可复制或清空草稿，恢复可编辑状态并清除筛选后可继续。</p> : null}
           <form className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4" onSubmit={handleCreate}>
-            <label className="grid gap-1.5 text-sm text-studio-text-secondary">插入位置<select className="xmt-field" value={insertBeforeId} onChange={(event) => setInsertBeforeId(event.target.value)}><option value="">追加到场次末尾</option>{scene.shots.map((shot) => <option key={shot.id} value={shot.id}>插入到镜 {shot.sort_order} 前（#{shot.id}）</option>)}</select></label>
-            <label className="grid gap-1.5 text-sm text-studio-text-secondary sm:col-span-2">画面动作<textarea className="xmt-field min-h-20" name="action" maxLength={6000} /></label>
-            <label className="grid gap-1.5 text-sm text-studio-text-secondary">景别<input className="xmt-field" name="shot_size" maxLength={80} placeholder="近景、全景…" /></label>
-            <label className="grid gap-1.5 text-sm text-studio-text-secondary">运镜<input className="xmt-field" name="camera_move" maxLength={240} placeholder="固定、推、摇…" /></label>
-            <label className="grid gap-1.5 text-sm text-studio-text-secondary">台词或声音<textarea className="xmt-field min-h-20" name="dialogue_sound" maxLength={4000} /></label>
-            <label className="grid gap-1.5 text-sm text-studio-text-secondary">目标时长（秒）<input className="xmt-field" type="number" name="target_seconds" min="0" max="3600" step="0.1" /></label>
-            <label className="grid gap-1.5 text-sm text-studio-text-secondary">负责人<select className="xmt-field" name="owner_user_id"><option value="">暂不指定</option>{members.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.username}</option>)}</select></label>
-            <ActionButton type="submit" variant="primary" disabled={saving}><Plus className="h-4 w-4" />添加镜头</ActionButton>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">插入位置<select className="xmt-field" value={newShotDraft.insertBeforeId} onChange={(event) => updateNewShotDraft({ insertBeforeId: event.target.value })} disabled={!canCreate || saving}><option value="">追加到场次末尾</option>{newShotDraft.insertBeforeId && !scene.shots.some((shot) => String(shot.id) === newShotDraft.insertBeforeId) ? <option value={newShotDraft.insertBeforeId}>镜头 #{newShotDraft.insertBeforeId}（待重新确认）</option> : null}{scene.shots.map((shot) => <option key={shot.id} value={shot.id}>插入到镜 {shot.sort_order} 前（#{shot.id}）</option>)}</select></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary sm:col-span-2">画面动作<textarea className="xmt-field min-h-20" name="action" maxLength={6000} value={newShotDraft.action} onChange={(event) => updateNewShotDraft({ action: event.target.value })} readOnly={!canCreate || saving} /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">景别<input className="xmt-field" name="shot_size" maxLength={80} placeholder="近景、全景…" value={newShotDraft.shotSize} onChange={(event) => updateNewShotDraft({ shotSize: event.target.value })} readOnly={!canCreate || saving} /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">运镜<input className="xmt-field" name="camera_move" maxLength={240} placeholder="固定、推、摇…" value={newShotDraft.cameraMove} onChange={(event) => updateNewShotDraft({ cameraMove: event.target.value })} readOnly={!canCreate || saving} /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">台词或声音<textarea className="xmt-field min-h-20" name="dialogue_sound" maxLength={4000} value={newShotDraft.dialogueSound} onChange={(event) => updateNewShotDraft({ dialogueSound: event.target.value })} readOnly={!canCreate || saving} /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">目标时长（秒）<input className="xmt-field" type="number" name="target_seconds" min="0" max="3600" step="0.1" value={newShotDraft.targetSeconds} onChange={(event) => updateNewShotDraft({ targetSeconds: event.target.value })} readOnly={!canCreate || saving} /></label>
+            <label className="grid gap-1.5 text-sm text-studio-text-secondary">负责人<select className="xmt-field" name="owner_user_id" value={newShotDraft.ownerUserId} onChange={(event) => updateNewShotDraft({ ownerUserId: event.target.value })} disabled={!canCreate || saving}><option value="">暂不指定</option>{newShotDraft.ownerUserId && !members.some((member) => String(member.user_id) === newShotDraft.ownerUserId) ? <option value={newShotDraft.ownerUserId}>成员 #{newShotDraft.ownerUserId}（待重新确认）</option> : null}{members.map((member) => <option key={member.user_id} value={member.user_id}>{member.name || member.username}</option>)}</select></label>
+            <ActionButton type="submit" variant="primary" disabled={!canCreate || saving}><Plus className="h-4 w-4" />添加镜头</ActionButton>
+            {isNewShotDraftDirty(newShotDraft) ? <ActionButton type="button" variant="ghost" disabled={saving} onClick={() => setNewShotDraft({ ...emptyNewShotDraft(), expanded: newShotDraft.expanded })}>清空镜头草稿</ActionButton> : null}
           </form>
         </details>
       ) : null}

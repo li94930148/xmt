@@ -660,6 +660,8 @@ CI 仅保留网页端快速检查和核心安全测试，另由真实 API 浏览
 
 短剧项目与分镜的真实 HTTP 回归、剧目基础迁移和分镜迁移约束已纳入统一 Vitest 与核心 CI。可分别运行 `npm run test:drama-projects-http`、`npm run test:drama-foundation-migration`、`npm run test:drama-storyboard-migration`；它们使用临时数据库，不依赖生产资料。
 
+真实 API 浏览器冒烟同时覆盖桌面审核指派和 390 像素手机审核。手机场景分别验证留空保留现任负责人、明确改派负责人，并在服务端读回及刷新后核对结果。
+
 分支保护禁止直推 `main`；变更必须通过 PR，并等待上述 2 项检查通过后合并。
 
 查询指定提交的 CI 结论：

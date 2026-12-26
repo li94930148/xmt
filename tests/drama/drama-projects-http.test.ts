@@ -5,7 +5,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
-import { test } from 'node:test';
+import { test } from 'vitest';
+import * as XLSX from 'xlsx';
 import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
 test('drama projects keep episode scope and approved script snapshots isolated over real HTTP', async () => withSanitizedTestEnvironment(async () => {
@@ -313,13 +314,14 @@ test('drama projects keep episode scope and approved script snapshots isolated o
     assert.ok(sceneId > 0);
     let layoutRevision = Number(scene.layout_revision);
     const shots: Array<Record<string, unknown>> = [];
+    const multilineDialogue = '甲："别走,等等"\n乙：好。';
     for (let index = 1; index <= 60; index += 1) {
       const shotResponse = await fetch(`${base}/scenes/${sceneId}/shots`, {
         method: 'POST', headers: headers(director.id),
         body: JSON.stringify({
           expected_layout_revision: layoutRevision,
           action: `第 ${index} 镜`, shot_size: index % 2 ? '中景' : '近景',
-          camera_move: '固定', dialogue_sound: `台词 ${index}`, target_seconds: 5, owner_user_id: writerId,
+          camera_move: '固定', dialogue_sound: index === 2 ? multilineDialogue : `台词 ${index}`, target_seconds: 5, owner_user_id: writerId,
         }),
       });
       assert.equal(shotResponse.status, 201, `shot ${index} should be created at the current layout revision`);
@@ -458,14 +460,20 @@ test('drama projects keep episode scope and approved script snapshots isolated o
     const csvBytes = new Uint8Array(await csvResponse.arrayBuffer());
     assert.deepEqual(Array.from(csvBytes.slice(0, 3)), [0xef, 0xbb, 0xbf], 'CSV is UTF-8 with BOM');
     const csv = new TextDecoder().decode(csvBytes.slice(3));
-    assert.ok(csv.includes('\r\n') && !csv.replaceAll('\r\n', '').includes('\n'), 'CSV uses CRLF rows');
+    assert.ok(csv.endsWith('\r\n'), 'CSV records end with CRLF while quoted cells may retain their own newlines');
     assert.ok(csv.includes("'=1+1"), 'CSV neutralizes spreadsheet formulas');
-    const csvRows = csv.trimEnd().split('\r\n');
+    const workbook = XLSX.read(csv, { type: 'string', raw: true });
+    const sheet = workbook.Sheets[workbook.SheetNames[0] ?? ''];
+    assert.ok(sheet, 'the CSV opens as a worksheet');
+    const csvRows = XLSX.utils.sheet_to_json<Array<string | number>>(sheet, { header: 1, raw: true, defval: '' });
     assert.equal(csvRows.length, 63, 'CSV includes 61 ordered shots and a total-duration row');
-    assert.ok(csvRows[12]?.startsWith('"1","1","12"'), 'CSV export order reflects the inserted display number');
-    assert.equal(csvRows[12]?.split(',').at(-1), `"${insertedShotId}"`, 'CSV identifies the inserted shot by its stable ID');
-    assert.ok(csvRows.at(-1)?.startsWith('"总时长"') && csvRows.at(-1)?.includes(',"305"'),
-      'CSV total duration equals 61 shots at five seconds each');
+    assert.ok(csvRows.every((row) => row.length === 11), 'commas and embedded newlines do not create extra rows or columns');
+    assert.deepEqual(csvRows[12]?.slice(0, 3).map(Number), [1, 1, 12], 'CSV export order reflects the inserted display number');
+    assert.equal(Number(csvRows[12]?.at(-1)), insertedShotId, 'CSV identifies the inserted shot by its stable ID');
+    const exportedDialogue = csvRows.find((row) => Number(row.at(-1)) === Number(shots[1]!.id));
+    assert.equal(exportedDialogue?.[6], multilineDialogue, 'Chinese text, quotes, commas, and dialogue newlines survive worksheet import');
+    assert.equal(csvRows.at(-1)?.[0], '总时长');
+    assert.equal(Number(csvRows.at(-1)?.[7]), 305, 'CSV total duration equals 61 shots at five seconds each');
 
     const additionalSceneResponse = await fetch(`${base}/episodes/${firstEpisode}/scenes`, {
       method: 'POST', headers: headers(director.id), body: JSON.stringify({ scene_no: 7, title: '山路' }),

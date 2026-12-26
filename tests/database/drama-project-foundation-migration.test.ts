@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createClient } from '@libsql/client';
-import { test } from 'node:test';
+import { test } from 'vitest';
 import { dramaProjectFoundationMigration } from '../../api/database/migrations/071_drama_project_foundation.js';
 import { migrationPolicies } from '../../api/database/migrations/policy.js';
 import { assessMigrationReadiness } from '../../api/modules/ops/migration-readiness-decision.js';

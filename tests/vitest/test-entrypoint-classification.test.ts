@@ -50,7 +50,7 @@ test('all test and smoke commands have exactly one verified execution classifica
   expect(result.errors).toEqual([]);
   expect(result.summary.testScripts).toBe(333);
   expect(result.summary.smokeScripts).toBe(30);
-  expect(result.summary.categoryCounts['vitest-core']).toBe(257);
+  expect(result.summary.categoryCounts['vitest-core']).toBe(260);
   expect(result.summary.categoryCounts.browser).toBe(65);
   expect(result.summary.categoryCounts.smoke).toBe(30);
 });

@@ -644,9 +644,15 @@ async function verifyDramaProjectBrowser(
   await memberProjectLink.click();
   await memberPage.getByRole('heading', { name: '第 1 集 · 第一集', exact: true }).waitFor({ state: 'visible' });
   assert.equal(await memberPage.getByRole('button', { name: '添加分工', exact: true }).count(), 0, 'Writer can read the project but cannot edit project membership');
-  assert.equal(await memberPage.getByRole('button', { name: '保存不可变定稿', exact: true }).count(), 0, 'Writer cannot finalize project scripts');
   await memberPage.getByRole('button', { name: '查看定稿', exact: true }).click();
   await memberPage.getByText('# CI-S1 已审核剧集稿正文', { exact: true }).waitFor({ state: 'visible' });
+  await memberPage.getByLabel('选择已通过的创作稿作为定稿来源').selectOption(String(seeds.dramaProductionId));
+  const writerFinalizationPromise = memberPage.waitForResponse((response) => (
+    new URL(response.url()).pathname === `/api/drama/episodes/${episode.id}/final-snapshots` && response.request().method() === 'POST'
+  ));
+  await memberPage.getByRole('button', { name: '保存不可变定稿', exact: true }).click();
+  assert.equal((await writerFinalizationPromise).status(), 200, 'Project writer can finalize an approved episode script at the mobile viewport');
+  await memberPage.getByText('第 1 集定稿快照已保存。', { exact: true }).waitFor({ state: 'visible' });
   await memberPage.setViewportSize({ width: 1_440, height: 1_000 });
 }
 

@@ -83,6 +83,14 @@ async function isProjectManagerInTransaction(tx: Pick<TransactionContext, 'query
   return Boolean(manager);
 }
 
+async function canCaptureProjectScriptInTransaction(tx: Pick<TransactionContext, 'queryOne'>, projectId: number, userId: number) {
+  if (await isProjectManagerInTransaction(tx, projectId, userId)) return true;
+  return Boolean(await tx.queryOne(
+    "SELECT 1 FROM drama_project_members WHERE project_id=? AND user_id=? AND project_role='writer'",
+    [projectId, userId],
+  ));
+}
+
 router.get('/projects', authenticate, requirePermission('production:view'), async (req, res) => {
   const page = pagination(req.query);
   if (!page) return sendCompatibleApiError(res, '分页参数无效', 400, 'VALIDATION_ERROR');
@@ -495,15 +503,15 @@ router.post('/episodes/:episodeId/final-snapshots', authenticate, requireAllPerm
   if (!episodeId || !productionId) return sendCompatibleApiError(res, '剧集或创作记录编号无效', 400, 'VALIDATION_ERROR');
   try {
     const result = await runInTransaction(async (tx) => {
-      const episode = await tx.queryOne<{ id: number; project_id: number; topic_id: number; title: string }>(
-        `SELECT e.id,e.project_id,e.topic_id,e.title FROM drama_episodes e
+      const episode = await tx.queryOne<{ id: number; project_id: number; topic_id: number; title: string; status: string }>(
+        `SELECT e.id,e.project_id,e.topic_id,e.title,e.status FROM drama_episodes e
          WHERE e.id=? AND EXISTS (SELECT 1 FROM drama_project_members m WHERE m.project_id=e.project_id AND m.user_id=?)`,
         [episodeId, req.user!.id],
       );
       if (!episode) return { kind: 'missing' as const };
       const project = await tx.queryOne<{ status: string }>('SELECT status FROM drama_projects WHERE id=?', [episode.project_id]);
-      if (project?.status !== 'active') return { kind: 'archived' as const };
-      if (!await isProjectManagerInTransaction(tx, Number(episode.project_id), req.user!.id)) return { kind: 'forbidden' as const };
+      if (project?.status !== 'active' || episode.status !== 'active') return { kind: 'archived' as const };
+      if (!await canCaptureProjectScriptInTransaction(tx, Number(episode.project_id), req.user!.id)) return { kind: 'forbidden' as const };
       const source = await tx.queryOne<{
         id: number; topic_id: number; version: string | null; status: string; content: string | null;
         content_markdown: string | null; content_json: string | null; topic_title: string;
@@ -539,8 +547,8 @@ router.post('/episodes/:episodeId/final-snapshots', authenticate, requireAllPerm
       return { kind: 'ok' as const, snapshot };
     });
     if (result.kind === 'missing') return sendCompatibleApiError(res, '剧集不存在或当前账号不是项目成员', 404, 'RESOURCE_NOT_FOUND');
-    if (result.kind === 'archived') return sendCompatibleApiError(res, '已归档剧目不能新增定稿', 409, 'CONFLICT');
-    if (result.kind === 'forbidden') return sendCompatibleApiError(res, '仅剧目负责人或导演可保存定稿', 403, 'PERMISSION_DENIED');
+    if (result.kind === 'archived') return sendCompatibleApiError(res, '已归档的剧目或剧集不能新增定稿', 409, 'CONFLICT');
+    if (result.kind === 'forbidden') return sendCompatibleApiError(res, '仅剧目负责人、导演或编剧可保存定稿', 403, 'PERMISSION_DENIED');
     if (result.kind === 'source_unavailable') return sendCompatibleApiError(res, '只能将已审核通过的创作稿定为当前剧集稿件', 409, 'CONFLICT');
     if (result.kind === 'source_mismatch') return sendCompatibleApiError(res, '创作稿关联的选题与当前剧集不一致', 409, 'CONFLICT');
     if (result.kind === 'source_forbidden') return sendCompatibleApiError(res, '当前账号无权读取该创作稿', 403, 'PERMISSION_DENIED');

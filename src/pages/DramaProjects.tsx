@@ -173,6 +173,8 @@ export default function DramaProjects() {
 
   const manager = Boolean(project && canManageProject(project, actorId));
   const canManage = Boolean(canWrite && manager && project?.status === 'active');
+  const canFinalize = Boolean(project && canWrite && project.status === 'active'
+    && (manager || projectRoleForMember(project, actorId).includes('writer')));
   const projectPages = Math.max(1, Math.ceil(projectTotal / 50));
   const selectedTopic = useMemo(() => topicResults.find((topic) => String(topic.id) === episodeTopicId), [episodeTopicId, topicResults]);
 
@@ -407,6 +409,7 @@ export default function DramaProjects() {
                   episode={episode}
                   members={project.members}
                   canManage={canManage}
+                  canFinalize={canFinalize && episode.status === 'active'}
                   onOpenStoryboard={() => navigate(`/drama/${project.id}/episodes/${episode.id}/storyboard`)}
                   onUpdate={async (patch) => {
                     setSaving(true);
@@ -431,6 +434,7 @@ function DramaEpisodeCard({
   episode,
   members,
   canManage,
+  canFinalize,
   onOpenStoryboard,
   onUpdate,
   onError,
@@ -439,6 +443,7 @@ function DramaEpisodeCard({
   episode: DramaEpisode;
   members: DramaProjectMember[];
   canManage: boolean;
+  canFinalize: boolean;
   onOpenStoryboard: () => void;
   onUpdate: (patch: Partial<Pick<DramaEpisode, 'owner_user_id' | 'status'>>) => Promise<void>;
   onError: (message: string) => void;
@@ -462,7 +467,7 @@ function DramaEpisodeCard({
     setError('');
     void Promise.all([
       getDramaEpisodeSnapshots(episode.id),
-      getProduction({ topic_id: episode.topic_id }),
+      canFinalize ? getProduction({ topic_id: episode.topic_id }) : Promise.resolve([]),
     ]).then(([nextSnapshots, nextSources]) => {
       if (!active) return;
       setSnapshots(nextSnapshots);
@@ -471,10 +476,10 @@ function DramaEpisodeCard({
       if (active) setError(reason instanceof Error ? reason.message : '读取定稿稿件失败');
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [episode.id, episode.topic_id, expanded]);
+  }, [canFinalize, episode.id, episode.topic_id, expanded]);
 
   const captureSnapshot = async () => {
-    if (!selectedSourceId || saving) return;
+    if (!canFinalize || !selectedSourceId || saving) return;
     setSaving(true);
     setError('');
     try {
@@ -518,7 +523,7 @@ function DramaEpisodeCard({
       {expanded ? (
         <div className="border-t border-studio-border-soft bg-studio-surface-soft p-5">
           {error ? <p role="alert" className="mb-3 rounded-lg border border-studio-coral/30 bg-studio-coral/10 p-3 text-sm text-studio-coral-contrast">{error}</p> : null}
-          {canManage ? (
+          {canFinalize ? (
             <div className="mb-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
               <label className="grid gap-1.5 text-sm font-medium text-studio-text-secondary">选择已通过的创作稿作为定稿来源
                 <select className="xmt-field" value={selectedSourceId} onChange={(event) => setSelectedSourceId(event.target.value)}>

@@ -268,3 +268,9 @@ v1 错误响应统一为：
 
 - `GET /api/drama/episodes/{id}/storyboard` 在项目成员权限校验后返回可选字段 `scene_options`，包含本集全部场次的 `id`、`scene_no`、`title`。
 - `scenes` 和 `total_shots` 继续遵循场次、负责人和状态筛选。
+
+### 短剧定稿保存（Legacy）
+
+- `POST /api/drama/episodes/{id}/final-snapshots` 同时要求 `production:view`、`production:update`，以及当前剧目的制片/导演/编剧分工或项目创建人身份。美术、后期分工本身不授予定稿权，项目分工不扩大原稿的记录访问范围。
+- 在事务内检查剧目与剧集均为 `active`，来源必须已审核通过、属于本集关联选题且当前账号可读取。归档、未通过审核或来源不匹配返回 `409`，权限不足返回 `403`，非项目成员返回 `404`。
+- 快照固定正文、Markdown、JSON、来源与保存人。相同内容重复提交返回已有快照，不覆盖原保存人或正文。快照追加保存，不改变源稿状态，不授予成员管理、分集管理或镜头排序权限。

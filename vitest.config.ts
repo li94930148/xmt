@@ -7,6 +7,9 @@ export default defineConfig({
     include: [
       "tests/auth/role-guard-refresh.test.tsx",
       "tests/drama/shot-draft.test.ts",
+      "tests/drama/drama-projects-http.test.ts",
+      "tests/database/drama-project-foundation-migration.test.ts",
+      "tests/database/drama-storyboard-migration.test.ts",
       "tests/platform/platform-labels.test.ts",
       "tests/collaboration/collaborator-colors.test.ts",
       "tests/features/reactbits-appearance-defaults.test.ts",

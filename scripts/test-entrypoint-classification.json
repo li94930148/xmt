@@ -7,14 +7,14 @@
         "namePrefix": "test:",
         "commandPrefix": "vitest run --config vitest.config.ts"
       },
-      "expectedCount": 257,
+      "expectedCount": 260,
       "category": "vitest-core",
       "execution": {
         "mode": "workflow",
         "job": "core-security-contract",
         "via": "test:coverage"
       },
-      "expectedNameSetSha256": "536e166bab6fb2ea94e74b1b1b4e8fe423d6ddeb7fe2f76813de53e1cf26261c"
+      "expectedNameSetSha256": "84af08203c329e7da6dcc5267448da18dd71efc32d7631ffa55056c70c579659"
     },
     {
       "id": "browser-specs",
@@ -173,45 +173,6 @@
         "requires": [
           "Sanitized Creator Agent network.json capture",
           "No live account or service is required"
-        ]
-      }
-    },
-    {
-      "name": "test:drama-foundation-migration",
-      "category": "integration",
-      "execution": {
-        "mode": "manual",
-        "owner": "developer",
-        "reason": "Standalone migration contract uses an in-memory SQLite database and is not included in the shared Vitest runner.",
-        "requires": [
-          "Node TSX runtime",
-          "SQLite-compatible libsql client"
-        ]
-      }
-    },
-    {
-      "name": "test:drama-projects-http",
-      "category": "integration",
-      "execution": {
-        "mode": "manual",
-        "owner": "developer",
-        "reason": "Real HTTP contract uses a temporary SQLite database and a 127.0.0.1 server; it is isolated from production services.",
-        "requires": [
-          "Node TSX runtime",
-          "Loopback binding and writable temporary directory"
-        ]
-      }
-    },
-    {
-      "name": "test:drama-storyboard-migration",
-      "category": "integration",
-      "execution": {
-        "mode": "manual",
-        "owner": "developer",
-        "reason": "Standalone migration contract uses an in-memory SQLite-compatible database and is not included in the shared Vitest runner.",
-        "requires": [
-          "Node TSX runtime",
-          "SQLite-compatible libsql client"
         ]
       }
     },

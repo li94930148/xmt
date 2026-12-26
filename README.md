@@ -654,9 +654,11 @@ npm run lint
 | 检查 | 内容 |
 |------|------|
 | `fast-gate` | `npm ci` · 入口完整性 · `npm audit --omit=dev --audit-level=high` · 版本一致性 · `npm run lint` · `npm run check` · `npm run build` |
-| `core-security-contract` | Auth / RBAC / Socket / Origin / 错误脱敏 / 手机浏览器 / 运维备份与迁移等契约与安全回归 |
+| `core-security-contract` | Auth / RBAC / Socket / Origin / 错误脱敏 / 手机浏览器 / 短剧项目与分镜 / 运维备份与迁移等契约与安全回归 |
 
 CI 仅保留网页端快速检查和核心安全测试，另由真实 API 浏览器工作流验证桌面及窄屏行为。客户端和采集器构建任务已移除。
+
+短剧项目与分镜的真实 HTTP 回归、剧目基础迁移和分镜迁移约束已纳入统一 Vitest 与核心 CI。可分别运行 `npm run test:drama-projects-http`、`npm run test:drama-foundation-migration`、`npm run test:drama-storyboard-migration`；它们使用临时数据库，不依赖生产资料。
 
 分支保护禁止直推 `main`；变更必须通过 PR，并等待上述 2 项检查通过后合并。
 

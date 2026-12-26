@@ -12,23 +12,6 @@ node_modules
 coverage/
 dist
 dist-ssr
-agent/release*/
-agent/.collector-runtime-build/
-agent/.package-metadata/
-agent/data/
-agent/profiles/
-agent/browser-cache/
-agent/diagnostics/
-agent/downloads/
-agent/dist-desktop/
-agent/dist-renderer/
-collector/.venv*/
-collector/**/__pycache__/
-collector/.pytest_cache/
-collector/.mypy_cache/
-collector/.ruff_cache/
-agent/**/*response*.json
-agent/**/*network*.json
 playwright-report/
 test-results/
 .playwright/
@@ -56,7 +39,12 @@ test-results/
 # HTTPS certificates
 certs/
 
-# Android release-signing material (must be supplied outside the repository)
+# Legacy client artifacts must not be reintroduced
+agent/
+android/
+collector/
+
+# Private signing material
 *.jks
 *.keystore
 *.p12

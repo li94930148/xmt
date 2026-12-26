@@ -370,7 +370,6 @@ test('Recovery status cache client contracts', async () => {
       { status: 'conflict' },
     );
     assert.deepEqual(await calendar.getCalendarEventCreateStatus('calendar-create-key'), { status: 'missing' });
-    assert.equal((await creatorCenter.getCreatorAgentBindingCodeRecovery('account-7', 'agent-binding-key')).status, 'not_found');
     await creatorCenter.getCreatorReports();
     assert.deepEqual(await achievementsApi.getAchievements(), [{ id: 9, name: '标准成就' }]);
     await achievementsApi.getMyAchievements();
@@ -423,7 +422,6 @@ test('Recovery status cache client contracts', async () => {
       '/api/report-summaries/monthly/requests/monthly-summary-processed-key',
       '/api/report-summaries/monthly/requests/monthly-summary-conflict-key',
       '/api/calendar/create-request/calendar-create-key',
-      '/api/creator-agent/binding-codes/requests/agent-binding-key',
       '/api/creator-agent/reports',
       '/api/achievements',
       '/api/achievements/me',

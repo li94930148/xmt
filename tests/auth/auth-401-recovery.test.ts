@@ -12,7 +12,7 @@ test('401 recovery contracts', async () => {
   const { createApiFetchInterceptor } = await import('../../src/utils/apiInterceptor.js');
   const origin = 'https://xmt.test';
   const baseDependencies = (overrides: Partial<Parameters<typeof createApiFetchInterceptor>[1]> = {}) => ({
-    native: () => false, apiBaseUrl: () => 'https://xmt.test/api', refreshWeb: async () => null, refreshNative: async () => null,
+    refreshWeb: async () => null,
     updateAccessToken: () => undefined, expireSession: () => undefined, origin, ...overrides,
   });
 
@@ -30,16 +30,6 @@ test('401 recovery contracts', async () => {
   assert.deepEqual(webResponses.map((response) => response.status), [200, 200, 200, 200]);
   assert.equal(refreshCalls, 1);
   assert.equal(webRequests.filter((request) => request.headers.get('authorization') === 'Bearer new-web-token').length, 4);
-
-  // Native Legacy recovery uses its supplied refresh runtime and the new Bearer token.
-  let nativeRefreshCalls = 0;
-  const nativeRequests: Request[] = [];
-  const nativeInterceptor = createApiFetchInterceptor(async (request) => {
-    const actual = request as Request; nativeRequests.push(actual.clone());
-    return actual.headers.get('authorization') === 'Bearer native-new' ? new Response('ok', { status: 200 }) : new Response('', { status: 401 });
-  }, baseDependencies({ native: () => true, refreshNative: async () => { nativeRefreshCalls += 1; return 'native-new'; } }));
-  assert.equal((await nativeInterceptor(`${origin}/api/topics`, { headers: { Authorization: 'Bearer old' } })).status, 200);
-  assert.equal(nativeRefreshCalls, 1);
 
   // A wrong current password is an authentication business rejection, not an expired session.
   let passwordRejectionRefreshes = 0; let passwordRejectionExpiries = 0;
@@ -99,13 +89,6 @@ test('401 recovery contracts', async () => {
   assert.equal(hostileRefreshes, 0); assert.equal(hostileUpdates, 0); assert.equal(hostileExpires, 0);
   assert.ok(hostileRequests.every((request) => request.headers.get('authorization') !== 'Bearer fresh-token' && request.headers.get('authorization') !== 'Bearer new-web-token'));
 
-  const nativeOrigin = 'https://lanyaomedia.com'; const nativeHostileRequests: Request[] = []; let nativeHostileRefreshes = 0;
-  const hostileNative = createApiFetchInterceptor(async (request) => { nativeHostileRequests.push((request as Request).clone()); return new Response('', { status: 401 }); }, baseDependencies({ native: () => true, apiBaseUrl: () => `${nativeOrigin}/api`, refreshNative: async () => { nativeHostileRefreshes += 1; return 'native-fresh'; } }));
-  for (const url of ['https://lanyaomedia.com.evil/api/topics', 'https://lanyaomedia.com:444/api/topics', 'http://lanyaomedia.com/api/topics']) await hostileNative(url);
-  assert.equal(nativeHostileRefreshes, 0);
-  assert.ok(nativeHostileRequests.every((request) => request.headers.get('authorization') !== 'Bearer native-fresh'));
-  const nativeExact = createApiFetchInterceptor(async (request) => (request as Request).headers.get('authorization') === 'Bearer native-fresh' ? new Response('ok') : new Response('', { status: 401 }), baseDependencies({ native: () => true, apiBaseUrl: () => `${nativeOrigin}/api`, refreshNative: async () => 'native-fresh' }));
-  assert.equal((await nativeExact(`${nativeOrigin}/api/topics`)).status, 200);
   console.log('Auth 401 recovery behavior tests passed');
 
 }, 60_000);

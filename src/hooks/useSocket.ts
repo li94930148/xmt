@@ -6,7 +6,7 @@ import { buildMessageDesktopNotification, type MessageNotificationGroup } from '
 import { SocketCoordinator, createRuntimeTokenProvider, readSocketCoordinatorEnabled, SocketTabCoordinator } from '../auth/socket';
 import { SocketClientLifecycleDiagnostics } from '../observability/socket-client-lifecycle';
 import { emitClientLog, normalizeSocketDisconnectReason, safeClientErrorClass } from '../observability/client-logger';
-import { getSocketBaseUrl, isNative } from '@/platform/runtime';
+import { getSocketBaseUrl } from '@/platform/runtime';
 
 let globalSocket: Socket | null = null;
 let globalUserId: number | null = null;
@@ -84,7 +84,7 @@ export function useSocket() {
         const runtime = window.__xmtAuthRuntime;
         const nextSocket = io(getSocketBaseUrl(), {
           path: '/socket.io',
-          // Native networks can block a websocket upgrade. Keep polling as a secure fallback.
+          // Keep polling available when a websocket upgrade is unavailable.
           transports: ['polling', 'websocket'],
           upgrade: true,
           withCredentials: true,
@@ -93,9 +93,7 @@ export function useSocket() {
           reconnectionDelay: 1000,
           auth: {
             token,
-            // Android credentials always come from Mobile Auth v1. Explicitly state
-            // the protocol so the server never attempts legacy JWT verification.
-            mode: isNative() ? 'v1-mobile' : authMode === 'v1-web' ? 'v1-web' : 'legacy',
+            mode: authMode === 'v1-web' ? 'v1-web' : 'legacy',
           },
           autoConnect: !coordinatorEnabled || !runtime,
         });
@@ -163,7 +161,6 @@ export function useSocket() {
         const onNetworkStatus = (event: Event) => {
           const online = (event as CustomEvent<{ connected?: boolean }>).detail?.connected;
           if (online && !nextSocket.connected) nextSocket.connect();
-          if (online === false && isNative()) nextSocket.disconnect();
         };
         const onResume = () => {
           if (!nextSocket.connected) nextSocket.connect();
@@ -193,7 +190,7 @@ export function useSocket() {
         if (cancelled) return;
         emitClientLog({ event: 'socket.transport_load_failed', level: 'warn', fields: { errorClass: safeClientErrorClass(error) } });
       });
-    }, isNative() ? 0 : WEB_SOCKET_START_DELAY_MS);
+    }, WEB_SOCKET_START_DELAY_MS);
 
     return () => {
       cancelled = true;

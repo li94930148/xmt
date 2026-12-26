@@ -23,7 +23,9 @@ test('every core CI test command is covered by the unified Vitest runner', () =>
   };
   const workflow = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
   const start = workflow.indexOf('  core-security-contract:');
-  const end = workflow.indexOf('\n  android-debug-apk:', start);
+  const rest = workflow.slice(start + '  core-security-contract:'.length);
+  const nextJob = /^[ ]{2}[A-Za-z0-9_-]+:\s*$/m.exec(rest);
+  const end = nextJob ? start + '  core-security-contract:'.length + nextJob.index : workflow.length;
   expect(start).toBeGreaterThanOrEqual(0);
   expect(end).toBeGreaterThan(start);
 

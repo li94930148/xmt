@@ -19,7 +19,6 @@ import { useAuthStore } from '@/store';
 import { useNetworkState } from '@/platform/network';
 import { usePermission } from '@/hooks/usePermission';
 import { useRouteNavigationGuard, type RouteNavigationAttempt } from '@/hooks/useRouteNavigationGuard';
-import { isWeb } from '@/platform/runtime';
 import AccessDeniedState from '@/components/AccessDeniedState';
 import { getUserFacingErrorMessage } from '@/lib/userFacingError';
 import {
@@ -992,7 +991,7 @@ export default function MobileProductionEditor() {
       {production && routeDataReady ? (
       <ProductionOriginPanel sourceType={production.origin_source_type} sourceSnapshot={production.origin_source_content_snapshot} sourceOutlineVersion={production.origin_source_outline_version} sourceTopicId={production.origin_source_topic_id} />
       ) : null}
-      {isWeb() && historicalVersion && routeDataReady ? (
+      {historicalVersion && routeDataReady ? (
         <ProductionMaterialHistorySnapshot
           version={displayedVersion}
           snapshotHtml={historicalVersion.material_draft_snapshot_html}

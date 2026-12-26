@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { Bell, Menu, Moon, Search, Settings, Sun, User, LogOut, ChevronRight } from 'lucide-react';
-import { getMe, getPublicSystemSettings, getUnreadCount, registerMobileDevice } from '../api';
+import { getMe, getPublicSystemSettings, getUnreadCount } from '../api';
 import { emitClientLog, safeClientErrorClass } from '../observability/client-logger';
 import { useAuthStore, useAppStore, useMessageStore } from '../store';
 import { buildBreadcrumbs } from '../config/navigation';
@@ -16,10 +16,6 @@ import AnimatedPage from './studio/AnimatedPage';
 import AppShell from './studio/AppShell';
 import Topbar from './studio/Topbar';
 import { MobileShell } from '@/components/mobile/MobileShell';
-import { isAndroid } from '@/platform/runtime';
-import { nativeRefreshCredentials, nativeUserProfile } from '@/auth/native/secure-credentials';
-import { Capacitor } from '@capacitor/core';
-import { StatusBar, Style } from '@capacitor/status-bar';
 import LoadingState from './common/LoadingState';
 import PermissionSyncNotice from './PermissionSyncNotice';
 import AppNotifications from './AppNotifications';
@@ -63,7 +59,7 @@ function Breadcrumbs() {
   );
 }
 
-export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: boolean }) {
+export default function Layout({ mobileLayout = false }: { mobileLayout?: boolean }) {
   const [loading, setLoading] = useState(true);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
@@ -117,7 +113,7 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
 
   const unreadCount = useMessageStore((state) => state.unreadCount);
   const setUnreadCount = useMessageStore((state) => state.setUnreadCount);
-  const [realtimeEnabled, setRealtimeEnabled] = useState(() => isAndroid());
+  const [realtimeEnabled, setRealtimeEnabled] = useState(false);
 
   useEffect(() => {
     if (realtimeEnabled || loading) return;
@@ -126,28 +122,6 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
     const timer = window.setTimeout(() => setRealtimeEnabled(true), WEB_REALTIME_CONNECT_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, [loading, realtimeEnabled]);
-
-  useEffect(() => {
-    if (!isAndroid() || !token) return;
-    void registerMobileDevice().catch((error) => emitClientLog({
-      event: 'runtime.mobile_device_register_failed',
-      level: 'warn',
-      fields: { errorClass: safeClientErrorClass(error) },
-    }));
-  }, [token]);
-
-  // The global transport redirects after a 401. Native refresh credentials are
-  // intentionally outside WebView storage, so clear them explicitly on the same
-  // event to prevent a revoked session from being retried after the next launch.
-  useEffect(() => {
-    if (!isAndroid()) return;
-    const clearNativeSession = () => {
-      void nativeRefreshCredentials.clear().catch(() => undefined);
-      nativeUserProfile.clear();
-    };
-    window.addEventListener('xmt-auth-expired', clearNativeSession);
-    return () => window.removeEventListener('xmt-auth-expired', clearNativeSession);
-  }, []);
 
   useKeyboardShortcuts({
     onCommandPalette: useCallback(() => setShowCmdPalette((value) => !value), []),
@@ -168,15 +142,6 @@ export default function Layout({ mobileLayout = isAndroid() }: { mobileLayout?: 
     // use rem units and must not scale with the user's body-text preference.
     document.documentElement.style.fontSize = '';
   }, [fontSize]);
-
-  // Keep Android system bars readable as the shared XMT theme changes. This
-  // remains a real-native-only effect so browser and Android UI preview modes
-  // never attempt to call a Capacitor plugin.
-  useEffect(() => {
-    if (!Capacitor.isNativePlatform()) return;
-    void StatusBar.setStyle({ style: theme === 'dark' ? Style.Light : Style.Dark });
-    void StatusBar.setBackgroundColor({ color: theme === 'dark' ? '#080B12' : '#F4F6FA' });
-  }, [theme]);
 
   useEffect(() => {
     let cancelled = false;

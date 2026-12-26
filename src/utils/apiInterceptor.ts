@@ -1,7 +1,5 @@
 /** Legacy API 401 recovery. V1 api-client owns its own refresh flow. */
-import { refreshNativeSession } from '@/auth/native/native-auth-runtime';
 import { webAuthRuntime } from '@/auth/web/web-auth-runtime';
-import { getApiBaseUrl, isNative } from '@/platform/runtime';
 import { useAuthStore } from '@/store';
 import { emitClientLog } from '@/observability/client-logger';
 
@@ -9,10 +7,7 @@ type FetchInput = Parameters<typeof fetch>[0];
 type FetchInit = Parameters<typeof fetch>[1];
 
 export type ApiInterceptorDependencies = {
-  native: () => boolean;
-  apiBaseUrl: () => string;
   refreshWeb: () => Promise<string | null>;
-  refreshNative: () => Promise<string | null>;
   updateAccessToken: (token: string) => void;
   expireSession: () => void;
   origin: string;
@@ -20,10 +15,7 @@ export type ApiInterceptorDependencies = {
 
 function productionDependencies(): ApiInterceptorDependencies {
   return {
-    native: isNative,
-    apiBaseUrl: getApiBaseUrl,
     refreshWeb: () => webAuthRuntime.refresh(),
-    refreshNative: refreshNativeSession,
     updateAccessToken: (token) => {
       const state = useAuthStore.getState();
       if (state.user && state.authMode === 'v1-web') state.loginV1(state.user, token);
@@ -37,17 +29,12 @@ function productionDependencies(): ApiInterceptorDependencies {
   };
 }
 
-function resolveRuntimeRequest(input: FetchInput, native: boolean, apiBaseUrl: string): FetchInput {
-  if (!native || typeof input !== 'string' || !input.startsWith('/api')) return input;
-  return `${apiBaseUrl}${input.slice('/api'.length)}`;
-}
-
 function isRecoverableLegacyApi(request: Request, dependencies: ApiInterceptorDependencies) {
   let requestUrl: URL;
   let allowedOrigin: string;
   try {
     requestUrl = new URL(request.url);
-    allowedOrigin = new URL(dependencies.native() ? dependencies.apiBaseUrl() : dependencies.origin).origin;
+    allowedOrigin = new URL(dependencies.origin).origin;
   } catch {
     return false;
   }
@@ -85,15 +72,13 @@ function requestWithNewBearer(request: Request, accessToken: string) {
 export function createApiFetchInterceptor(originalFetch: typeof fetch, dependencies = productionDependencies()) {
   let hasExpired = false;
   return async (input: FetchInput, init?: FetchInit): Promise<Response> => {
-    const native = dependencies.native();
-    const resolved = resolveRuntimeRequest(input, native, dependencies.apiBaseUrl());
-    const effectiveRequest = new Request(resolved, init);
+    const effectiveRequest = new Request(input, init);
     try {
       const response = await originalFetch(effectiveRequest.clone());
       if (response.status !== 401 || !isRecoverableLegacyApi(effectiveRequest, dependencies)) return response;
       if (await isDefinitePasswordRejection(effectiveRequest, response)) return response;
 
-      const token = await (native ? dependencies.refreshNative() : dependencies.refreshWeb());
+      const token = await dependencies.refreshWeb();
       if (token) {
         dependencies.updateAccessToken(token);
         return originalFetch(requestWithNewBearer(effectiveRequest, token));

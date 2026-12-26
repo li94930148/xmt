@@ -2,10 +2,7 @@ import { FormEvent, ReactNode, useCallback, useEffect, useLayoutEffect, useMemo,
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { changePassword, getPublicSystemSettings, login } from '../api';
-import { LoginError, mobileLogin, PasswordChangeRequestError } from '../api/auth';
-import { notifyNativeTokenIssued } from '@/auth/native/native-auth-runtime';
-import { getNativeEndpointConfigurationError, isAndroid } from '@/platform/runtime';
-import { nativeRefreshCredentials, nativeUserProfile } from '@/auth/native/secure-credentials';
+import { LoginError, PasswordChangeRequestError } from '../api/auth';
 import { completeWebLogin, completeWebLoginRedirect } from '../auth/web/web-auth-runtime';
 import { useAppStore, useAuthStore } from '../store';
 import { loadRememberedCredentials, persistRememberedCredentials } from '../utils/rememberedCredentials';
@@ -456,10 +453,7 @@ export default function Login() {
   const [changePwdLoading, setChangePwdLoading] = useState(false);
   const [changePwdError, setChangePwdError] = useState('');
   const [passwordOutcomeUnknown, setPasswordOutcomeUnknown] = useState(false);
-  // A packaged Android build may be opened before its API endpoint is supplied.
-  // Show the actionable configuration issue in the login shell instead of failing
-  // during application bootstrap and leaving a blank native screen.
-  const [errorMessage, setErrorMessage] = useState(() => getNativeEndpointConfigurationError() || '');
+  const [errorMessage, setErrorMessage] = useState('');
   const [forgotPasswordMessage, setForgotPasswordMessage] = useState('');
   const [loginSuccessMessage, setLoginSuccessMessage] = useState('');
   const loginRequestInFlight = useRef(false);
@@ -548,11 +542,6 @@ export default function Login() {
   const handleSubmit = useCallback(async (event: FormEvent) => {
     event.preventDefault();
     if (loginRequestInFlight.current) return;
-    const endpointConfigurationError = getNativeEndpointConfigurationError();
-    if (endpointConfigurationError) {
-      setErrorMessage(endpointConfigurationError);
-      return;
-    }
     setErrorMessage('');
 
     if (!username.trim() || !password.trim()) {
@@ -567,7 +556,7 @@ export default function Login() {
     setLoginSuccessMessage('');
     setLoading(true);
     try {
-      const result = isAndroid() ? await mobileLogin(username.trim(), password) : await login(username.trim(), password);
+      const result = await login(username.trim(), password);
       const mustChangePassword = result.user.force_change_password || result.forceChangePassword;
       if (mustChangePassword) {
         changePasswordFlowPending.current = true;
@@ -576,12 +565,7 @@ export default function Login() {
         setPasswordOutcomeUnknown(false);
         setChangePwdError('');
       }
-      if (isAndroid()) {
-        await nativeRefreshCredentials.set((result as typeof result & { refreshToken: string }).refreshToken);
-        nativeUserProfile.set(result.user);
-        authStore.loginV1(result.user, result.accessToken);
-        notifyNativeTokenIssued({ expiresInSeconds: (result as typeof result & { expiresIn: number }).expiresIn }, 'login');
-      } else if (result.authMode === 'v1-web') {
+      if (result.authMode === 'v1-web') {
         completeWebLogin(result, authStore.loginV1);
       } else {
         authStore.login(result.user, result.accessToken, { persist: remember ? 'local' : 'session' });

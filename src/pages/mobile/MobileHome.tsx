@@ -10,7 +10,6 @@ import { ActionButton } from '@/components/studio';
 import AnnouncementStrip from '@/components/AnnouncementStrip';
 import { ProductionDraftSaveStatus } from '@/components/editor/ProductionDraftSaveStatus';
 import { formatBeijingDate, formatBeijingTime } from '@/lib/utils';
-import { isNative } from '@/platform/runtime';
 import { orderHomeTasks, type HomeTaskCategory } from '@/lib/homeTaskOrdering';
 import { getProductionVersionRoomId } from '@/collaboration/core/events';
 import { getPlatformLabel } from '@/platform/platform-labels';
@@ -90,7 +89,7 @@ export default function MobileHome() {
   const isManagementRole = user?.role === 'admin' || user?.role === 'director';
   const actionableMessages = useActionableMessages(isManagementRole);
   const { hasPermission, loading: permissionsLoading } = usePermission();
-  const visibleActions = quickActions.filter((action) => (!action.webOnly || !isNative()) && (!action.permission || (!permissionsLoading && hasPermission(action.permission))));
+  const visibleActions = quickActions.filter((action) => (!action.permission || (!permissionsLoading && hasPermission(action.permission))));
   const [snapshot, setSnapshot] = useState<{
     userId: typeof userId; role: typeof role; token: typeof token;
     data: HomeAttentionSummary | null; error: string; loading: boolean;
@@ -303,7 +302,7 @@ export default function MobileHome() {
   ];
 
   return <div className="space-y-4">
-    {!isNative() ? <AnnouncementStrip embedded /> : null}
+    <AnnouncementStrip embedded />
     <section className="rounded-2xl border border-studio-border-soft bg-studio-surface p-4 shadow-card">
       <p className="text-sm text-studio-text-secondary">你好，{user?.name ?? '同事'}</p>
       <h2 className="mt-1 text-xl font-semibold text-studio-text-primary">今天，先完成最重要的工作</h2>

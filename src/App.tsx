@@ -4,40 +4,23 @@ import ErrorBoundary from '@/components/ErrorBoundary';
 import ProtectedRoute from '@/components/ProtectedRoute';
 import RealtimeToast from '@/components/RealtimeToast';
 import RoleGuard from '@/components/RoleGuard';
-import { isAndroid } from '@/platform/runtime';
 import { shouldUseMobileLayout } from '@/platform/mobile-layout';
 import { useAppStore, useAuthStore } from '@/store';
-import { installNativeAuthRuntime, refreshNativeSession } from '@/auth/native/native-auth-runtime';
-import { nativeRefreshCredentials, nativeUserProfile } from '@/auth/native/secure-credentials';
 import { getPublicSystemSettings } from '@/api/systemSettings';
 import { resolveInitialTheme } from '@/lib/systemSettings';
 import { RouteNavigationGuardProvider } from '@/hooks/useRouteNavigationGuard';
-import { revokeMobileDevice } from '@/api';
-import { apiFetch } from '@/api/transport';
-import { emitClientLog, safeClientErrorClass } from '@/observability/client-logger';
 
 function LogoutRedirect() {
   const navigate = useNavigate();
   const logout = useAuthStore((state) => state.logout);
-  const token = useAuthStore((state) => state.token);
   const handledRef = useRef(false);
 
   useEffect(() => {
     if (handledRef.current) return;
     handledRef.current = true;
-    if (isAndroid() && token) {
-      void revokeMobileDevice().catch((error) => emitClientLog({
-        event: 'runtime.mobile_device_revoke_failed',
-        level: 'warn',
-        fields: { errorClass: safeClientErrorClass(error) },
-      }));
-      void apiFetch('/v1/auth/mobile/logout', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => undefined);
-      void nativeRefreshCredentials.clear().catch(() => undefined);
-      nativeUserProfile.clear();
-    }
     logout();
     navigate('/login', { replace: true });
-  }, [logout, navigate, token]);
+  }, [logout, navigate]);
 
   return <PageLoading />;
 }
@@ -157,48 +140,11 @@ function PageLoading() {
   );
 }
 
-/**
- * Runs before route guards so a cold Android start can exchange the Keystore
- * refresh credential for an in-memory access token. Layout is protected, so
- * placing this there would always redirect a restored session to /login first.
- */
-function NativeSessionBootstrap({ children }: { children: React.ReactNode }) {
-  const token = useAuthStore((state) => state.token);
-  const tokenAtBoot = useRef(token);
-  const [ready, setReady] = useState(() => !isAndroid());
-
-  useEffect(() => {
-    if (!isAndroid()) return;
-    const removeRuntime = installNativeAuthRuntime();
-    let cancelled = false;
-
-    void (async () => {
-      if (!tokenAtBoot.current) {
-        try {
-          await refreshNativeSession();
-        } catch {
-          await nativeRefreshCredentials.clear().catch(() => undefined);
-          nativeUserProfile.clear();
-        }
-      }
-      if (!cancelled) setReady(true);
-    })();
-
-    return () => {
-      cancelled = true;
-      removeRuntime();
-    };
-  }, []);
-
-  return ready ? children : <PageLoading />;
-}
-
 function AppRoutes() {
-  const [mobileLayout] = useState(() => shouldUseMobileLayout(isAndroid(), window.innerWidth));
+  const [mobileLayout] = useState(() => shouldUseMobileLayout(window.innerWidth));
 
   return (
       <RouteNavigationGuardProvider>
-        <NativeSessionBootstrap>
           <Suspense fallback={<PageLoading />}>
             <Routes>
             <Route path="/login" element={<Login />} />
@@ -248,7 +194,7 @@ function AppRoutes() {
                 <Route path="/achievements" element={<Achievements />} />
                 <Route path="/anonymous-feedback" element={<AnonymousFeedback />} />
                 <Route path="/me" element={<MobileMe />} />
-                <Route path="/notification-settings" element={isAndroid() ? <MobileNotificationSettings /> : <NotificationSettings />} />
+                <Route path="/notification-settings" element={mobileLayout ? <MobileNotificationSettings /> : <NotificationSettings />} />
                 <Route path="/pomodoro" element={<PomodoroPage />} />
                 <Route element={<RoleGuard permissions={['workflow:shooting']} />}>
                   <Route path="/shooting" element={<Shooting />} />
@@ -324,7 +270,6 @@ function AppRoutes() {
             <Route path="*" element={<NotFound />} />
             </Routes>
           </Suspense>
-        </NativeSessionBootstrap>
       </RouteNavigationGuardProvider>
   );
 }

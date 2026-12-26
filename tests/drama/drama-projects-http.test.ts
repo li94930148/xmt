@@ -32,6 +32,12 @@ test('drama projects keep episode scope and approved script snapshots isolated o
       ['drama-writer', 'unused', '', 'editor', '剧目编剧'],
     );
     await execute('INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code=\'editor\'', [writerId]);
+    const artPostId = await executeInsert(
+      `INSERT INTO users(username,password,email,role,name,enabled,force_change_password)
+       VALUES(?,?,?,?,?,1,0)`,
+      ['drama-art-post', 'unused', '', 'editor', '美术与后期'],
+    );
+    await execute('INSERT INTO user_roles(user_id,role_id) SELECT ?,id FROM roles WHERE code=\'editor\'', [artPostId]);
     const viewerId = await executeInsert(
       `INSERT INTO users(username,password,email,role,name,enabled,force_change_password)
        VALUES(?,?,?,?,?,1,0)`,
@@ -136,6 +142,12 @@ test('drama projects keep episode scope and approved script snapshots isolated o
       method: 'PUT', headers: headers(director.id), body: JSON.stringify({ user_id: viewerId, project_role: 'writer' }),
     });
     assert.equal(addReadOnlyMember.status, 200);
+    for (const projectRole of ['art', 'post']) {
+      const result = await fetch(`${base}/projects/${projectId}/members`, {
+        method: 'PUT', headers: headers(director.id), body: JSON.stringify({ user_id: artPostId, project_role: projectRole }),
+      });
+      assert.equal(result.status, 200);
+    }
 
     const eligibleMembersResponse = await fetch(`${base}/projects/${projectId}/eligible-members`, { headers: headers(director.id) });
     assert.equal(eligibleMembersResponse.status, 200);
@@ -230,22 +242,25 @@ test('drama projects keep episode scope and approved script snapshots isolated o
     const crossProjectEpisodeRead = await fetch(`${base}/episodes/${outsiderEpisodeId}/final-snapshots`, { headers: headers(director.id) });
     assert.equal(crossProjectEpisodeRead.status, 404, 'project membership does not leak another project episode, even to a global content role');
 
-    const snapshotResponse = await fetch(`${base}/episodes/${firstEpisode}/final-snapshots`, {
-      method: 'POST', headers: headers(director.id), body: JSON.stringify({ production_id: productionOne }),
+    const capture = (userId: number, episodeId = firstEpisode, productionId = productionOne) => fetch(`${base}/episodes/${episodeId}/final-snapshots`, {
+      method: 'POST', headers: headers(userId), body: JSON.stringify({ production_id: productionId }),
     });
-    assert.equal(snapshotResponse.status, 200);
+    assert.equal((await capture(viewerId)).status, 403, 'a project writer still needs production:update');
+    assert.equal((await capture(artPostId)).status, 403, 'art and post assignments do not grant script finalization');
+    assert.equal((await capture(outsiderId)).status, 404, 'a global content role does not grant project membership');
+    const snapshotResponse = await capture(writerId);
+    assert.equal(snapshotResponse.status, 200, 'a project writer can capture the approved episode script');
     const snapshot = objectData(await json(snapshotResponse));
     const snapshotId = Number(snapshot.id);
     assert.equal(snapshot.content, '第一集原稿');
     assert.equal(snapshot.content_markdown, '# 第一集原稿');
     assert.equal(snapshot.content_json, '{"type":"doc"}');
+    assert.equal(Number(snapshot.captured_by), writerId, 'the final snapshot records the writer who captured it');
     assert.equal(snapshot.content_sha256, createHash('sha256').update(JSON.stringify([
       '第一集原稿', '# 第一集原稿', '{"type":"doc"}',
     ])).digest('hex'), 'snapshot hash covers the exact persisted body fields');
 
-    const replaySnapshot = await fetch(`${base}/episodes/${firstEpisode}/final-snapshots`, {
-      method: 'POST', headers: headers(director.id), body: JSON.stringify({ production_id: productionOne }),
-    });
+    const replaySnapshot = await capture(writerId);
     assert.equal(Number(objectData(await json(replaySnapshot)).id), snapshotId, 'repeating the same finalization returns the immutable existing snapshot');
 
     const secondSnapshotResponse = await fetch(`${base}/episodes/${secondEpisode}/final-snapshots`, {
@@ -255,6 +270,20 @@ test('drama projects keep episode scope and approved script snapshots isolated o
     const secondSnapshot = objectData(await json(secondSnapshotResponse));
     assert.equal(secondSnapshot.content, '第二集原稿');
     assert.notEqual(Number(secondSnapshot.id), snapshotId, 'each episode owns a separate approved-source snapshot');
+    assert.equal((await capture(writerId, firstEpisode, productionTwo)).status, 409, 'writers cannot capture a different episode source');
+    await execute('UPDATE production SET status=\'draft\' WHERE id=?', [productionOne]);
+    assert.equal((await capture(writerId)).status, 409, 'writers cannot finalize an unapproved source');
+    await execute('UPDATE production SET status=\'approved\' WHERE id=?', [productionOne]);
+    const archiveEpisode = await fetch(`${base}/episodes/${secondEpisode}`, {
+      method: 'PATCH', headers: headers(director.id), body: JSON.stringify({ status: 'archived' }),
+    });
+    assert.equal(archiveEpisode.status, 200);
+    assert.equal((await capture(writerId, secondEpisode, productionTwo)).status, 409, 'archived episodes reject finalization');
+    assert.equal(Number((await queryOne<{ count: number }>('SELECT COUNT(*) AS count FROM drama_script_snapshots WHERE episode_id=?', [secondEpisode]))?.count), 1);
+    const restoreEpisode = await fetch(`${base}/episodes/${secondEpisode}`, {
+      method: 'PATCH', headers: headers(director.id), body: JSON.stringify({ status: 'active' }),
+    });
+    assert.equal(restoreEpisode.status, 200);
 
     const writerRead = await fetch(`${base}/final-snapshots/${snapshotId}`, { headers: headers(writerId) });
     assert.equal(writerRead.status, 200, 'explicit project member can read the linked approved snapshot');

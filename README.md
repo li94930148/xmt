@@ -646,14 +646,14 @@ npm run lint
 
 ### CI（GitHub Actions）
 
-推送到 `main` 或向 `main` 发起 Pull Request 时，`.github/workflows/ci.yml` 会执行 6 个 Job。
+推送到 `main` 或向 `main` 发起 Pull Request 时，`.github/workflows/ci.yml` 会执行 2 个 Job。
 
 **合并 `main` 的必需状态检查（2 项）：**
 
 | 检查 | 内容 |
 |------|------|
-| `fast-gate` | `npm ci` · 入口完整性 · `npm audit --audit-level=high` · 版本一致性 · `npm run check` · `npm run build` |
-| `core-security-contract` | Auth / RBAC / Socket / Origin / 错误脱敏 / 移动端与原生 / 运维备份与迁移等契约与安全回归 |
+| `fast-gate` | `npm ci` · 入口完整性 · `npm audit --omit=dev --audit-level=high` · 版本一致性 · `npm run lint` · `npm run check` · `npm run build` |
+| `core-security-contract` | Auth / RBAC / Socket / Origin / 错误脱敏 / 手机浏览器 / 运维备份与迁移等契约与安全回归 |
 
 CI 仅保留网页端快速检查和核心安全测试，另由真实 API 浏览器工作流验证桌面及窄屏行为。客户端和采集器构建任务已移除。
 

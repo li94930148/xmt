@@ -373,6 +373,17 @@ async function seedTemporaryDatabase(databasePath: string) {
     });
   }
 
+  const mobileAuditTopics: Array<{ id: number; title: string; keepAssignee: boolean }> = [];
+  for (const keepAssignee of [true, false]) {
+    const title = `CI-B6-手机审核-${keepAssignee ? '保留负责人' : '指定负责人'}-${seedLabel}`;
+    const result = await db.execute({
+      sql: `INSERT INTO topics(title,description,outline,outline_markdown,outline_json,platform,creator_id,assignee_id,status)
+            VALUES(?,'手机真实接口验收','CI','CI','{}','douyin',?,?,'pending')`,
+      args: [title, adminId, keepAssignee ? memberId : null],
+    });
+    mobileAuditTopics.push({ id: Number(result.lastInsertRowid), title, keepAssignee });
+  }
+
   return {
     db,
     adminUsername,
@@ -395,6 +406,7 @@ async function seedTemporaryDatabase(databasePath: string) {
     topic101Title,
     auditTopicId,
     auditTopicTitle,
+    mobileAuditTopics,
     dramaTopicId,
     dramaTopicTitle,
     dramaProductionId: Number(dramaProductionResult.lastInsertRowid),
@@ -654,6 +666,87 @@ async function verifyDramaProjectBrowser(
   assert.equal((await writerFinalizationPromise).status(), 200, 'Project writer can finalize an approved episode script at the mobile viewport');
   await memberPage.getByText('第 1 集定稿快照已保存。', { exact: true }).waitFor({ state: 'visible' });
   await memberPage.setViewportSize({ width: 1_440, height: 1_000 });
+}
+
+async function verifyMobileTopicAuditBrowser(
+  page: Page,
+  appBaseUrl: string,
+  seeds: Awaited<ReturnType<typeof seedTemporaryDatabase>>,
+  assigneeName: string,
+) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const scenario of seeds.mobileAuditTopics) {
+    const directoryResponsePromise = page.waitForResponse((response) => (
+      new URL(response.url()).pathname === `/api/topics/${scenario.id}/assignable-users` && response.request().method() === 'GET'
+    ));
+    await page.goto(`${appBaseUrl}/topics/${scenario.id}`, { waitUntil: 'domcontentloaded' });
+    const titleField = page.getByLabel('选题标题', { exact: true });
+    await titleField.waitFor({ state: 'visible' });
+    await waitUntil(async () => (await titleField.inputValue()) === scenario.title, 'mobile topic title readback');
+    assert.equal((await directoryResponsePromise).status(), 200, 'Mobile audit reads its scoped assignee directory from the real API');
+    await page.getByRole('button', { name: '开始审核', exact: true }).click();
+    await page.getByRole('button', { name: '通过', exact: true }).click();
+    const assigneeSelect = page.locator('#mobile-topic-audit-assignee');
+    await waitUntil(async () => assigneeSelect.locator('option').allTextContents().then((options) => options.includes(assigneeName)), 'mobile real assignee option');
+    if (scenario.keepAssignee) {
+      await page.getByText(`当前负责人：${assigneeName}`, { exact: true }).waitFor({ state: 'visible' });
+      assert.equal(await assigneeSelect.inputValue(), '', 'A blank optional mobile assignment retains the current owner');
+    } else {
+      await assigneeSelect.selectOption({ label: assigneeName });
+    }
+    await page.getByLabel('审核意见（选填）', { exact: true }).fill('B6 手机审核真实接口验收');
+    const width = await page.evaluate(() => ({ viewport: innerWidth, document: document.documentElement.scrollWidth, body: document.body.scrollWidth }));
+    assert(width.document <= width.viewport + 1 && width.body <= width.viewport + 1, `Mobile audit overflows at 390px: ${JSON.stringify(width)}`);
+    await page.evaluate((pathname) => {
+      const target = window as Window & { __xmtMobileAuditCapture?: { original: typeof fetch; bodies: Promise<string>[] } };
+      const original = window.fetch;
+      const bodies: Promise<string>[] = [];
+      target.__xmtMobileAuditCapture = { original, bodies };
+      window.fetch = (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+        if (new URL(url, location.href).pathname === pathname && method.toUpperCase() === 'POST') {
+          bodies.push(typeof init?.body === 'string'
+            ? Promise.resolve(init.body)
+            : input instanceof Request && init?.body == null ? input.clone().text()
+              : Promise.resolve('{"unreadableBody":true}'));
+        }
+        return original(input, init);
+      };
+    }, `/api/topics/${scenario.id}/audit`);
+    const auditResponsePromise = page.waitForResponse((response) => (
+      new URL(response.url()).pathname === `/api/topics/${scenario.id}/audit` && response.request().method() === 'POST'
+    ));
+    await page.getByRole('button', { name: '确认通过选题', exact: true }).click();
+    const auditResponse = await auditResponsePromise;
+    assert.equal(auditResponse.status(), 200, 'Mobile audit must persist through the real API');
+    const observedBodies = await page.evaluate(async () => {
+      const target = window as Window & { __xmtMobileAuditCapture?: { original: typeof fetch; bodies: Promise<string>[] } };
+      const capture = target.__xmtMobileAuditCapture;
+      if (!capture) throw new Error('Mobile audit request observation is missing');
+      window.fetch = capture.original;
+      delete target.__xmtMobileAuditCapture;
+      return Promise.all(capture.bodies);
+    });
+    assert.equal(observedBodies.length, 1, 'Each mobile audit sends exactly one request');
+    const requestBody = JSON.parse(observedBodies[0]!) as Record<string, unknown>;
+    assert.equal(requestBody.status, 'approved', 'The observed request body contains the selected approval');
+    if (scenario.keepAssignee) assert.equal(Object.hasOwn(requestBody, 'assignee_id'), false, 'Blank mobile assignment omits assignee_id');
+    else assert.equal(Number(requestBody.assignee_id), seeds.memberId, 'Explicit mobile assignment sends the chosen member ID');
+    const readback = responseData<{ status: string; assignee_id: number }>(
+      await apiFetch(page, `/api/topics/${scenario.id}`), 'Read mobile audit back',
+    );
+    assert.equal(readback.status, 'approved');
+    assert.equal(Number(readback.assignee_id), seeds.memberId, 'Mobile audit preserves or changes the owner as selected');
+    await page.getByRole('button', { name: '开始审核', exact: true }).waitFor({ state: 'detached' });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await titleField.waitFor({ state: 'visible' });
+    await waitUntil(async () => (await titleField.inputValue()) === scenario.title, 'reloaded mobile topic title');
+    await page.locator('main').getByText('负责人', { exact: true }).locator('..').getByText(assigneeName, { exact: true }).waitFor({ state: 'visible' });
+    assert.equal(await page.getByRole('button', { name: '开始审核', exact: true }).count(), 0, 'Reloaded approved topics do not offer another audit');
+    console.info(`PASS: mobile audit ${scenario.keepAssignee ? 'kept the current assignee' : 'persisted the selected assignee'} after API readback and reload`);
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
 }
 
 async function main() {
@@ -1079,6 +1172,9 @@ async function main() {
     );
     assert.equal(auditedTopic.status, 'approved', 'Audit status must persist as approved');
     assert.equal(Number(auditedTopic.assignee_id), seeds.memberId, 'Assigned responsible user must persist on the topic');
+
+    console.info('Real API browser smoke: checking mobile audit keeps or changes the assignee');
+    await verifyMobileTopicAuditBrowser(adminPage, appBaseUrl, seeds, updatedName);
 
     console.info('Real API browser smoke: searching association records 11 and 101');
     await memberPage.goto(`${appBaseUrl}/shooting`, { waitUntil: 'domcontentloaded' });

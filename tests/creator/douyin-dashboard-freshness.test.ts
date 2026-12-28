@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import { withSanitizedTestEnvironment } from '../helpers/sanitized-test-environment.js';
 
-test('Douyin dashboard freshness contracts', async () => {
+test.each([
+  '2026-12-26T01:00:00.000Z',
+  '2026-12-28T01:00:00.000Z',
+  '2026-12-31T16:00:00.000Z',
+])('Douyin dashboard freshness contracts at %s', async (now) => {
+  vi.resetModules();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date(now));
   await withSanitizedTestEnvironment(async () => {
 
     const tempRoot = mkdtempSync(path.join(tmpdir(), 'xmt-douyin-dashboard-freshness-'));
@@ -245,12 +252,18 @@ test('Douyin dashboard freshness contracts', async () => {
       const validTrendAccountId = await createAccount('official-90-day-complete', '2026-10-19T00:00:00.000Z', 99, false);
       await insertOfficial90dFacts(validTrendAccountId, dates90d);
       const precedenceDate = dates90d[10];
+      // Keep the override newer than the first batch as the Beijing window advances.
+      const newestCollectedAt = `${dates90d[29]}T13:00:00+08:00`;
+      const sameInstantUtc = new Date(newestCollectedAt).toISOString();
+      const staleInsertedLaterAt = new Date(Date.parse(newestCollectedAt) - 60_000).toISOString();
       await execute(`INSERT INTO creator_official_daily_metric_observations(
     account_id,batch_id,source_kind,metric_date,source_period,metric_code,value_text,value_number,unit,source_file_sha256,parser_version,collected_at
-  ) VALUES(?,NULL,'projection_backfill',?,'30d','views','9876',9876,'count',?,'fixture-v3','2026-10-28T00:00:00.000Z'),
-    (?,NULL,'projection_backfill',?,'30d','views','9877',9877,'count',?,'fixture-v3','2026-10-28T08:00:00+08:00'),
-    (?,NULL,'projection_backfill',?,'30d','views','1001',1001,'count',?,'fixture-v3','2026-10-27T00:00:00.000Z')`,
-      [validTrendAccountId,precedenceDate,'e'.repeat(64),validTrendAccountId,precedenceDate,'f'.repeat(64),validTrendAccountId,precedenceDate,'a'.repeat(64)]);
+  ) VALUES(?,NULL,'projection_backfill',?,'30d','views','9876',9876,'count',?,'fixture-v3',?),
+    (?,NULL,'projection_backfill',?,'30d','views','9877',9877,'count',?,'fixture-v3',?),
+    (?,NULL,'projection_backfill',?,'30d','views','1001',1001,'count',?,'fixture-v3',?)`,
+      [validTrendAccountId,precedenceDate,'e'.repeat(64),newestCollectedAt,
+        validTrendAccountId,precedenceDate,'f'.repeat(64),sameInstantUtc,
+        validTrendAccountId,precedenceDate,'a'.repeat(64),staleInsertedLaterAt]);
       const validTrend = await getDouyinTrends(validTrendAccountId, '90d');
       assert.equal(validTrend.data_status, 'ready', 'a complete Beijing-time 90-day date window is ready');
       assert.equal(validTrend.snapshots.length, 90);
@@ -318,5 +331,5 @@ test('Douyin dashboard freshness contracts', async () => {
       try { rmSync(tempRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* best-effort temporary test cleanup */ }
     }
 
-  });
+  }).finally(() => { vi.useRealTimers(); });
 }, 60_000);

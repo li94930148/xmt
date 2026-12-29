@@ -97,6 +97,28 @@ try {
   assert(ownerRows.some((row) => row.id === ownerTopicId && row.source_type === 'topic'), 'users can see deadlines for topics they own or are assigned');
   assert(!ownerRows.some((row) => row.id === otherTopicId && row.source_type === 'topic'), 'unrelated topic deadlines stay hidden');
 
+  const cameraId = await createUser('calendar-camera', 'camera');
+  const cameraRows = await readSuccess<Array<{ id: number; source_type: string }>>(await fetch(`${base}?year=2026&month=10`, { headers: headers(cameraId) }));
+  assert(cameraRows.some((row) => row.id === ownerTopicId && row.source_type === 'topic'), 'global content viewers retain the existing topic visibility scope');
+  assert(cameraRows.some((row) => row.id === otherTopicId && row.source_type === 'topic'));
+  assert(!cameraRows.some((row) => row.source_type === 'event'), 'global topic visibility does not grant access to other people\'s personal calendar events');
+
+  const monthBoundaryEvents = [];
+  for (const event_date of ['2026-11-30T16:30:00Z', '2026-12-31T16:30:00Z', '2026-12-31 23:30:00', '2026-12-31T23:30:00+08:00']) {
+    const response = await fetch(base, { method: 'POST', headers: headers(ownerId), body: JSON.stringify({ title: '北京时间边界', event_date }) });
+    assert.equal(response.status, 200);
+    monthBoundaryEvents.push((await readSuccess<{ id: number }>(response)).id);
+  }
+  const boundaryTopicId = await executeInsert(
+    `INSERT INTO topics(title,platform,deadline,creator_id,status) VALUES('北京时间截止','douyin','2026-11-30T16:30:00Z',?,'production')`, [ownerId],
+  );
+  const decemberRows = await readSuccess<Array<{ id: number; source_type: string }>>(await fetch(`${base}?year=2026&month=12`, { headers: headers(ownerId) }));
+  assert(decemberRows.some((row) => row.source_type === 'event' && row.id === monthBoundaryEvents[0]), 'UTC November endpoint belongs to Beijing December');
+  assert(!decemberRows.some((row) => row.source_type === 'event' && row.id === monthBoundaryEvents[1]), 'UTC December endpoint belongs to Beijing January');
+  assert(decemberRows.some((row) => row.source_type === 'event' && row.id === monthBoundaryEvents[2]), 'naive historical timestamps already represent Beijing time');
+  assert(decemberRows.some((row) => row.source_type === 'event' && row.id === monthBoundaryEvents[3]), 'explicit Beijing offset retains the December day');
+  assert(decemberRows.some((row) => row.source_type === 'topic' && row.id === boundaryTopicId), 'topic deadlines follow the same Beijing month contract');
+
   const ownUpdate = await fetch(`${base}/${ownerEventId}`, {
     method: 'PUT', headers: headers(ownerId), body: JSON.stringify({ title: '本人更新' }),
   });

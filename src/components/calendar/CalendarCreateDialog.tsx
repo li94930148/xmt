@@ -2,6 +2,7 @@ import { Calendar as CalendarIcon } from 'lucide-react';
 import { FormModal } from '../common';
 import type { Topic } from '../../types';
 import type { CalendarEventFormValues, PendingCalendarCreate } from './calendarTypes';
+import ActionButton from '../studio/ActionButton';
 
 type CalendarCreateDialogProps = {
   open: boolean;
@@ -12,6 +13,9 @@ type CalendarCreateDialogProps = {
   verifying: boolean;
   formData: CalendarEventFormValues;
   topics: Topic[];
+  topicsLoading?: boolean;
+  topicsLoadError?: string;
+  onRetryTopics?: () => void;
   onCancel: () => void;
   onSubmit: () => void;
   onFormDataChange: (next: CalendarEventFormValues) => void;
@@ -26,6 +30,9 @@ export default function CalendarCreateDialog({
   verifying,
   formData,
   topics,
+  topicsLoading,
+  topicsLoadError,
+  onRetryTopics,
   onCancel,
   onSubmit,
   onFormDataChange,
@@ -115,6 +122,14 @@ export default function CalendarCreateDialog({
               </option>
             ))}
           </select>
+          {topicsLoading ? <p role="status" className="mt-2 text-sm text-studio-text-secondary">正在读取关联选题…</p> : null}
+          {topicsLoadError ? (
+            <div role="alert" className="mt-2 rounded-xl border border-studio-amber/30 bg-studio-surface-soft p-3 text-sm text-studio-text-secondary">
+              <p>关联选题暂时无法读取。仍可创建不关联选题的日历事件。</p>
+              <p>{topicsLoadError}</p>
+              <ActionButton type="button" variant="ghost" onClick={onRetryTopics} disabled={topicsLoading}>重新加载选题</ActionButton>
+            </div>
+          ) : null}
         </div>
       </div>
     </FormModal>

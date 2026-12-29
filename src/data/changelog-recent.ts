@@ -4,6 +4,17 @@ import type { ChangelogEntry } from './changelog-types';
 export const recentChangelogEntries: ChangelogEntry[] = [
   latestChangelogEntry,
   {
+    version: '10.1.282',
+    date: '2026-12-26',
+    title: '分镜新增草稿保留',
+    impactScope: ['短剧分镜', '权限变化'],
+    changes: [
+      { type: 'fix', description: '权限复核、场次筛选和页面内返回时保留尚未提交的新场次与新镜头内容。' },
+      { type: 'improvement', description: '编辑范围变化后保留只读草稿，可复制或清空，恢复后继续填写。' },
+      { type: 'fix', description: '创建过程中离开再返回时继续等待，确认成功后清理已提交内容，避免重复操作。' },
+    ],
+  },
+  {
     version: '10.1.281',
     date: '2026-12-26',
     title: '编剧定稿与归档保护',
@@ -11,16 +22,6 @@ export const recentChangelogEntries: ChangelogEntry[] = [
     changes: [
       { type: 'fix', description: '项目编剧可保存本集已审核通过稿件的定稿，固定当时正文和来源。' },
       { type: 'fix', description: '已归档剧目或剧集停止新增定稿，原有定稿继续可读。' },
-    ],
-  },
-  {
-    version: '10.1.280',
-    date: '2026-12-26',
-    title: '网页端维护范围调整',
-    impactScope: ['网页端', '项目维护'],
-    changes: [
-      { type: 'improvement', description: '停止维护桌面采集客户端和安卓应用，继续支持桌面及手机浏览器办公。' },
-      { type: 'improvement', description: '抖音驾驶舱移除客户端绑定入口，已有作品、趋势和报表继续可用。' },
     ],
   },
 ];

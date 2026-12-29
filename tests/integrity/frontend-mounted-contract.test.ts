@@ -57,7 +57,7 @@ assert.match(app, /RoleGuard permissions=\{\['analytics:retro:view'\]\}\s*\/>\}>
 assert.match(navigation, /id: 'retrospectives'[\s\S]{0,180}path: '\/retrospectives', permissions: \['analytics:retro:view'\]/);
 assert.ok(calendarPage.trimEnd().split('\n').length <= 500, 'Calendar route stays within the 500-line page budget');
 assert.ok([...calendarPage.matchAll(/\buseEffect\s*\(/g)].length <= 3, 'Calendar route keeps at most three local effects');
-assert.match(calendarPage, /useCalendarData\(year, month\)/, 'Calendar route delegates data loading and summaries to its hook');
+assert.match(calendarPage, /useCalendarData\(year, month, \{ userId: authUserId, token: authToken \}\)/, 'Calendar route delegates data loading and summaries with the current actor and session');
 assert.match(calendarDataHook, /getCalendarEvents\(\{ year, month \}\)/, 'Calendar data hook keeps month-scoped event loading');
 assert.match(calendarPage, /<CalendarGrid[\s\S]*?<UpcomingCalendarEvents/, 'Calendar route composes the extracted schedule views');
 assert.match(calendarPage, /<CalendarCreateDialog/, 'Calendar route composes the extracted create dialog');

@@ -216,6 +216,7 @@ export default defineConfig({
       "tests/navigation/permission-session.test.ts",
       "tests/navigation/permission-access-http.test.ts",
       "tests/calendar/calendar-create-recovery.test.ts",
+      "tests/calendar/calendar-data-hook.test.tsx",
       "tests/integrity/frontend-mounted-contract.test.ts",
       "tests/users/user-api-error-copy.test.ts",
       "tests/accessibility/common-error-state.test.tsx",

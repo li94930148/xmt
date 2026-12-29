@@ -3,13 +3,20 @@ import { createHash } from 'node:crypto';
 import { beijingNow, queryOne, queryAll, execute, executeInsert, runInTransaction } from '../database/utils';
 import { authenticate } from '../middleware/auth';
 import { noStoreResponse } from '../middleware/no-store';
-import { canAccessTopic, canManageCalendarEvent, getTopicScopeById, isPrivilegedUser } from '../utils/access';
+import { canAccessTopic, canManageCalendarEvent, canViewAllContent, getTopicScopeById, isPrivilegedUser } from '../utils/access';
 import { sendError, sendSafeServerError, sendSuccess } from '../utils/response';
+import { BJT_SQLITE_OFFSET_MODIFIER } from '../../shared/time';
 
 const router = createAsyncRouter();
 router.use(noStoreResponse);
 type CalendarListItem = { event_date: string };
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+// SQLite normalizes explicit offsets to UTC, while naive legacy values are already Beijing civil time.
+function calendarDateSql(column: 'ce.event_date' | 't.deadline') {
+  return `(CASE WHEN substr(trim(${column}),-1) IN ('Z','z') OR substr(trim(${column}),-6,1) IN ('+','-')
+    THEN date(${column},'${BJT_SQLITE_OFFSET_MODIFIER}') ELSE date(${column}) END)`;
+}
 
 function createRequestFingerprint(payload: {
   title: unknown;
@@ -35,10 +42,10 @@ router.get('/', authenticate, async (req, res) => {
     const eventParams: string[] = [];
 
     if (year && month) {
-      eventDateFilter = `AND strftime('%Y', ce.event_date) = ? AND strftime('%m', ce.event_date) = ?`;
+      eventDateFilter = `AND strftime('%Y', ${calendarDateSql('ce.event_date')}) = ? AND strftime('%m', ${calendarDateSql('ce.event_date')}) = ?`;
       eventParams.push(String(year), String(month).padStart(2, '0'));
     } else if (year) {
-      eventDateFilter = `AND strftime('%Y', ce.event_date) = ?`;
+      eventDateFilter = `AND strftime('%Y', ${calendarDateSql('ce.event_date')}) = ?`;
       eventParams.push(String(year));
     }
 
@@ -73,14 +80,14 @@ router.get('/', authenticate, async (req, res) => {
 
     const topicParams: string[] = [];
     if (year && month) {
-      topicsQuery += ` AND strftime('%Y', t.deadline) = ? AND strftime('%m', t.deadline) = ?`;
+      topicsQuery += ` AND strftime('%Y', ${calendarDateSql('t.deadline')}) = ? AND strftime('%m', ${calendarDateSql('t.deadline')}) = ?`;
       topicParams.push(String(year), String(month).padStart(2, '0'));
     } else if (year) {
-      topicsQuery += ` AND strftime('%Y', t.deadline) = ?`;
+      topicsQuery += ` AND strftime('%Y', ${calendarDateSql('t.deadline')}) = ?`;
       topicParams.push(String(year));
     }
 
-    if (!isPrivilegedUser(req.user)) {
+    if (!canViewAllContent(req.user)) {
       topicsQuery += ` AND (t.creator_id = ? OR t.assignee_id = ?)`;
       topicParams.push(String(req.user?.id), String(req.user?.id));
     }

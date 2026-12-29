@@ -61,8 +61,6 @@ const eventTypeDotClass: Record<StatusTone, string> = {
 function getEventTone(eventType?: string): StatusTone {
   return eventTypeTone[eventType || 'other'] || 'muted';
 }
-
-
 export default function CalendarPage() {
   const navigate = useNavigate();
   const initialTodayKey = dateKeyBjt();
@@ -76,6 +74,7 @@ export default function CalendarPage() {
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const verifyingCalendarCreateRef = useRef(false);
+  const autoVerifiedRequestRef = useRef<string | null>(null);
   const pendingCalendarFocusRef = useRef<PendingCalendarFocus | null>(null);
   const [selectedDate, setSelectedDate] = useState('');
   const [formData, setFormData] = useState<CalendarEventFormValues>({
@@ -86,6 +85,12 @@ export default function CalendarPage() {
   });
   const addNotification = useAppStore((state) => state.addNotification);
   const authUserId = useAuthStore((state) => state.user?.id);
+  const authToken = useAuthStore((state) => state.token);
+  const sessionKey = JSON.stringify([authUserId, authToken]);
+  const sessionRef = useRef({ key: sessionKey, generation: 0 });
+  if (sessionRef.current.key !== sessionKey) {
+    sessionRef.current = { key: sessionKey, generation: sessionRef.current.generation + 1 };
+  }
   const {
     calendarDays,
     deadlineCount,
@@ -100,13 +105,24 @@ export default function CalendarPage() {
     todayEvents,
     todayKey,
     topics,
+    topicsLoading,
+    topicsLoadError,
+    fetchTopics,
     upcomingEvents,
     shootingCount,
-  } = useCalendarData(year, month);
+  } = useCalendarData(year, month, { userId: authUserId, token: authToken });
 
   useEffect(() => {
-    if (!authUserId) return;
-    const pending = readPendingCalendarCreate(Number(authUserId));
+    submittingRef.current = false;
+    verifyingCalendarCreateRef.current = false;
+    autoVerifiedRequestRef.current = null;
+    setSubmitting(false);
+    setVerifyingCalendarCreate(false);
+    setShowModal(false);
+    setSelectedDate('');
+    setFormData({ title: '', description: '', event_type: 'other', topic_id: '' });
+    setCalendarCreateRecoveryMessage('');
+    const pending = authUserId ? readPendingCalendarCreate(Number(authUserId)) : null;
     setPendingCalendarCreate(pending);
     if (pending) {
       setSelectedDate(pending.payload.event_date);
@@ -121,14 +137,19 @@ export default function CalendarPage() {
         ? '本机恢复记录尚未确认清除，日历创建操作保持暂停；请继续只读核实。'
         : '发现一条尚未确认结果的日历创建请求，正在只读核实；不会自动重复创建。');
     }
-  }, [authUserId]);
+    return () => { sessionRef.current.generation += 1; };
+  }, [authUserId, authToken]);
 
   const verifyPendingCalendarCreate = useCallback(async (pending: PendingCalendarCreate) => {
+    const generation = sessionRef.current.generation;
+    if (Number(useAuthStore.getState().user?.id) !== pending.userId) return;
     if (verifyingCalendarCreateRef.current) return;
+    autoVerifiedRequestRef.current = pending.clientRequestId;
     verifyingCalendarCreateRef.current = true;
     setVerifyingCalendarCreate(true);
     try {
       const result = await getCalendarEventCreateStatus(pending.clientRequestId);
+      if (generation !== sessionRef.current.generation) return;
       if (result.status === 'created') {
         if (!clearPendingCalendarCreate(pending.userId, pending.clientRequestId)) {
           const cleanupPending: PendingCalendarCreate = { ...pending, phase: 'cleanup-created' };
@@ -192,15 +213,18 @@ export default function CalendarPage() {
       setShowModal(true);
       setCalendarCreateRecoveryMessage('服务器尚未找到这次请求。原表单已保留；确认后会用同一请求编号安全重试。');
     } catch (error) {
+      if (generation !== sessionRef.current.generation) return;
       setCalendarCreateRecoveryMessage(`${getUserFacingErrorMessage(error, '暂时无法核实创建结果')}。请先重新核实，不要另建同一事件。`);
     } finally {
-      verifyingCalendarCreateRef.current = false;
-      setVerifyingCalendarCreate(false);
+      if (generation === sessionRef.current.generation) {
+        verifyingCalendarCreateRef.current = false;
+        setVerifyingCalendarCreate(false);
+      }
     }
   }, [addNotification, fetchEvents, setConfirmedCreatedEventTitle]);
 
   useEffect(() => {
-    if (!pendingCalendarCreate || pendingCalendarCreate.phase !== 'uncertain' || Number(authUserId) !== pendingCalendarCreate.userId) return;
+    if (!pendingCalendarCreate || submittingRef.current || verifyingCalendarCreateRef.current || autoVerifiedRequestRef.current === pendingCalendarCreate.clientRequestId || Number(authUserId) !== pendingCalendarCreate.userId) return;
     void verifyPendingCalendarCreate(pendingCalendarCreate);
   }, [authUserId, pendingCalendarCreate, verifyPendingCalendarCreate]);
 
@@ -272,8 +296,10 @@ export default function CalendarPage() {
     setFormData({ title: '', description: '', event_type: 'other', topic_id: '' });
     setShowModal(true);
   };
-
   const handleCreate = async () => {
+    const generation = sessionRef.current.generation;
+    const activeSession = useAuthStore.getState();
+    if (!authUserId || activeSession.user?.id !== authUserId || activeSession.token !== authToken) return;
     if (submittingRef.current || verifyingCalendarCreateRef.current) return;
     if (pendingCalendarCreate && pendingCalendarCreate.phase !== 'ready') {
       await verifyPendingCalendarCreate(pendingCalendarCreate);
@@ -313,6 +339,7 @@ export default function CalendarPage() {
     setSubmitting(true);
     try {
       await createCalendarEvent(payload, pending.clientRequestId);
+      if (generation !== sessionRef.current.generation) return;
       if (!clearPendingCalendarCreate(pending.userId, pending.clientRequestId)) {
         const cleanupPending: PendingCalendarCreate = { ...pending, phase: 'cleanup-created' };
         persistPendingCalendarCreatePhase(cleanupPending);
@@ -335,6 +362,7 @@ export default function CalendarPage() {
       setShowModal(false);
       void fetchEvents();
     } catch (error) {
+      if (generation !== sessionRef.current.generation) return;
       const status = Number((error as Error & { status?: number }).status);
       if (status >= 400 && status < 500 && status !== 408) {
         if (clearPendingCalendarCreate(pending.userId, pending.clientRequestId)) {
@@ -357,8 +385,10 @@ export default function CalendarPage() {
         await verifyPendingCalendarCreate(uncertain);
       }
     } finally {
-      submittingRef.current = false;
-      setSubmitting(false);
+      if (generation === sessionRef.current.generation) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
 
@@ -397,8 +427,8 @@ export default function CalendarPage() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <MetricCard title="今日事项" value={todayEvents.length} icon={Clock3} tone="cyan" />
           <MetricCard title="本月发布" value={thisWeekPublishCount} icon={Send} tone="success" />
-          <MetricCard title="待拍摄" value={shootingCount} icon={Video} tone="primary" />
-          <MetricCard title="风险延期" value={deadlineCount} icon={AlertTriangle} tone="coral" />
+          <MetricCard title="本月拍摄" value={shootingCount} icon={Video} tone="primary" />
+          <MetricCard title="本月截止" value={deadlineCount} icon={AlertTriangle} tone="coral" />
         </div>
       ) : null}
 
@@ -458,6 +488,9 @@ export default function CalendarPage() {
             verifying={verifyingCalendarCreate}
             formData={formData}
             topics={topics}
+            topicsLoading={topicsLoading}
+            topicsLoadError={topicsLoadError}
+            onRetryTopics={fetchTopics}
             onFormDataChange={setFormData}
           />
         </Suspense>

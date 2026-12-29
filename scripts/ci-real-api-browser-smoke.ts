@@ -417,6 +417,83 @@ async function seedTemporaryDatabase(databasePath: string) {
   };
 }
 
+async function verifyCalendarSessionIsolation(adminPage: Page, memberPage: Page, appBaseUrl: string) {
+  const readSession = (page: Page) => page.evaluate(async () => {
+    const moduleUrl: string = '/src/store/index.ts';
+    const { useAuthStore } = await import(moduleUrl);
+    const { user, token } = useAuthStore.getState();
+    return { user, token };
+  });
+  const [adminSession, memberSession] = await Promise.all([readSession(adminPage), readSession(memberPage)]);
+  assert(adminSession.user && memberSession.user && adminSession.token && memberSession.token);
+  const switchSession = (session: typeof adminSession) => adminPage.evaluate(async (next) => {
+    const moduleUrl: string = '/src/store/index.ts';
+    const { useAuthStore } = await import(moduleUrl);
+    useAuthStore.getState().login(next.user, next.token, { persist: 'session' });
+  }, session);
+  await adminPage.goto(`${appBaseUrl}/calendar`, { waitUntil: 'networkidle' });
+  await adminPage.getByRole('button', { name: '新增', exact: true }).click();
+  await adminPage.locator('#calendar-event-title').fill('CI-A 的未提交日历草稿');
+  await switchSession(memberSession);
+  await adminPage.locator('#calendar-event-title').waitFor({ state: 'hidden' });
+  assert.equal(await adminPage.getByText('CI-A 的未提交日历草稿', { exact: true }).count(), 0);
+  await switchSession(adminSession);
+
+  let releaseResponse!: () => void;
+  const heldResponse = new Promise<void>((resolve) => { releaseResponse = resolve; });
+  let accepted = false;
+  let posts = 0;
+  let receiptReads = 0;
+  const onReceiptRead = (request: PlaywrightRequest) => { if (new URL(request.url()).pathname.startsWith('/api/calendar/create-request/')) receiptReads += 1; };
+  adminPage.on('request', onReceiptRead);
+  const pattern = '**/api/calendar';
+  await adminPage.route(pattern, async (route) => {
+    if (route.request().method() !== 'POST') return route.continue();
+    posts += 1;
+    const response = await route.fetch();
+    assert.equal(response.status(), 200, 'The calendar write is accepted by the real API before switching accounts');
+    accepted = true;
+    await heldResponse;
+    await route.fulfill({ response });
+  });
+  try {
+    await adminPage.getByRole('button', { name: '新增', exact: true }).click();
+    await adminPage.locator('#calendar-event-title').fill('CI-A 已创建但响应迟到的事件');
+    const writeResponse = adminPage.waitForResponse((response) => new URL(response.url()).pathname === '/api/calendar' && response.request().method() === 'POST');
+    await adminPage.getByRole('button', { name: '创建', exact: true }).click();
+    await waitUntil(async () => accepted, 'calendar create committed before its response is released');
+    assert.equal(receiptReads, 0, 'An active create must not be concurrently classified as missing by an automatic receipt lookup');
+    await switchSession(memberSession);
+    await adminPage.locator('#calendar-event-title').waitFor({ state: 'hidden' });
+    await adminPage.getByRole('button', { name: '新增', exact: true }).click();
+    await adminPage.locator('#calendar-event-title').fill('CI-B 当前日历草稿');
+    releaseResponse();
+    await writeResponse;
+    await delay(100);
+    assert.equal(await adminPage.locator('#calendar-event-title').inputValue(), 'CI-B 当前日历草稿', 'A late result must not close or overwrite B\'s editor');
+    assert.equal(posts, 1, 'Account switching must not repeat the calendar write');
+    const memberEvents = responseData<Array<{ title: string }>>(await apiFetch(adminPage, '/api/calendar'), 'Read calendar as member B');
+    assert(!memberEvents.some((event) => event.title === 'CI-A 已创建但响应迟到的事件'), 'A personal event must stay outside B\'s scope');
+    await switchSession(adminSession);
+    await waitUntil(async () => adminPage.evaluate(async (userId) => {
+      const moduleUrl: string = '/src/utils/calendarCreateRecovery.ts';
+      const { readPendingCalendarCreate } = await import(moduleUrl);
+      return readPendingCalendarCreate(userId) === null;
+    }, Number(adminSession.user.id)), 'A reclaims its accepted calendar receipt by a read-only request');
+    await adminPage.locator('#calendar-event-title').waitFor({ state: 'hidden' });
+    const adminEvents = responseData<Array<{ title: string }>>(await apiFetch(adminPage, '/api/calendar'), 'Read recovered calendar as A');
+    assert.equal(adminEvents.filter((event) => event.title === 'CI-A 已创建但响应迟到的事件').length, 1);
+    assert.equal(posts, 1, 'Recovering A\'s receipt must not create a second event');
+    assert(receiptReads >= 1, 'Returning to A must verify the pending receipt');
+    console.info('PASS: calendar account isolation preserves B drafts, ignores A late responses, and recovers A receipts without duplicate writes');
+  } finally {
+    releaseResponse();
+    await adminPage.unroute(pattern);
+    adminPage.off('request', onReceiptRead);
+    await switchSession(adminSession);
+  }
+}
+
 async function verifyContentRecordScopeBrowser(
   page: Page,
   appBaseUrl: string,
@@ -1094,6 +1171,7 @@ async function main() {
       login(memberPage, appBaseUrl, seeds.memberUsername, seeds.password),
     ]);
     assert.equal(await adminPage.getByText('登录未完成', { exact: true }).count(), 0, 'Failed login must not leave a stale toast after success');
+    await verifyCalendarSessionIsolation(adminPage, memberPage, appBaseUrl);
     console.info('Real API browser smoke: checking production navigation and independent history recovery');
     await adminPage.goto(`${appBaseUrl}/topics?view=board`, { waitUntil: 'domcontentloaded' });
     await adminPage.getByText(seeds.productionTopicTitle, { exact: true }).click();

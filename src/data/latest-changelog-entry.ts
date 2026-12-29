@@ -1,13 +1,15 @@
 import type { ChangelogEntry } from './changelog-types';
 
 export const latestChangelogEntry: ChangelogEntry = {
-  version: '10.1.282',
-  date: '2026-12-26',
-  title: '分镜新增草稿保留',
-  impactScope: ['短剧分镜', '权限变化'],
+  version: '10.1.283',
+  date: '2026-12-29',
+  title: '日历排期与账号隔离修复',
+  impactScope: ['排期日历', '关联选题'],
   changes: [
-    { type: 'fix', description: '权限复核、场次筛选和页面内返回时保留尚未提交的新场次与新镜头内容。' },
-    { type: 'improvement', description: '编辑范围变化后保留只读草稿，可复制或清空，恢复后继续填写。' },
-    { type: 'fix', description: '创建过程中离开再返回时继续等待，确认成功后清理已提交内容，避免重复操作。' },
+    { type: 'fix', description: '选题截止事项只显示一次，排期统计仅涵盖选中月份。' },
+    { type: 'fix', description: '日期按北京时间筛选与显示，跨月和跨日保持一致。' },
+    { type: 'improvement', description: '关联选题读取失败时仍可查看日历，并可单独重试名单。' },
+    { type: 'fix', description: '切换账号后清空旧账号的排期表单，迟到结果不影响当前填写。' },
+    { type: 'fix', description: '回到原账号时核实原创建结果，避免重复创建事件。' },
   ],
 };
